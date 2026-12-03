@@ -31,7 +31,7 @@
         <mybatis-plus.version>3.5.17</mybatis-plus.version>
         <mybatis-spring.version>3.0.5</mybatis-spring.version>
         <!-- 实时特征流作业(recsys-streaming):Flink 1.20 支持 Java 21 -->
-        <flink.version>1.20.0</flink.version>
+        <flink.version>2.3.0</flink.version>
         <flink.kafka.version>3.3.0-1.20</flink.kafka.version>
         <jedis.version>5.1.5</jedis.version>
         <!-- C20与现有Micrometer Tracing 1.2.5/Core 1.12.5传递依赖一致；Boot BOM未直接管理此artifact。 -->
