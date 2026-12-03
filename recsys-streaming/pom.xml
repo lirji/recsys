@@ -75,7 +75,7 @@
         <dependency>
             <groupId>org.slf4j</groupId>
             <artifactId>slf4j-simple</artifactId>
-            <version>2.0.13</version>
+            <version>2.0.18</version>
         </dependency>
         <!-- Testcontainers复制Kafka启动文件会调用Commons Compress的tar编码路径；
              Flink解析到1.26.0后codec仍是optional，须显式补齐测试classpath，沿Boot BOM版本。 -->
