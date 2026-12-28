@@ -1,6 +1,6 @@
-import { useMemo, useState, type ReactNode } from 'react';
+import { useMemo, type ReactNode } from 'react';
 import { useQuery, type UseQueryResult } from '@tanstack/react-query';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Alert,
   Button,
@@ -41,7 +41,7 @@ import StatCard from '../../components/StatCard';
 import CollapsibleCard from '../../components/CollapsibleCard';
 import EmptyState from '../../components/EmptyState';
 import { ChartSkeleton, StatCardsSkeleton } from '../../components/Skeletons';
-import EErrorBar from '../../components/charts/EErrorBar';
+import AbCtrChart from '../../components/experiment/AbCtrChart';
 import EBar from '../../components/charts/EBar';
 import { channelColor } from '../../components/explain/channelColors';
 import { ACCENTS } from '../../theme/tokens';
@@ -54,7 +54,6 @@ import type { ExperimentSnapshot } from '../../api/types';
 type ViewKey = '完整分桶' | '层×变体汇总';
 type SortKey = '原始' | 'CTR' | 'lift' | 'p 值' | '曝光';
 
-const pct = (n: number) => (Number.isFinite(n) ? +(n * 100).toFixed(3) : 0);
 const pctStr = (n: number) => (Number.isFinite(n) ? (n * 100).toFixed(3) + '%' : 'n/a');
 
 const GRAY = '#8a94a6';
@@ -64,18 +63,28 @@ const RED = '#cf1322';
 export default function BucketBoard() {
   const navigate = useNavigate();
 
-  // ①~⑤ 主数据源:最新 ab-report。
-  const abQuery = useAbReport();
-  // ⑥ 配置侧:枚举层×变体。独立取数,失败不影响完整分桶段。
+  const [params, setParams] = useSearchParams();
+  const file = params.get('file') ?? '';
+  const abQuery = useAbReport(file);
   const expQuery = useQuery({ queryKey: ['experiment'], queryFn: getExperiment });
-
-  const [view, setView] = useState<ViewKey>('完整分桶');
-  const [sortKey, setSortKey] = useState<SortKey>('原始');
-  const [onlySig, setOnlySig] = useState(false);
-
   const data = abQuery.data;
-  const rows = data?.rows ?? [];
+  const rows = useMemo(() => data?.rows ?? [], [data]);
   const hasSig = data?.hasSignificance ?? false;
+  const change = (key: string, value: string) => {
+    const next = new URLSearchParams(params);
+    if (value) next.set(key, value);
+    else next.delete(key);
+    setParams(next, { replace: true });
+  };
+  const view: ViewKey = params.get('view') === 'layer' ? '层×变体汇总' : '完整分桶';
+  const sortKey: SortKey =
+    (['CTR', '曝光', ...(hasSig ? ['lift', 'p 值'] : [])] as SortKey[]).find(
+      (k) => k === params.get('sort'),
+    ) ?? '原始';
+  const onlySig = hasSig && params.get('sig') === '1';
+  const setOnlySig = (v: boolean) => change('sig', v ? '1' : '');
+  const setView = (v: ViewKey) => change('view', v === '层×变体汇总' ? 'layer' : '');
+  const setSortKey = (v: SortKey) => change('sort', v === '原始' ? '' : v);
 
   // 仅显著筛选:基线恒保留(§8)。
   const filtered = useMemo(
@@ -86,7 +95,9 @@ export default function BucketBoard() {
   // 图与表同源的单一排序结果:基线/NaN 永远沉底(§8)。
   const sortedRows = useMemo(() => {
     if (sortKey === '原始') return filtered;
-    const key = ({ CTR: 'ctr', lift: 'lift', 'p 值': 'pValue', 曝光: 'impressions' } as const)[sortKey];
+    const key = ({ CTR: 'ctr', lift: 'lift', 'p 值': 'pValue', 曝光: 'impressions' } as const)[
+      sortKey
+    ];
     const asc = sortKey === 'p 值'; // p 值升序(越小越显著),其余降序
     const bad = (r: AbBucketRow) => r.isBaseline || !Number.isFinite(r[key]);
     return [...filtered].sort((a, b) => {
@@ -109,7 +120,9 @@ export default function BucketBoard() {
         extra={
           fileName ? (
             <Typography.Text type="secondary" className="mono" style={{ fontSize: 12 }}>
-              {fileName}
+              <Link to={'/reports/ab-report?file=' + encodeURIComponent(fileName)}>
+                原报表 · {fileName}
+              </Link>
             </Typography.Text>
           ) : undefined
         }
@@ -122,7 +135,14 @@ export default function BucketBoard() {
           type="warning"
           showIcon
           message="读取 ab-report 失败"
+          action={<Button onClick={() => void abQuery.refetch()}>重试</Button>}
           description={`离线报表接口暂不可用:${toApiError(abQuery.error).message}。`}
+        />
+      ) : data?.missingFile ? (
+        <Alert
+          type="warning"
+          message="此报表不在当前索引中"
+          action={<Button onClick={() => change('file', '')}>查看最新报表</Button>}
         />
       ) : !data || data.file === null || rows.length === 0 ? (
         <EmptyReport />
@@ -212,10 +232,7 @@ function Ready(props: ReadyProps) {
   const sig = significantBuckets(rows);
   const nonBaseline = rows.filter((r) => !r.isBaseline);
   const winners = sig.filter((r) => Number.isFinite(r.lift) && r.lift > 0); // 显著且正向
-  const maxLift = Math.max(
-    0,
-    ...rows.filter((r) => !r.isBaseline && Number.isFinite(r.lift)).map((r) => r.lift),
-  );
+  const maxLift = Math.max(0, ...winners.map((r) => r.lift));
 
   // 仅显著开启后仅剩基线 → 图/表上方灰提示(§8)。
   const onlyBaselineLeft = onlySig && filtered.length > 0 && filtered.every((r) => r.isBaseline);
@@ -257,11 +274,13 @@ function Ready(props: ReadyProps) {
                   <Segmented<SortKey>
                     value={sortKey}
                     onChange={(v) => setSortKey(v)}
-                    options={['原始', 'CTR', 'lift', 'p 值', '曝光']}
+                    options={
+                      hasSig ? ['原始', 'CTR', 'lift', 'p 值', '曝光'] : ['原始', 'CTR', '曝光']
+                    }
                   />
                 </Space>
                 <Space size={8}>
-                  <Switch checked={onlySig} onChange={setOnlySig} />
+                  <Switch disabled={!hasSig} checked={onlySig} onChange={setOnlySig} />
                   <Typography.Text type="secondary">仅显著</Typography.Text>
                 </Space>
               </>
@@ -269,7 +288,7 @@ function Ready(props: ReadyProps) {
           </Space>
 
           {!hasSig ? (
-            <Typography.Text type="secondary">旧格式:无 CI/显著性列</Typography.Text>
+            <Typography.Text type="secondary">比较条件不足，仅展示观测值</Typography.Text>
           ) : null}
 
           {view === '完整分桶' ? (
@@ -277,7 +296,11 @@ function Ready(props: ReadyProps) {
               {onlyBaselineLeft ? (
                 <Typography.Text type="secondary">当前无显著桶,仅显示基线</Typography.Text>
               ) : null}
-              <FullBucketChart rows={sortedRows} hasSig={hasSig} baseline={baseline} />
+              <AbCtrChart
+                rows={sortedRows}
+                hasSignificance={hasSig}
+                fileName="bucket-board-ctr.png"
+              />
             </>
           ) : (
             <VariantSummary rows={rows} expQuery={expQuery} />
@@ -331,7 +354,8 @@ function VerdictBar({
     title = `有 ${winners.length} 个桶显著优于基线`;
     detail = (
       <span>
-        胜出桶:{names(winners)}。最大正向 lift +{maxLiftStr}%。若其中含与基线同策略的桶(AA),说明分流/埋点有偏,应先修分流再放量;若确为不同策略,则为真实实验效果。
+        胜出桶:{names(winners)}。最大正向 lift +{maxLiftStr}
+        %。请先核对同策略分桶、实际配置和样本量，再决定是否放量。
       </span>
     );
   } else if (kind === 'FLAT') {
@@ -346,16 +370,17 @@ function VerdictBar({
     title = '检测到显著差异,但无桶优于基线,需复核';
     detail = (
       <span>
-        有 {sig.length} 个桶与基线差异显著却无正向 lift({names(sig)})。优先排查:①是否存在与基线同策略的桶(AA)→ 分流/埋点有偏;②该变体确实劣于基线。修分流前不要下正式结论。
+        有 {sig.length} 个桶与基线差异显著却无正向 lift({names(sig)}
+        )。优先排查:①是否存在与基线同策略的桶(AA)→
+        分流/埋点有偏;②该变体确实劣于基线。修分流前不要下正式结论。
       </span>
     );
   } else {
     // OLD
     antdType = 'info';
     icon = <InfoCircleOutlined />;
-    title = '旧格式报表';
-    detail =
-      '本份 ab-report 无 CI / 显著性列,无法给出胜负结论,仅展示逐桶 CTR。重跑 --job=ab-report 可得完整结论。';
+    title = '暂无法比较显著性';
+    detail = '需要至少两个有效分桶、唯一且点击率大于零的基线、完整的区间和检验字段。请核对原报表。';
   }
 
   return (
@@ -424,7 +449,7 @@ function KpiRow({
       </Col>
       <Col xs={24} sm={12} lg={6}>
         <StatCard
-          title="最大正向 lift"
+          title="显著桶最大正向提升"
           value={hasSig ? (maxLift > 0 ? '+' + (maxLift * 100).toFixed(2) : '—') : '—'}
           suffix={hasSig && maxLift > 0 ? '%' : undefined}
           icon={<RiseOutlined />}
@@ -433,42 +458,6 @@ function KpiRow({
         />
       </Col>
     </Row>
-  );
-}
-
-// —— ④ 视图 A:完整分桶误差棒图(§4)。 ——
-function FullBucketChart({
-  rows,
-  hasSig,
-  baseline,
-}: {
-  rows: AbBucketRow[];
-  hasSig: boolean;
-  baseline?: AbBucketRow;
-}) {
-  const cats = rows.map((r) => r.bucket);
-  const values = rows.map((r) => pct(r.ctr));
-  const low = rows.map((r) => (hasSig && Number.isFinite(r.ciLow) ? pct(r.ciLow) : pct(r.ctr)));
-  const high = rows.map((r) => (hasSig && Number.isFinite(r.ciHigh) ? pct(r.ciHigh) : pct(r.ctr)));
-  const markers = rows.map((r) => (r.isBaseline ? '基线' : r.significant === true ? '★ 显著' : null));
-  const baseIdx = rows.findIndex((r) => r.isBaseline);
-
-  return (
-    <EErrorBar
-      categories={cats}
-      values={values}
-      low={low}
-      high={high}
-      markers={markers}
-      barName="CTR%"
-      yName="%"
-      height={360}
-      colorIndex={1}
-      baselineValue={baseline ? pct(baseline.ctr) : undefined}
-      highlightIndex={baseIdx >= 0 ? baseIdx : undefined}
-      highlightColor={ACCENTS.rank}
-      fileName="bucket-board-ctr.png"
-    />
   );
 }
 
@@ -504,6 +493,9 @@ function VariantSummary({
 
   return (
     <Space direction="vertical" size={12} style={{ width: '100%' }}>
+      <Typography.Text type="secondary">
+        按当前配置匹配报表中的完整分桶。各层合并值仅作参考，无法还原实验当时的配置。
+      </Typography.Text>
       {layers.map(([layer, cfg]) => {
         const variants = Object.keys(cfg.variants);
         if (variants.length === 0) return null; // 层 config 缺失/空 → 不渲染,不报错(§6)。
@@ -539,7 +531,7 @@ function VariantSummary({
                     {
                       name: '合并 CTR%',
                       data: layerRows.map((r) =>
-                        r.st && Number.isFinite(r.st.ctr) ? +(r.st.ctr * 100).toFixed(2) : 0,
+                        r.st && Number.isFinite(r.st.ctr) ? +(r.st.ctr * 100).toFixed(2) : null,
                       ),
                     },
                   ]}
@@ -664,7 +656,7 @@ function DetailTable({ rows, hasSig }: { rows: AbBucketRow[]; hasSig: boolean })
       sortDirections: ['descend', 'ascend'],
     },
     {
-      title: '95% CI',
+      title: '置信区间',
       key: 'ci',
       render: (_: unknown, r) =>
         hasSig && Number.isFinite(r.ciLow) && Number.isFinite(r.ciHigh) ? (

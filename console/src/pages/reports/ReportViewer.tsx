@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Alert, Breadcrumb, Card, Select, Space } from 'antd';
+import { Alert, Button, Breadcrumb, Card, Select, Space } from 'antd';
 import { FileSearchOutlined, LineChartOutlined } from '@ant-design/icons';
 import { ChartSkeleton } from '../../components/Skeletons';
 import EmptyState from '../../components/EmptyState';
@@ -21,6 +21,7 @@ import BanditViz from '../../components/reports/viz/BanditViz';
 import ReportCompare from '../../components/reports/ReportCompare';
 import CsvTable from '../../components/reports/CsvTable';
 import PageHeader from '../../components/PageHeader';
+import { useAuth } from '../../hooks/useAuth';
 import { queryKeys } from '../../api/queryKeys';
 
 function renderViz(category: string, table: ReportTable) {
@@ -52,6 +53,11 @@ function renderViz(category: string, table: ReportTable) {
 
 export default function ReportViewer() {
   const { category = 'other' } = useParams();
+  return <CategoryReports category={category} key={category} />;
+}
+
+function CategoryReports({ category }: { category: string }) {
+  const { user } = useAuth();
   const [search, setSearch] = useSearchParams();
   const fileParam = search.get('file') ?? '';
   const [compareFiles, setCompareFiles] = useState<string[]>([]);
@@ -68,7 +74,7 @@ export default function ReportViewer() {
   const fileQuery = useQuery({
     queryKey: queryKeys.reportFile(selected),
     queryFn: () => getReportFile(selected),
-    enabled: !!selected,
+    enabled: index.isSuccess && !!selected,
   });
 
   const compareInfos = useMemo(
@@ -76,16 +82,41 @@ export default function ReportViewer() {
     [filesOfCat, compareFiles],
   );
 
-  return (
-    <Space direction="vertical" size={16} style={{ width: '100%' }}>
+  const heading = (
+    <>
       <PageHeader title={`报表 · ${category}`} accent={ACCENTS.rank} />
       <Breadcrumb items={[{ title: <Link to="/reports">报表总览</Link> }, { title: category }]} />
+    </>
+  );
+  if (!index.isSuccess)
+    return (
+      <Space direction="vertical" size={16} style={{ width: '100%' }}>
+        {heading}
+        {index.isError ? (
+          <Alert
+            type="error"
+            showIcon
+            message={toApiError(index.error).message}
+            action={<Button onClick={() => void index.refetch()}>重试索引</Button>}
+          />
+        ) : (
+          <ChartSkeleton height={260} />
+        )}
+      </Space>
+    );
+  const comparable = [
+    'eval',
+    'ab-report',
+    'ad-report',
+    'ad-attribution',
+    'ad-quality',
+    'data-quality',
+  ].includes(category);
+  return (
+    <Space direction="vertical" size={16} style={{ width: '100%' }}>
+      {heading}
       {!fileAllowed ? (
-        <Alert
-          type="warning"
-          showIcon
-          message="文件不在当前分类索引中,已拒绝请求(防路径穿越/错链)。"
-        />
+        <Alert type="warning" showIcon message="文件不在当前分类索引中，请重新选择。" />
       ) : null}
       <Space wrap>
         <span>选择文件</span>
@@ -93,20 +124,19 @@ export default function ReportViewer() {
           aria-label="报表文件"
           style={{ width: 'min(320px, calc(100vw - 64px))' }}
           value={selected || undefined}
-          placeholder="该分类暂无文件"
+          placeholder={filesOfCat.length ? '请选择报表文件' : '该分类暂无文件'}
           onChange={(v) => setSearch({ file: v })}
           options={filesOfCat.map((f) => ({
             value: f.fileName,
             label: `${f.timestamp} (${f.fileName})`,
           }))}
         />
+        {category === 'ab-report' && selected && user?.roles.includes('ADMIN') && (
+          <Link to={'/bucket-board?file=' + encodeURIComponent(selected)}>在桶对比大盘查看</Link>
+        )}
       </Space>
 
-      {index.isError ? (
-        <Alert type="error" showIcon message={toApiError(index.error).message} />
-      ) : null}
-
-      {filesOfCat.length >= 2 ? (
+      {comparable && filesOfCat.length >= 2 ? (
         <CollapsibleCard
           title="趋势对比(跨时间戳,选 2+ 份叠加)"
           icon={<LineChartOutlined />}
@@ -119,7 +149,7 @@ export default function ReportViewer() {
               allowClear
               style={{ width: '100%' }}
               placeholder="选择 2 份及以上同类型报表进行趋势对比"
-              value={compareFiles}
+              value={compareInfos.map((f) => f.fileName)}
               onChange={setCompareFiles}
               maxTagCount="responsive"
               options={filesOfCat.map((f) => ({ value: f.fileName, label: f.timestamp }))}
@@ -133,7 +163,7 @@ export default function ReportViewer() {
         </CollapsibleCard>
       ) : null}
 
-      {!selected ? (
+      {!fileAllowed ? null : !selected ? (
         <EmptyState
           icon={<FileSearchOutlined />}
           accent={ACCENTS.rank}
@@ -143,7 +173,12 @@ export default function ReportViewer() {
       ) : fileQuery.isLoading ? (
         <ChartSkeleton height={360} />
       ) : fileQuery.isError ? (
-        <Alert type="error" showIcon message={toApiError(fileQuery.error).message} />
+        <Alert
+          type="error"
+          showIcon
+          message={toApiError(fileQuery.error).message}
+          action={<Button onClick={() => void fileQuery.refetch()}>重试文件</Button>}
+        />
       ) : fileQuery.data ? (
         renderViz(category, fileQuery.data)
       ) : null}

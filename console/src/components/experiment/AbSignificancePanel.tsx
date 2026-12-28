@@ -1,6 +1,6 @@
 import { Alert, Card, Space, Spin, Table, Tag, Tooltip, Typography } from 'antd';
 import CollapsibleCard from '../CollapsibleCard';
-import EErrorBar from '../charts/EErrorBar';
+import AbCtrChart from './AbCtrChart';
 import type { AbBucketRow, AbReportData } from './abReport';
 import { significantBuckets } from './abReport';
 import { toApiError } from '../../api/errors';
@@ -57,17 +57,7 @@ export default function AbSignificancePanel({
 
   const rows = data.rows;
   const hasSig = data.hasSignificance;
-  const pct = (n: number) => (Number.isFinite(n) ? +(n * 100).toFixed(3) : 0);
   const pctStr = (n: number) => (Number.isFinite(n) ? (n * 100).toFixed(3) + '%' : 'n/a');
-
-  const cats = rows.map((r) => r.bucket);
-  const values = rows.map((r) => pct(r.ctr));
-  // 有 CI 列则画须;否则退化为柱(low=high=ctr,须收拢不可见)。
-  const low = rows.map((r) => (hasSig && Number.isFinite(r.ciLow) ? pct(r.ciLow) : pct(r.ctr)));
-  const high = rows.map((r) => (hasSig && Number.isFinite(r.ciHigh) ? pct(r.ciHigh) : pct(r.ctr)));
-  const markers = rows.map((r) =>
-    r.isBaseline ? '基线' : r.significant === true ? '★ 显著' : null,
-  );
 
   const baseline = rows.find((r) => r.isBaseline);
   const sigRows = significantBuckets(rows);
@@ -85,7 +75,7 @@ export default function AbSignificancePanel({
       <Space direction="vertical" size={12} style={{ width: '100%' }}>
         <Typography.Text type="secondary" style={{ fontSize: 12 }}>
           逐桶 CTR
-          {hasSig ? ' · Wilson 95% CI · ★=相对基线显著' : '(旧格式:无 CI/显著性列)'}
+          {hasSig ? ' · Wilson CI · ★ 表示相对基线显著' : ' · 比较条件不足，仅展示观测值'}
           {baseline ? (
             <>
               {' · 基线桶='}
@@ -94,17 +84,7 @@ export default function AbSignificancePanel({
           ) : null}
         </Typography.Text>
 
-        <EErrorBar
-          categories={cats}
-          values={values}
-          low={low}
-          high={high}
-          markers={markers}
-          barName="CTR%"
-          yName="%"
-          height={340}
-          fileName="ab-online-ctr.png"
-        />
+        <AbCtrChart rows={rows} hasSignificance={hasSig} fileName="ab-online-ctr.png" />
 
         {/* AA 校验提示:显著桶若与基线实为同策略,则分桶/埋点有偏。基于 report 数据的纯文案。 */}
         {hasSig ? (
@@ -118,7 +98,7 @@ export default function AbSignificancePanel({
                   有 {sigRows.length} 个桶与基线 CTR 差异显著(
                   {sigRows.map((r) => r.bucket).join('、')})。若其中存在与基线<b>同策略</b>的桶(AA
                   测试),则分桶/埋点可能有偏,应先修分流再做正式
-                  A/B;若确为不同策略,则这是真实的实验效果。
+                  A/B。请同时核对样本量和实验期间的实际配置。
                 </span>
               }
             />
@@ -165,7 +145,7 @@ export default function AbSignificancePanel({
             },
             { title: 'CTR', dataIndex: 'ctr', align: 'right', render: (n: number) => pctStr(n) },
             {
-              title: '95% CI',
+              title: '置信区间',
               key: 'ci',
               render: (_: unknown, r) =>
                 hasSig && Number.isFinite(r.ciLow) && Number.isFinite(r.ciHigh) ? (

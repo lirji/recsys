@@ -40,6 +40,8 @@ export default function EErrorBar({
   highlightIndex?: number;
   highlightColor?: string;
 }) {
+  const escape = (s: string) =>
+    s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
   const base = PALETTE[colorIndex % PALETTE.length];
   const fmt = (n: number) => (Number.isFinite(n) ? +n.toFixed(4) : 0);
 
@@ -52,14 +54,19 @@ export default function EErrorBar({
       formatter: (params: { dataIndex: number }[]) => {
         if (!params?.length) return '';
         const i = params[0].dataIndex;
-        const mk = markers?.[i] ? `<br/><b>${markers[i]}</b>` : '';
-        return `<b>${categories[i]}</b><br/>${barName}: <b>${fmt(values[i])}</b><br/>95% CI: [${fmt(low[i])}, ${fmt(high[i])}]${mk}`;
+        const mk = markers?.[i] ? `<br/><b>${escape(markers[i])}</b>` : '';
+        return `<b>${escape(categories[i])}</b><br/>${barName}: <b>${fmt(values[i])}</b><br/>CI: [${fmt(low[i])}, ${fmt(high[i])}]${mk}`;
       },
     },
     xAxis: {
       type: 'category' as const,
       data: categories,
-      axisLabel: { interval: 0, rotate: categories.length > 6 ? 30 : 0, width: 120, overflow: 'truncate' as const },
+      axisLabel: {
+        interval: 0,
+        rotate: categories.length > 6 ? 30 : 0,
+        width: 120,
+        overflow: 'truncate' as const,
+      },
     },
     yAxis: { type: 'value' as const, name: yName, min: 0 },
     series: [
@@ -81,10 +88,16 @@ export default function EErrorBar({
                         borderType: 'dashed' as const,
                         borderRadius: [4, 4, 0, 0] as [number, number, number, number],
                       }
-                    : { color: barGradient(base), borderRadius: [4, 4, 0, 0] as [number, number, number, number] },
+                    : {
+                        color: barGradient(base),
+                        borderRadius: [4, 4, 0, 0] as [number, number, number, number],
+                      },
               })),
         barMaxWidth: 40,
-        itemStyle: { color: barGradient(base), borderRadius: [4, 4, 0, 0] as [number, number, number, number] },
+        itemStyle: {
+          color: barGradient(base),
+          borderRadius: [4, 4, 0, 0] as [number, number, number, number],
+        },
         // baselineValue 未传 → markLine=undefined,ECharts 视作不存在,与原先渲染一致。
         markLine:
           baselineValue != null
@@ -92,7 +105,12 @@ export default function EErrorBar({
                 silent: true,
                 symbol: 'none' as const,
                 lineStyle: { color: '#8a94a6', type: 'dashed' as const, width: 1 },
-                label: { formatter: '基线', color: '#8a94a6', fontSize: 11, position: 'insideEndTop' as const },
+                label: {
+                  formatter: '基线',
+                  color: '#8a94a6',
+                  fontSize: 11,
+                  position: 'insideEndTop' as const,
+                },
                 data: [{ yAxis: baselineValue }],
               }
             : undefined,
@@ -114,13 +132,24 @@ export default function EErrorBar({
         encode: { x: 0, y: [1, 2] },
         z: 5,
         tooltip: { show: false },
-        renderItem: (_params: unknown, api: { value: (i: number) => number; coord: (p: number[]) => number[]; size?: (v: number[]) => number[] }) => {
+        renderItem: (
+          _params: unknown,
+          api: {
+            value: (i: number) => number;
+            coord: (p: number[]) => number[];
+            size?: (v: number[]) => number[];
+          },
+        ) => {
           const xi = api.value(0);
           const lowP = api.coord([xi, api.value(1)]);
           const highP = api.coord([xi, api.value(2)]);
           const cap = Math.max(3, (api.size ? api.size([1, 0])[0] : 20) * 0.14);
           const style = { stroke: WHISKER, lineWidth: 1.5, fill: rgba('#ffffff', 0) };
-          const seg = (x1: number, y1: number, x2: number, y2: number) => ({ type: 'line' as const, shape: { x1, y1, x2, y2 }, style });
+          const seg = (x1: number, y1: number, x2: number, y2: number) => ({
+            type: 'line' as const,
+            shape: { x1, y1, x2, y2 },
+            style,
+          });
           return {
             type: 'group' as const,
             children: [

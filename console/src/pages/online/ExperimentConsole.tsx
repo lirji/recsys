@@ -1,5 +1,6 @@
 import { showApiError } from '../../api/errors';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
+import { exposureEpoch } from '../../exposure/identity';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   App,
@@ -46,19 +47,25 @@ export default function ExperimentConsole() {
   const abQuery = useAbReport();
   const abRows = abQuery.data?.rows ?? [];
 
-  const [weights, setWeights] = useState<Record<string, number>>({});
-  useEffect(() => {
-    if (!snap) return;
-    const next: Record<string, number> = {};
-    for (const [layer, cfg] of Object.entries(snap.staticLayers)) {
-      for (const [variant, w] of Object.entries(cfg.variants)) next[`${layer}/${variant}`] = w;
-    }
-    setWeights(next);
-  }, [snap]);
-
-  // 首次快照已到但effect尚未同步编辑态时，仍使用真实权重，不能临时把整层保存成0。
-  const currentWeight = (layer: string, variant: string) =>
-    weights[`${layer}/${variant}`] ?? snap?.staticLayers[layer]?.variants[variant] ?? 0;
+  // 草稿仅保存用户实际编辑的字段，快照刷新不覆盖未提交的层。
+  const [weights, setWeights] = useState<Record<string, number | null>>({});
+  const [receipt, setReceipt] = useState<{
+    layer: string;
+    confirmed: string[];
+    unknown?: string;
+    unsent: string[];
+    mismatches: string[];
+  }>();
+  const currentWeight = (layer: string, variant: string) => {
+    const key = `${layer}/${variant}`;
+    return key in weights ? weights[key] : snap!.staticLayers[layer].variants[variant];
+  };
+  const discard = (layer: string, variants: string[]) =>
+    setWeights((old) => {
+      const next = { ...old };
+      for (const variant of variants) delete next[`${layer}/${variant}`];
+      return next;
+    });
 
   const applyWrite = async (fn: () => Promise<ExperimentWriteResult>, ok: string) => {
     const r = await fn();
@@ -84,26 +91,80 @@ export default function ExperimentConsole() {
     onError: onWriteError,
   });
   const saveLayerMut = useMutation({
-    mutationFn: async ({ layer, variants }: { layer: string; variants: string[] }) => {
-      for (const variant of variants) {
-        await setVariantWeight(layer, variant, currentWeight(layer, variant));
+    retry: false,
+    mutationFn: async ({
+      layer,
+      changes,
+      epoch,
+    }: {
+      layer: string;
+      changes: { variant: string; value: number }[];
+      epoch: number;
+    }) => {
+      const confirmed: string[] = [];
+      let unknown: string | undefined;
+      for (const { variant, value } of changes) {
+        if (epoch !== exposureEpoch()) return;
+        try {
+          await setVariantWeight(layer, variant, value);
+          confirmed.push(variant);
+        } catch (error) {
+          if (epoch !== exposureEpoch()) return;
+          unknown = variant;
+          showApiError(error, message.error);
+          break;
+        }
       }
+      if (epoch !== exposureEpoch()) return;
+      // 非原子接口。回读只核对实际值，不能由 HTTP 成功推断整层已经一致。
+      await queryClient.invalidateQueries({
+        queryKey: queryKeys.experiment(),
+        refetchType: 'none',
+      });
+      const result = await query.refetch();
+      if (epoch !== exposureEpoch()) return;
+      const matches = changes
+        .filter(
+          (c) =>
+            result.isSuccess &&
+            confirmed.includes(c.variant) &&
+            result.data.staticLayers[layer]?.variants[c.variant] === c.value,
+        )
+        .map((c) => c.variant);
+      discard(layer, matches);
+      const mismatches = confirmed.filter((v) => !matches.includes(v));
+      const unsent = changes.slice(confirmed.length + (unknown ? 1 : 0)).map((c) => c.variant);
+      setReceipt({ layer, confirmed, unknown, unsent, mismatches });
+      if (!unknown && !mismatches.length) message.success(`已保存 ${layer} 层权重`);
     },
-    onSuccess: async (_, { layer }) => {
-      message.success(`已保存 ${layer} 层权重`);
-      await queryClient.invalidateQueries({ queryKey: queryKeys.experiment() });
-    },
-    onError: onWriteError,
   });
   const clearMut = useMutation({
     mutationFn: () => applyWrite(clearOverride, '已清空 override'),
     onError: onWriteError,
   });
 
+  const busy =
+    globalMut.isPending ||
+    layerMut.isPending ||
+    clearMut.isPending ||
+    saveLayerMut.isPending ||
+    query.isFetching;
+  const locked = busy || query.isError;
+  const readError = query.isError ? (
+    <Alert
+      type="error"
+      showIcon
+      message={toApiError(query.error).message}
+      description={snap ? '回读失败，保留草稿。请核对实际权重后再操作。' : undefined}
+      action={
+        <Button loading={query.isFetching} onClick={() => void query.refetch()}>
+          重新读取
+        </Button>
+      }
+    />
+  ) : null;
   if (query.isLoading) return <ResultRowsSkeleton rows={4} />;
-  if (query.isError)
-    return <Alert type="error" showIcon message={toApiError(query.error).message} />;
-  if (!snap) return null;
+  if (!snap) return readError;
 
   const globalOn = snap.enabled ?? snap.staticEnabled;
 
@@ -112,24 +173,34 @@ export default function ExperimentConsole() {
       <PageHeader
         title="实验管理"
         accent={ACCENTS.rank}
-        description="分层 A/B,改权重写 Redis,不用重启。"
+        description="开关立即生效。权重按层保存，只提交有变化的整数项。离开本页会丢失未保存的草稿。"
       />
+      {readError}
+      {receipt && (
+        <Alert
+          type={receipt.unknown || receipt.mismatches.length ? 'warning' : 'success'}
+          showIcon
+          message={`${receipt.layer} 层上次保存 · 已确认 ${receipt.confirmed.join('、') || '无'}`}
+          description={`需核对 ${[...receipt.mismatches, receipt.unknown].filter(Boolean).join('、') || '无'} · 未发送 ${receipt.unsent.join('、') || '无'} · ${!receipt.confirmed.length ? '未收到成功确认，请核对实际值。' : receipt.mismatches.length ? '部分已确认项未能通过回读核对，请检查当前值。' : '已确认项与回读一致。'}`}
+        />
+      )}
       <Card>
         <Space align="center" size={16} wrap>
           <Typography.Text strong>全局实验开关</Typography.Text>
           <Switch
+            aria-label="全局实验开关"
+            disabled={locked}
             checked={globalOn}
             loading={globalMut.isPending}
             onChange={(v) => globalMut.mutate(v)}
           />
-          <Typography.Text type="secondary">
-            写 Redis 覆盖层,点保存后对后续请求生效。
-          </Typography.Text>
+          <Typography.Text type="secondary">立即写入 Redis，影响后续请求。</Typography.Text>
           <Popconfirm
             title="清空所有 Redis 覆盖,回落到 yml 静态配置?"
-            onConfirm={() => clearMut.mutate()}
+            description="会重置全部层的开关和权重覆盖，本页未提交的输入仍保留。"
+            onConfirm={() => !locked && clearMut.mutate()}
           >
-            <Button danger loading={clearMut.isPending}>
+            <Button danger disabled={locked} loading={clearMut.isPending}>
               清除 override
             </Button>
           </Popconfirm>
@@ -141,12 +212,20 @@ export default function ExperimentConsole() {
           {Object.entries(snap.staticLayers).map(([layer, cfg]) => {
             const meta = LAYER_META[layer];
             const variants = Object.keys(cfg.variants);
+            const changed = variants.filter((v) => currentWeight(layer, v) !== cfg.variants[v]);
+            const invalid = changed.some((v) => {
+              const w = currentWeight(layer, v);
+              return w === null || !Number.isInteger(w) || w < 0 || w > 100;
+            });
+
             return (
               <div key={layer} className={`exp-layer${layer === 'ad' ? ' exp-layer-ad' : ''}`}>
                 <Space align="center" wrap size={8} style={{ minWidth: 220 }}>
                   <Switch
+                    aria-label={layer + ' 实验开关'}
+                    disabled={locked}
                     checked={cfg.enabled !== false}
-                    loading={layerMut.isPending}
+                    loading={layerMut.isPending && layerMut.variables?.layer === layer}
                     onChange={(v) => layerMut.mutate({ layer, value: v })}
                   />
                   <Tooltip title={meta?.hint}>
@@ -155,28 +234,31 @@ export default function ExperimentConsole() {
                   <Tag>{layer}</Tag>
                   {layer === 'ad' ? <Tag color="gold">广告专用分桶</Tag> : null}
                 </Space>
-                <Space
-                  align="center"
-                  wrap
-                  size={10}
-                  style={{ flex: 1, justifyContent: 'flex-end' }}
-                >
+                <Space align="center" wrap size={10} className="exp-weights">
                   {variants.map((variant) => {
                     const key = `${layer}/${variant}`;
                     const st = abRows.length ? variantOnlineStat(abRows, layer, variant) : null;
                     return (
-                      <Space key={variant} size={6}>
+                      <Space wrap className="exp-variant" key={variant} size={6}>
                         <Typography.Text className="mono" style={{ fontSize: 12 }}>
                           {variant}
                         </Typography.Text>
                         <InputNumber
+                          aria-label={key + ' 权重'}
+                          disabled={busy}
+                          status={changed.includes(variant) ? 'warning' : undefined}
                           min={0}
                           max={100}
                           size="small"
                           value={currentWeight(layer, variant)}
-                          onChange={(v) => setWeights((w) => ({ ...w, [key]: v ?? 0 }))}
+                          onChange={(v) => setWeights((w) => ({ ...w, [key]: v }))}
                         />
-                        {st ? (
+                        {changed.includes(variant) && (
+                          <Typography.Text type="secondary">
+                            当前 {cfg.variants[variant]}
+                          </Typography.Text>
+                        )}
+                        {st && Number.isFinite(st.ctr) ? (
                           <Typography.Text
                             type="secondary"
                             className="mono"
@@ -185,7 +267,7 @@ export default function ExperimentConsole() {
                             {(st.ctr * 100).toFixed(2)}%
                             {st.anySignificant ? (
                               <Tag color="green" style={{ marginInlineStart: 4 }}>
-                                显著
+                                含显著桶
                               </Tag>
                             ) : null}
                           </Typography.Text>
@@ -196,11 +278,29 @@ export default function ExperimentConsole() {
                   <Button
                     size="small"
                     type="primary"
-                    loading={saveLayerMut.isPending}
-                    onClick={() => saveLayerMut.mutate({ layer, variants })}
+                    disabled={locked || invalid || !changed.length}
+                    loading={saveLayerMut.isPending && saveLayerMut.variables?.layer === layer}
+                    onClick={() =>
+                      saveLayerMut.mutate({
+                        layer,
+                        epoch: exposureEpoch(),
+                        changes: changed.map((variant) => ({
+                          variant,
+                          value: currentWeight(layer, variant)!,
+                        })),
+                      })
+                    }
                   >
                     保存
                   </Button>
+                  {changed.length > 0 && (
+                    <Button size="small" disabled={busy} onClick={() => discard(layer, variants)}>
+                      放弃本层草稿
+                    </Button>
+                  )}
+                  {invalid && (
+                    <Typography.Text type="danger">权重须为 0 到 100 的整数</Typography.Text>
+                  )}
                 </Space>
               </div>
             );

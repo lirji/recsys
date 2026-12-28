@@ -53,12 +53,20 @@ it('逐变体写入中途失败停止后续写并刷新实际配置，不提示�
       </QueryClientProvider>
     </App>,
   );
-  fireEvent.click(await screen.findByRole('button', { name: /保\s*存/ }));
+  const save = await screen.findByRole('button', { name: /保\s*存/ });
+  expect(save).toBeDisabled();
+  const inputs = screen.getAllByRole('spinbutton');
+  [40, 45, 15].forEach((value, i) =>
+    fireEvent.change(inputs[i], { target: { value: String(value) } }),
+  );
+  fireEvent.click(save);
   expect(await screen.findByText(formatError('EXPERIMENT_WRITE_UNCONFIRMED'))).toBeInTheDocument();
   expect(mocks.weight.mock.calls).toEqual([
-    ['rank', 'v1', 50],
-    ['rank', 'v2', 50],
+    ['rank', 'v1', 40],
+    ['rank', 'v2', 45],
   ]);
   await waitFor(() => expect(mocks.get.mock.calls.length).toBeGreaterThanOrEqual(2));
+  expect(await screen.findByText(/未发送 v3/)).toHaveTextContent('需核对 v1、v2');
+  expect(inputs[2]).toHaveValue('15');
   expect(screen.queryByText('已保存 rank 层权重')).not.toBeInTheDocument();
 });

@@ -300,3 +300,14 @@ body {
 .catalog-filter { margin-bottom: var(--gap-section); }
 .catalog-filter .ant-select { min-width: 9em; }
 .catalog-filter .ant-input-affix-wrapper { width: min(20em, 100%); }
+
+.exp-weights { flex: 1 1 25em; justify-content: flex-end; }
+.exp-variant .ant-input-number { width: 6em; }
+.exp-variant .ant-typography { overflow-wrap: anywhere; }
+@media (max-width: 767.98px) {
+  .exp-weights { flex-basis: 100%; justify-content: flex-start; }
+  .exp-weights > .ant-space-item:has(.exp-variant) { width: 100%; }
+  .exp-variant > .ant-space-item:first-child { min-width: 5em; }
+  .exp-variant .ant-input-number { min-height: var(--control-touch); display: inline-flex; align-items: center; }
+  .exp-weights .ant-btn { min-height: var(--control-touch); }
+}
