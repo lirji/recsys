@@ -12,10 +12,10 @@ import { setMessageApi } from './api/notify';
 import { setRedirectToLogin } from './api/nav';
 
 export default function App() {
-  const {epoch,user,switching} = useAuth();
-  useLayoutEffect(()=>{
+  const { epoch, user, switching } = useAuth();
+  useLayoutEffect(() => {
     observeAsAdmin(!switching && !!user?.roles.includes('ADMIN'));
-  },[epoch,user,switching]);
+  }, [epoch, user, switching]);
   const { message } = AntdApp.useApp();
   const navigate = useNavigate();
   const location = useLocation();

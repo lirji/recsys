@@ -400,7 +400,7 @@ export default function LoginPage() {
         </div>
       )}
 
-      <Typography.Title level={4} style={{ marginTop: 0, marginBottom: 2 }}>
+      <Typography.Title level={1} style={{ marginTop: 0, marginBottom: 2, fontSize: 'var(--font-title)' }}>
         统一身份登录
       </Typography.Title>
       <Typography.Text type="secondary">先确认 Casdoor 租户，再通过企业账号登录</Typography.Text>
@@ -465,7 +465,7 @@ export default function LoginPage() {
         </div>
       )}
 
-      <Typography.Title level={4} style={{ marginTop: 0, marginBottom: 2 }}>
+      <Typography.Title level={1} style={{ marginTop: 0, marginBottom: 2, fontSize: 'var(--font-title)' }}>
         登录
       </Typography.Title>
       <Typography.Text type="secondary">内部调试台 · 使用演示账号登录</Typography.Text>

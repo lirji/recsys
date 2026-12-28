@@ -143,7 +143,11 @@ export default function CommandPalette() {
         style={{ maxHeight: 360, overflowY: 'auto', padding: '4px 8px 12px' }}
       >
         {results.length === 0 ? (
-          <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有匹配的页面" style={{ margin: '24px 0' }} />
+          <Empty
+            image={Empty.PRESENTED_IMAGE_SIMPLE}
+            description="没有匹配的页面"
+            style={{ margin: '24px 0' }}
+          />
         ) : (
           results.map((d, i) => {
             const isActive = i === active;
@@ -171,14 +175,20 @@ export default function CommandPalette() {
                   <Typography.Text strong style={{ color: isActive ? BRAND : undefined }}>
                     {d.label}
                   </Typography.Text>
-                  <Typography.Text type="secondary" className="mono" style={{ fontSize: 12, marginInlineStart: 8 }}>
+                  <Typography.Text
+                    type="secondary"
+                    className="mono"
+                    style={{ fontSize: 12, marginInlineStart: 8 }}
+                  >
                     {d.path}
                   </Typography.Text>
                 </div>
                 <Typography.Text type="secondary" style={{ fontSize: 12, flex: '0 0 auto' }}>
                   {d.group}
                 </Typography.Text>
-                {isActive && <EnterOutlined style={{ color: BRAND, flex: '0 0 auto' }} aria-hidden />}
+                {isActive && (
+                  <EnterOutlined style={{ color: BRAND, flex: '0 0 auto' }} aria-hidden />
+                )}
               </div>
             );
           })

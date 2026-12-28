@@ -67,7 +67,7 @@ export default function CallbackPage() {
       {error ? (
         <Result
           status="error"
-          title="登录失败"
+          title={<h1 style={{ margin: 0, fontSize: 'var(--font-title)' }}>登录失败</h1>}
           subTitle={error}
           extra={
             <Button type="primary" onClick={() => navigate('/login', { replace: true })}>

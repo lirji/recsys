@@ -1,18 +1,6 @@
 import { useMemo, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import {
-  Alert,
-  Button,
-  Col,
-  Empty,
-  Row,
-  Space,
-  Table,
-  Tag,
-  Timeline,
-
-  Typography,
-} from 'antd';
+import { Alert, Button, Col, Empty, Row, Space, Table, Tag, Timeline, Typography } from 'antd';
 import {
   ApiOutlined,
   ApartmentOutlined,
@@ -54,12 +42,18 @@ const statusColor = (status: string) => {
   return 'error';
 };
 
-function Destination({path}:{path?:string|null}) {
-  const {user}=useAuth();
-  const dest=NAV_DESTINATIONS.find(d=>path===d.path || path?.startsWith(d.path+'/') || path?.startsWith(d.path+'?'));
-  return path && dest && canAccess(dest,user?.roles??[]) ? <Link to={path}>打开控制台</Link> : <Typography.Text type="secondary">—</Typography.Text>;
+function Destination({ path }: { path?: string | null }) {
+  const { user } = useAuth();
+  const dest = NAV_DESTINATIONS.find(
+    (d) => path === d.path || path?.startsWith(d.path + '/') || path?.startsWith(d.path + '?'),
+  );
+  return path && dest && canAccess(dest, user?.roles ?? []) ? (
+    <Link to={path}>打开控制台</Link>
+  ) : (
+    <Typography.Text type="secondary">—</Typography.Text>
+  );
 }
-const renderPath=(path?:string|null)=><Destination path={path}/>;
+const renderPath = (path?: string | null) => <Destination path={path} />;
 
 const checkedAtText = (health: ServiceHealth[]) => {
   const latest = health.reduce((max, item) => Math.max(max, item.checkedAt), 0);
@@ -67,7 +61,7 @@ const checkedAtText = (health: ServiceHealth[]) => {
 };
 
 export default function ProjectOverview() {
-  const {user}=useAuth();
+  const { user } = useAuth();
   const overviewQuery = useQuery({
     queryKey: ['system-overview'],
     queryFn: getSystemOverview,
@@ -120,7 +114,9 @@ export default function ProjectOverview() {
           title={title}
           icon={icon}
           accent={has ? accent : '#c0c6d0'}
-          value={has ? (opts?.precision != null ? Number(value).toFixed(opts.precision) : value) : '—'}
+          value={
+            has ? (opts?.precision != null ? Number(value).toFixed(opts.precision) : value) : '—'
+          }
           suffix={has ? opts?.suffix : undefined}
           valueColor={has ? undefined : '#bfbfbf'}
         />
@@ -148,7 +144,9 @@ export default function ProjectOverview() {
         render: (_: unknown, row: SystemModule) => (
           <Space direction="vertical" size={0}>
             <Typography.Text>{row.port ?? '-'}</Typography.Text>
-            {row.grpcPort ? <Typography.Text type="secondary">gRPC {row.grpcPort}</Typography.Text> : null}
+            {row.grpcPort ? (
+              <Typography.Text type="secondary">gRPC {row.grpcPort}</Typography.Text>
+            ) : null}
           </Space>
         ),
       },
@@ -157,7 +155,11 @@ export default function ProjectOverview() {
         dataIndex: 'gatewayPrefixes',
         width: 220,
         render: (paths: string[]) =>
-          paths.length > 0 ? paths.map((p) => <Tag key={p}>{p}</Tag>) : <Typography.Text type="secondary">内部/无</Typography.Text>,
+          paths.length > 0 ? (
+            paths.map((p) => <Tag key={p}>{p}</Tag>)
+          ) : (
+            <Typography.Text type="secondary">内部/无</Typography.Text>
+          ),
       },
       {
         title: '前端入口',
@@ -193,7 +195,8 @@ export default function ProjectOverview() {
         title: '地址',
         dataIndex: 'url',
         width: 220,
-        render: (url?: string | null) => (url ? <Typography.Text className="mono">{url}</Typography.Text> : '-'),
+        render: (url?: string | null) =>
+          url ? <Typography.Text className="mono">{url}</Typography.Text> : '-',
       },
       { title: '说明', dataIndex: 'message' },
       {
@@ -267,21 +270,37 @@ export default function ProjectOverview() {
           </>
         }
         extra={
-          <Space>{user?.roles.includes('ADMIN') && <Link to="/observability">链路观测</Link>}
-          <Button
-            loading={overviewQuery.isFetching || healthQuery.isFetching || metricsQuery.isFetching}
-            onClick={() => {
-              overviewQuery.refetch();
-              healthQuery.refetch();
-              metricsQuery.refetch();
-            }}
-          >
-            刷新
-          </Button></Space>
+          <Space>
+            {user?.roles.includes('ADMIN') && <Link to="/observability">链路观测</Link>}
+            <Button
+              loading={
+                overviewQuery.isFetching || healthQuery.isFetching || metricsQuery.isFetching
+              }
+              onClick={() => {
+                overviewQuery.refetch();
+                healthQuery.refetch();
+                metricsQuery.refetch();
+              }}
+            >
+              刷新
+            </Button>
+          </Space>
         }
       />
-      {healthQuery.isError ? <Alert type="warning" showIcon message="健康检查失败，当前状态未知" /> :
-        health.some(h=>h.kind==='app' && h.status!=='UP') && <Alert type="warning" showIcon message={`需要关注 · ${health.filter(h=>h.kind==='app' && h.status!=='UP').map(h=>h.name+' '+h.status).join('、')}`} />}
+      {healthQuery.isError ? (
+        <Alert type="warning" showIcon message="健康检查失败，当前状态未知" />
+      ) : (
+        health.some((h) => h.kind === 'app' && h.status !== 'UP') && (
+          <Alert
+            type="warning"
+            showIcon
+            message={`需要关注 · ${health
+              .filter((h) => h.kind === 'app' && h.status !== 'UP')
+              .map((h) => h.name + ' ' + h.status)
+              .join('、')}`}
+          />
+        )
+      )}
       <RecFunnelHero
         engineStatus={healthQuery.isError ? 'UNKNOWN' : engineStatus}
         healthLoading={healthQuery.isLoading}
@@ -290,20 +309,35 @@ export default function ProjectOverview() {
         moduleCount={modules.length}
         linkCount={overview.links.length}
         apiCount={overview.apis.length}
-        p99Ms={metricsAvailable ? metrics?.recommendP99Ms ?? null : null}
-        qps={metricsAvailable ? metrics?.recommendQps ?? null : null}
-        adP99Ms={metricsAvailable ? metrics?.adP99Ms ?? null : null}
+        p99Ms={metricsAvailable ? (metrics?.recommendP99Ms ?? null) : null}
+        qps={metricsAvailable ? (metrics?.recommendQps ?? null) : null}
+        adP99Ms={metricsAvailable ? (metrics?.adP99Ms ?? null) : null}
       />
 
       <Row gutter={[16, 16]}>
         <Col xs={24} sm={12} lg={6}>
-          <StatCard title="模块总数" value={modules.length} icon={<ClusterOutlined />} accent={ACCENTS.recall} />
+          <StatCard
+            title="模块总数"
+            value={modules.length}
+            icon={<ClusterOutlined />}
+            accent={ACCENTS.recall}
+          />
         </Col>
         <Col xs={24} sm={12} lg={6}>
-          <StatCard title="可运行服务" value={appCount} icon={<DeploymentUnitOutlined />} accent={ACCENTS.gsp} />
+          <StatCard
+            title="可运行服务"
+            value={appCount}
+            icon={<DeploymentUnitOutlined />}
+            accent={ACCENTS.gsp}
+          />
         </Col>
         <Col xs={24} sm={12} lg={6}>
-          <StatCard title="领域模块" value={libCount} icon={<ApartmentOutlined />} accent={ACCENTS.rerank} />
+          <StatCard
+            title="领域模块"
+            value={libCount}
+            icon={<ApartmentOutlined />}
+            accent={ACCENTS.rerank}
+          />
         </Col>
         <Col xs={24} sm={12} lg={6}>
           <StatCard
@@ -325,15 +359,33 @@ export default function ProjectOverview() {
           ) : metricsAvailable ? (
             <Typography.Text type="secondary">数据源 Prometheus · 15 秒自动刷新</Typography.Text>
           ) : (
-            <Typography.Text type="warning">{metricsQuery.isError?'指标读取失败':'当前指标不可用'}</Typography.Text>
+            <Typography.Text type="warning">
+              {metricsQuery.isError ? '指标读取失败' : '当前指标不可用'}
+            </Typography.Text>
           )
         }
       >
         <Row gutter={[16, 16]}>
-          {metricCard('推荐 P99 延迟', <ClockCircleOutlined />, metrics?.recommendP99Ms, ACCENTS.rank, { suffix: 'ms' })}
-          {metricCard('推荐 QPS', <DashboardOutlined />, metrics?.recommendQps, ACCENTS.recall, { precision: 2 })}
-          {metricCard('推荐平均延迟', <ThunderboltOutlined />, metrics?.recommendAvgMs, ACCENTS.gsp, { suffix: 'ms' })}
-          {metricCard('广告 P99 延迟', <DollarOutlined />, metrics?.adP99Ms, ACCENTS.ad, { suffix: 'ms' })}
+          {metricCard(
+            '推荐 P99 延迟',
+            <ClockCircleOutlined />,
+            metrics?.recommendP99Ms,
+            ACCENTS.rank,
+            { suffix: 'ms' },
+          )}
+          {metricCard('推荐 QPS', <DashboardOutlined />, metrics?.recommendQps, ACCENTS.recall, {
+            precision: 2,
+          })}
+          {metricCard(
+            '推荐平均延迟',
+            <ThunderboltOutlined />,
+            metrics?.recommendAvgMs,
+            ACCENTS.gsp,
+            { suffix: 'ms' },
+          )}
+          {metricCard('广告 P99 延迟', <DollarOutlined />, metrics?.adP99Ms, ACCENTS.ad, {
+            suffix: 'ms',
+          })}
         </Row>
       </CollapsibleCard>
 
@@ -343,7 +395,9 @@ export default function ProjectOverview() {
         accent={ACCENTS.gsp}
         extra={
           <Space>
-            {healthQuery.isFetching ? <Typography.Text type="secondary">刷新中</Typography.Text> : null}
+            {healthQuery.isFetching ? (
+              <Typography.Text type="secondary">刷新中</Typography.Text>
+            ) : null}
             <Typography.Text type="secondary">15 秒自动刷新</Typography.Text>
             <Button size="small" onClick={() => healthQuery.refetch()}>
               刷新健康
@@ -439,7 +493,11 @@ export default function ProjectOverview() {
                   {group.items.map((item) => (
                     <div key={item.label}>
                       <Typography.Text type="secondary">{item.label}</Typography.Text>
-                      <Typography.Paragraph className="json-block" copyable style={{ marginTop: 4 }}>
+                      <Typography.Paragraph
+                        className="json-block"
+                        copyable
+                        style={{ marginTop: 4 }}
+                      >
                         {item.command}
                       </Typography.Paragraph>
                     </div>

@@ -31,7 +31,7 @@ import {
   exposureEpoch,
 } from '../exposure/identity';
 
-// 全局身份态:当前登录用户 + 登录 / 切换 / 退出。改动后失效全部 react-query 缓存,让当前页用新身份重取。
+// 全局身份态:当前登录用户 + 登录 / 切换 / 退出。身份变化时清空会话查询和页面状态。
 // 双驱动(config/auth.ts 的 AUTH_MODE):
 //   legacy(默认) —— 演示登录,持久化在 localStorage,行为与接入前逐字一致;
 //   oidc —— Casdoor 统一登录,会话由 oidc-client-ts 自管(sessionStorage),user 是它的内存镜像,
@@ -138,7 +138,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
-  // 登录页调用(legacy):登录 → 回显身份 → 失效缓存(用新 token 重取)。
+  // 登录页调用(legacy):登录前撤销旧会话，成功后显示当前身份。
   const signIn = useCallback(async (username: string, password: string) => {
     if (AUTH_MODE !== 'legacy') throw new ClientError('AUTH_MODE_UNSUPPORTED');
     await login(username, password);
@@ -186,12 +186,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // Casdoor 端会话不结束、下次登录被 SSO 秒登);失败才兜底本地清 + 经 nav holder 跳登录
   // (AuthProvider 在 Router 外,拿不到 useNavigate)。导航全权在此,AppLayout 不再补 navigate。
   const logout = useCallback(() => {
-    revokeExposureSession();
     if (AUTH_MODE === 'legacy') {
       clearAuth();
       setUser(null);
       return;
     }
+    // 立即卸载受保护页面，但保留 OIDC 管理器的登出凭据供重定向使用。
+    setUser(null);
+    revokeExposureSession();
     void (async () => {
       try {
         const um = await getUserManager();
@@ -199,7 +201,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       } catch {
         await purgeOidcSession();
         clearAuth();
-        setUser(null);
         setUser(null);
         redirectToLogin();
       }

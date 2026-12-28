@@ -31,9 +31,27 @@ export interface FunnelHeroStats {
 }
 
 const STAGES: Omit<FunnelStage, 'count' | 'metric'>[] = [
-  { key: 'recall', label: '召回 Recall', sub: '12 路多通道 · 向量 / i2i / 双塔 / 生成式', icon: <ClusterOutlined />, accent: ACCENTS.recall },
-  { key: 'rank', label: '排序 Rank', sub: 'DeepFM · MMoE · DIN · DIEN 序列建模', icon: <LineChartOutlined />, accent: ACCENTS.rank },
-  { key: 'rerank', label: '重排 Rerank', sub: 'MMR · DPP 多样性 · 冷启动兴趣引导', icon: <DeploymentUnitOutlined />, accent: ACCENTS.rerank },
+  {
+    key: 'recall',
+    label: '召回 Recall',
+    sub: '12 路多通道 · 向量 / i2i / 双塔 / 生成式',
+    icon: <ClusterOutlined />,
+    accent: ACCENTS.recall,
+  },
+  {
+    key: 'rank',
+    label: '排序 Rank',
+    sub: 'DeepFM · MMoE · DIN · DIEN 序列建模',
+    icon: <LineChartOutlined />,
+    accent: ACCENTS.rank,
+  },
+  {
+    key: 'rerank',
+    label: '重排 Rerank',
+    sub: 'MMR · DPP 多样性 · 冷启动兴趣引导',
+    icon: <DeploymentUnitOutlined />,
+    accent: ACCENTS.rerank,
+  },
 ];
 
 // 三个阶段都由 recsys-rec-engine 在线编排,故漏斗的"活/死"= rec-engine 健康。
@@ -43,7 +61,8 @@ function deriveLive(stats: FunnelHeroStats): Live {
     return { tone: 'checking', color: STATUS.checking, label: '检测中' };
   }
   if (stats.engineStatus === 'UP') return { tone: 'online', color: STATUS.online, label: '在线' };
-  if (!stats.engineStatus || stats.engineStatus === 'UNKNOWN') return { tone: 'checking', color: STATUS.checking, label: '未知' };
+  if (!stats.engineStatus || stats.engineStatus === 'UNKNOWN')
+    return { tone: 'checking', color: STATUS.checking, label: '未知' };
   return { tone: 'offline', color: STATUS.offline, label: '离线' };
 }
 
@@ -54,14 +73,25 @@ export default function RecFunnelHero(stats: FunnelHeroStats) {
     <span
       className={`fnl-dot${online ? ' fnl-dot--pulse' : ''}`}
       aria-hidden
-      style={{ background: live.color, boxShadow: `0 0 10px 2px ${rgba(live.color, 0.7)}`, ...extra }}
+      style={{
+        background: live.color,
+        boxShadow: `0 0 10px 2px ${rgba(live.color, 0.7)}`,
+        ...extra,
+      }}
     />
   );
 
   const kicker = (
     <span style={{ color: live.color, display: 'inline-flex', alignItems: 'center', gap: 8 }}>
       {dot()}
-      在线链路 · PIPELINE {live.tone === 'online' ? 'ONLINE' : live.tone === 'offline' ? 'OFFLINE' : live.label === '未知' ? 'UNKNOWN' : 'CHECKING'}
+      在线链路 · PIPELINE{' '}
+      {live.tone === 'online'
+        ? 'ONLINE'
+        : live.tone === 'offline'
+          ? 'OFFLINE'
+          : live.label === '未知'
+            ? 'UNKNOWN'
+            : 'CHECKING'}
     </span>
   );
 
