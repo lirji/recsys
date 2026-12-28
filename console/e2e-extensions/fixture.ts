@@ -8,7 +8,7 @@ export const test = base.extend<{ role: 'ADMIN' | 'ADVERTISER' | 'USER' }>({
     const errors: Error[] = [];
     page.on('pageerror', (error) => errors.push(error));
     await page.addInitScript((role) => {
-      if (location.pathname === '/login') return;
+      if (location.pathname === '/login' || location.pathname === '/callback') return;
       const claims = btoa(
         JSON.stringify({ sub: 'isolated-operator', iss: 'fixture', roles: [role] }),
       );
@@ -43,7 +43,8 @@ export async function screens(page: Page, name: string) {
         ),
     );
   await expect.poll(fits).toBe(true);
-  if (!out || !previous) return;
+  // CI 即使不保存图片也要在断点两侧验证文档与抽屉，避免局部回归只有手工验收才能发现。
+  if (!previous) return;
   for (const width of [390, 767, 768, 991, 992, 1440]) {
     await page.setViewportSize({ width, height: 900 });
     await page.evaluate(
@@ -53,11 +54,12 @@ export async function screens(page: Page, name: string) {
         ),
     );
     await expect.poll(fits).toBe(true);
-    await page.screenshot({
-      path: join(out, name + '-' + width + '.png'),
-      animations: 'disabled',
-      fullPage: true,
-    });
+    if (out)
+      await page.screenshot({
+        path: join(out, name + '-' + width + '.png'),
+        animations: 'disabled',
+        fullPage: true,
+      });
   }
   await page.setViewportSize(previous);
 }

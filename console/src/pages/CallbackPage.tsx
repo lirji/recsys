@@ -13,7 +13,13 @@ let inflight: { key: string; promise: Promise<string> } | null = null;
 
 function runCallbackOnce(key: string, exchange: () => Promise<string>): Promise<string> {
   if (!inflight || inflight.key !== key) {
-    inflight = { key, promise: exchange() };
+    const promise = exchange();
+    inflight = { key, promise };
+    // 同一时刻只共享兑换中的任务。完成后释放查询串及异常，迟到回调不覆盖后续任务。
+    const release = () => {
+      if (inflight?.promise === promise) inflight = null;
+    };
+    void promise.then(release, release);
   }
   return inflight.promise;
 }
@@ -34,17 +40,22 @@ export default function CallbackPage() {
 
   useEffect(() => {
     let active = true;
-    runCallbackOnce(window.location.search, async () => {
-      const returnTo = await completeSignIn();
-      // 清掉地址栏上的 code/state(防刷新重放、防泄漏到历史记录)。
-      window.history.replaceState({}, document.title, returnTo);
-      return returnTo;
-    }).then(
+    const key = window.location.search;
+    const current = () =>
+      active && window.location.pathname === '/callback' && window.location.search === key;
+    const clearParams = () =>
+      window.history.replaceState(window.history.state, document.title, window.location.pathname);
+    runCallbackOnce(key, completeSignIn).then(
       (returnTo) => {
-        if (active) navigate(returnTo, { replace: true });
+        if (!current()) return;
+        clearParams();
+        navigate(returnTo, { replace: true });
       },
       (e: unknown) => {
-        if (active) setError(humanize(e));
+        if (!current()) return;
+        // 兑换失败也不让 code、state 或第三方错误说明留在当前历史记录中。
+        clearParams();
+        setError(humanize(e));
       },
     );
     return () => {
@@ -58,6 +69,8 @@ export default function CallbackPage() {
     <div
       style={{
         minHeight: '100vh',
+        padding: 'var(--gap-group)',
+        boxSizing: 'border-box',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
@@ -70,11 +83,18 @@ export default function CallbackPage() {
           title={<h1 style={{ margin: 0, fontSize: 'var(--font-title)' }}>登录失败</h1>}
           subTitle={error}
           extra={
-            <Button type="primary" onClick={() => navigate('/login', { replace: true })}>
+            <Button type="primary" size="large" onClick={() => navigate('/login', { replace: true })}>
               重新登录
             </Button>
           }
-          style={{ background: '#fff', borderRadius: 14, padding: 32 }}
+          style={{
+            background: 'var(--surface)',
+            borderRadius: 'var(--panel-radius)',
+            padding: 'var(--gap-wide)',
+            overflowWrap: 'anywhere',
+            minWidth: 0,
+            maxWidth: '100%',
+          }}
         />
       ) : (
         <div style={{ textAlign: 'center' }}>

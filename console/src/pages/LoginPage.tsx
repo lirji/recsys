@@ -247,6 +247,9 @@ const LPA_CSS = `
 
 .lpa-foot { font-size: 12px; color: rgba(30, 50, 90, 0.5); text-align: center; }
 
+@media (min-width: 768px) and (max-width: 991.98px) {
+  .lpa-brand, .lpa-form-panel { padding-inline: var(--gap-wide); }
+}
 @media (max-width: 420px) {
   .lpa-form-panel { padding: 30px 22px 26px; }
 }
@@ -412,6 +415,7 @@ export default function LoginPage() {
         <Input
           id="oidc-tenant"
           aria-describedby="oidc-tenant-help"
+          aria-invalid={!!tenantError}
           size="large"
           prefix={<ApartmentOutlined style={{ color: '#9aa4b8' }} />}
           value={tenant}
@@ -482,6 +486,7 @@ export default function LoginPage() {
           <Input
             size="large"
             prefix={<UserOutlined style={{ color: '#9aa4b8' }} />}
+            aria-label="用户名"
             placeholder="用户名"
             autoComplete="username"
           />
@@ -494,6 +499,7 @@ export default function LoginPage() {
           <Input.Password
             size="large"
             prefix={<LockOutlined style={{ color: '#9aa4b8' }} />}
+            aria-label="密码"
             placeholder="密码"
             autoComplete="current-password"
           />
