@@ -125,7 +125,9 @@ source 沿用 service、latency、data-quality，severity 为 ERROR/WARN/INFO。
 
 ### 导入与核对
 
-在仓库根目录可用 `uvx --from openapi-spec-validator==0.7.2 openapi-spec-validator docs/plans/console-renewal/PROPOSED.openapi.yaml` 检查 OpenAPI 3.1 结构。无需修改前端或服务端运行时依赖。草案提供全部必填参数的示例和 19 份 JSON 正文，包括 3 个 POST 的输入和 16 个查询或命令的输出，批次上报允许无正文。示例使用合成数据。联调时根据测试环境替换版本、编号和权限，切勿复制示例命令直连生产。
+在仓库根目录运行 `uv run --script console/scripts/check-proposals.py`。脚本在隔离的 Python 环境中验证 OpenAPI 3.1 结构、端点表与功能键、必填参数和 JSON 示例、事件和实验的提交到原号回查，并检查四个反例。首次安装校验器需要下载依赖。检查不访问业务服务，也不修改前端或服务端运行时依赖。
+
+草案提供全部必填参数的示例和 19 份 JSON 正文，包括 3 个 POST 的输入和 16 个查询或命令的输出，批次上报允许无正文。示例使用合成数据。联调时根据测试环境替换版本、编号和权限，切勿复制示例命令直连生产。
 
 结构校验不能证明时间顺序、目标归属、配置一致性、意图幂等或真实授权。前端的正反向用例在 [扩展浏览器场景](../../../console/e2e-extensions) 和 [协议单测](../../../console/src/api/__tests__)。新增后端测试时请将事务、故障、跨主体和审计断言放在对应资源服务。
 
