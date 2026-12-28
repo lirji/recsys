@@ -13,6 +13,7 @@ export { toApiError, type ApiErrorInfo } from './errors';
 
 declare module 'axios' {
   interface AxiosRequestConfig {
+    sessionEpoch?: number;
     expectedExposureScope?: string;
     expectedExposureEpoch?: number;
   }
@@ -27,7 +28,9 @@ export const http = axios.create({
 // 有 token 就带 Bearer,没有就直接发(公开只读接口无需 token)。取数按模式分派(auth/oidc.ts):
 // oidc 读 oidc-client-ts 的 sessionStorage,legacy 读 localStorage —— oidc 下残留的旧 legacy token 绝不误发。
 http.interceptors.request.use(async (config) => {
+  config.sessionEpoch ??= exposureEpoch();
   const token = await resolveToken();
+  if (config.sessionEpoch !== exposureEpoch()) throw new CanceledError();
   if (
     config.expectedExposureScope !== undefined &&
     (exposureAuthScope(token) !== config.expectedExposureScope ||
@@ -40,8 +43,14 @@ http.interceptors.request.use(async (config) => {
 });
 
 http.interceptors.response.use(
-  (r) => r,
+  (r) => {
+    if (r.config.sessionEpoch !== exposureEpoch()) throw new CanceledError();
+    return r;
+  },
   async (error: AxiosError) => {
+    const obsolete = () =>
+      error.config?.sessionEpoch !== undefined && error.config.sessionEpoch !== exposureEpoch();
+    if (obsolete()) throw new CanceledError();
     const status = error.response?.status;
     if (status === errorCodes.UNAUTHORIZED.httpStatus) {
       if (AUTH_MODE === 'oidc') {
@@ -52,7 +61,7 @@ http.interceptors.response.use(
           original._retried = true;
           try {
             const user = await silentRenew();
-            if (user?.access_token) {
+            if (!obsolete() && user?.access_token) {
               original.headers.Authorization = `Bearer ${user.access_token}`;
               return http(original);
             }
@@ -61,6 +70,7 @@ http.interceptors.response.use(
           }
         }
         // removeUser 触发 userUnloaded → AuthProvider 置空 user → 守卫生效;再显式跳登录页。
+        if (obsolete()) throw new CanceledError();
         await purgeOidcSession();
         redirectToLogin();
       } else {

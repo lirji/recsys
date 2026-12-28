@@ -21,15 +21,13 @@ export const STATUS = {
   offline: '#ff6b72',
 } as const;
 
-// 全站表面色:有方向感的多层光晕页底(左上蓝 / 右上青 / 右下紫,与漏斗带同色语言)+ 侧栏微渐变 + 卡片描边/阴影。
+export const LAYOUT = { nav: 220, rail: 72, drawer: 320, control: 32, touch: 40 } as const;
+export const TEXT = { heading: '#1f2a44', secondary: '#52647d' } as const;
+
 export const SURFACE = {
-  page:
-    'radial-gradient(1100px 560px at 4% -10%, rgba(45,108,223,0.16), transparent 60%),' +
-    'radial-gradient(820px 480px at 98% -8%, rgba(34,211,238,0.12), transparent 56%),' +
-    'radial-gradient(960px 620px at 104% 112%, rgba(139,92,246,0.14), transparent 58%),' +
-    'linear-gradient(160deg, #e6edff 0%, #eef2fb 46%, #f0e9ff 100%)',
+  page: '#f4f6fb',
   sider: 'linear-gradient(180deg, #ffffff 0%, #f6f8ff 100%)', // 侧栏:淡竖向渐变
-  cardBorder: '#eef1f7', // 卡片/表格描边(柔)
+  cardBorder: '#dfe6f0', // 卡片/表格描边(柔)
   cardShadow: '0 1px 2px rgba(20,40,90,0.04), 0 10px 28px -14px rgba(20,40,90,0.14)',
 } as const;
 

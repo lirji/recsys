@@ -46,7 +46,7 @@ export default function ItemCard({
         <Space size={8} wrap>
           {meta?.title ? (
             <>
-              <Typography.Text strong ellipsis style={{ maxWidth: 260 }}>
+              <Typography.Text strong className="item-title">
                 {meta.title}
               </Typography.Text>
               <Typography.Text type="secondary" className="mono" style={{ fontSize: 12 }}>

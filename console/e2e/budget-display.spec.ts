@@ -77,9 +77,10 @@ test('预算未知不显示零进度，详情保留待确认', async ({ page }, 
   await page.getByRole('button', { name: '收起菜单' }).click();
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(page.getByRole('button', { name: '展开菜单' })).toBeVisible();
-  await expect
-    .poll(() => page.locator('.shell-sider').evaluate((el) => el.getBoundingClientRect().width))
-    .toBeLessThanOrEqual(1); // 收起后只保留壳层的 1px 边框。
+  await page.getByRole('button', { name: '展开菜单' }).click();
+  await expect(page.getByRole('dialog').getByRole('navigation')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog')).not.toBeVisible();
   await page.screenshot({ path: testInfo.outputPath('budget-detail-mobile.png'), fullPage: true });
 });
 

@@ -24,7 +24,12 @@ import {
 } from '../auth/oidc';
 import { redirectToLogin } from '../api/nav';
 import { ClientError } from '../api/errors';
-import { exposureAuthScope, revokeExposureSession } from '../exposure/identity';
+import {
+  exposureAuthScope,
+  revokeExposureSession,
+  onExposureRevoked,
+  exposureEpoch,
+} from '../exposure/identity';
 
 // 全局身份态:当前登录用户 + 登录 / 切换 / 退出。改动后失效全部 react-query 缓存,让当前页用新身份重取。
 // 双驱动(config/auth.ts 的 AUTH_MODE):
@@ -42,6 +47,7 @@ interface AuthCtx {
    */
   ready: boolean;
   switching: boolean;
+  epoch: number;
   /** legacy 专用:演示账号登录。oidc 模式下调用是编程错误,直接抛。 */
   signIn: (username: string, password: string) => Promise<void>;
   /** oidc 专用:跳 Casdoor 授权页(returnTo 经 OIDC state 往返,回调后回原页)。 */
@@ -64,6 +70,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [ready, setReady] = useState(AUTH_MODE === 'legacy');
   const [switching, setSwitching] = useState(false);
 
+  const [epoch, setEpoch] = useState(exposureEpoch);
+  useEffect(
+    () =>
+      onExposureRevoked(() => {
+        // 清除而非失效，避免旧页面用新凭据重新发出有曝光副作用的请求。
+        queryClient.clear();
+        setEpoch(exposureEpoch());
+        if (AUTH_MODE === 'legacy') setUser(getCurrentUser());
+      }),
+    [queryClient],
+  );
+
   // —— oidc:启动引导 + 事件同步(单一状态源 = oidc-client-ts 存储,这里只做镜像) ——
   useEffect(() => {
     if (AUTH_MODE !== 'oidc') return;
@@ -75,12 +93,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       .then((um) => {
         if (disposed) return;
         let knownScope: string | null = null;
+        let knownUser: string | undefined;
         const onLoaded = (u: { access_token?: string }) => {
           const scope = exposureAuthScope(u.access_token ?? null);
           // 同主体续期保留队列；跨主体在通知 React 前撤销，阻止旧请求/迟到 ACK。
-          if (knownScope && knownScope !== scope) revokeExposureSession();
+          const next = userFromCasdoorToken(u.access_token);
+          const identity = JSON.stringify(next);
+          if (knownUser && (knownScope !== scope || knownUser !== identity))
+            revokeExposureSession();
+          knownUser = identity;
           knownScope = scope;
-          setUser(userFromCasdoorToken(u.access_token));
+          setUser(next);
         };
         // 刷新恢复:有未过期存储会话则直接建镜像;过期/坏 token 不建会话(401 单飞续期兜底)。
         // 无论恢复与否,恢复动作完成后才置 ready —— 守卫在此之前不得重定向(掉登录态 bug 的根因)。
@@ -116,15 +139,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   // 登录页调用(legacy):登录 → 回显身份 → 失效缓存(用新 token 重取)。
-  const signIn = useCallback(
-    async (username: string, password: string) => {
-      if (AUTH_MODE !== 'legacy') throw new ClientError('AUTH_MODE_UNSUPPORTED');
-      await login(username, password);
-      setUser(getCurrentUser());
-      await queryClient.invalidateQueries();
-    },
-    [queryClient],
-  );
+  const signIn = useCallback(async (username: string, password: string) => {
+    if (AUTH_MODE !== 'legacy') throw new ClientError('AUTH_MODE_UNSUPPORTED');
+    await login(username, password);
+    setUser(getCurrentUser());
+  }, []);
 
   // 登录页调用(oidc):整页跳 Casdoor 授权,returnTo 塞进 OIDC state 往返。
   const signInOidc = useCallback(async (returnTo: string) => {
@@ -143,28 +162,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       throw new ClientError('OIDC_TOKEN_INVALID');
     }
     setUser(derived);
-    await queryClient.invalidateQueries();
+    queryClient.clear();
     const state = oidcUser.state as { returnTo?: unknown } | undefined;
     return sanitizeReturnTo(state?.returnTo) ?? '/overview';
   }, [queryClient]);
 
   // 顶栏切换 = 以另一 demo 用户重登(legacy 专属;oidc 下切换行已隐藏,防御性 no-op)。
-  const switchUser = useCallback(
-    async (username: string) => {
-      if (AUTH_MODE !== 'legacy') return;
-      setSwitching(true);
-      try {
-        clearAuth();
-        await login(username, username); // 密码 = 用户名
-        setUser(getCurrentUser());
-        // 换了身份 → 失效所有查询,当前页自动用新 token 重取(高/低权限切换时数据刷新或看到 403 提示)。
-        await queryClient.invalidateQueries();
-      } finally {
-        setSwitching(false); // 成功/失败都复位
-      }
-    },
-    [queryClient],
-  );
+  const switchUser = useCallback(async (username: string) => {
+    if (AUTH_MODE !== 'legacy') return;
+    setSwitching(true);
+    try {
+      clearAuth();
+      setUser(null);
+      await login(username, username); // 密码 = 用户名
+      setUser(getCurrentUser());
+    } finally {
+      setSwitching(false); // 成功/失败都复位
+    }
+  }, []);
 
   // 退出。legacy:清身份态 → user=null,路由守卫拦回登录页(调用方负责导航,现状不变)。
   // oidc:直接 signoutRedirect(库内部自取 id_token_hint 并 removeUser,先手动清会丢 hint 导致
@@ -185,6 +200,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         await purgeOidcSession();
         clearAuth();
         setUser(null);
+        setUser(null);
         redirectToLogin();
       }
     })();
@@ -196,13 +212,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       mode: AUTH_MODE,
       ready,
       switching,
+      epoch,
       signIn,
       signInOidc,
       completeSignIn,
       switchUser,
       logout,
     }),
-    [user, ready, switching, signIn, signInOidc, completeSignIn, switchUser, logout],
+    [user, ready, switching, epoch, signIn, signInOidc, completeSignIn, switchUser, logout],
   );
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;

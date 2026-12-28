@@ -32,9 +32,9 @@ const ReportsIndex = lazy(() => import('./pages/reports/ReportsIndex'));
 const ReportViewer = lazy(() => import('./pages/reports/ReportViewer'));
 
 export function RequireAuth({ children }: { children: ReactNode }) {
-  const { user, ready } = useAuth();
+  const { user, ready, switching } = useAuth();
   const location = useLocation();
-  if (!ready) {
+  if (!ready || switching) {
     return (
       <div style={{ minHeight: '60vh', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
         <Spin size="large" />

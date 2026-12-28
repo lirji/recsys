@@ -129,7 +129,7 @@ export default function FunnelBand({
         </div>
       )}
 
-      <div className="fnl-pipe" aria-hidden>
+      <div className="fnl-pipe">
         {stages.map((s, i) => {
           const next = stages[i + 1];
           const hasCount = s.count != null;
@@ -172,7 +172,7 @@ export default function FunnelBand({
                 </div>
               </div>
               {next && (
-                <div className="fnl-conn">
+                <div className="fnl-conn" aria-hidden>
                   <span
                     className="fnl-conn-line"
                     style={{ background: `linear-gradient(90deg, ${rgba(s.accent, 0.6)}, ${rgba(next.accent, 0.6)})` }}

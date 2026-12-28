@@ -128,7 +128,7 @@ function LegacyFeedConsole() {
                     {e.ad ? <Tag color="gold">赞助</Tag> : null}
                     {!e.ad && itemMeta(e.itemId)?.title ? (
                       <>
-                        <Typography.Text strong ellipsis style={{ maxWidth: 260 }}>
+                        <Typography.Text strong className="item-title">
                           {itemMeta(e.itemId)!.title}
                         </Typography.Text>
                         <Typography.Text type="secondary" className="mono" style={{ fontSize: 12 }}>

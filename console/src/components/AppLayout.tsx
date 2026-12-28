@@ -1,4 +1,3 @@
-import { SANDBOX_CLICK_ENABLED, SANDBOX_CONVERSION_ENABLED } from '../config/sandboxActions';
 import { showApiError } from '../api/errors';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
@@ -7,6 +6,7 @@ import {
   Button,
   Divider,
   Dropdown,
+  Drawer,
   Grid,
   InputNumber,
   Layout,
@@ -52,7 +52,7 @@ import { canAccess } from '../api/access';
 import { DEMO_USER_META, ROLE_META } from '../auth/roleMeta';
 import CommandPalette from './CommandPalette';
 import { openCommandPalette } from '../hooks/useCommandPalette';
-import { BRAND, SURFACE, rgba } from '../theme/tokens';
+import { BRAND, SURFACE, LAYOUT, rgba } from '../theme/tokens';
 
 const { Header, Sider, Content } = Layout;
 const { useBreakpoint } = Grid;
@@ -370,7 +370,14 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   const menuItems = useMemo(() => buildMenuItems(user?.roles ?? []), [user?.roles]);
   // 侧边栏收起状态,持久化到 localStorage,刷新后保持。
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem('sider-collapsed') === '1');
+  const mobile = !screens.lg;
+  const [drawer, setDrawer] = useState(false);
+  useEffect(() => setDrawer(false), [mobile, location.pathname]);
   const toggleCollapsed = () => {
+    if (mobile) {
+      setDrawer(true);
+      return;
+    }
     setCollapsed((c) => {
       const next = !c;
       localStorage.setItem('sider-collapsed', next ? '1' : '0');
@@ -395,21 +402,63 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     if (g) setOpenKeys([g.key]);
   }, [selectedKey, menuItems]);
 
-  // Sandbox 表单已有冻结用户/场景；窄屏隐藏重复全局输入，避免挤出身份菜单。
-  const sandboxNarrow =
-    (((import.meta.env.VITE_SANDBOX_EXPOSURE_ENABLED === 'true' ||
-      SANDBOX_CLICK_ENABLED ||
-      SANDBOX_CONVERSION_ENABLED) &&
-      location.pathname === '/search-ads') ||
-      (import.meta.env.VITE_NATURAL_EXPOSURE_SANDBOX_ENABLED === 'true' &&
-        ['/recommend', '/search'].includes(location.pathname)) ||
-      (import.meta.env.VITE_FEED_EXPOSURE_SANDBOX_ENABLED === 'true' &&
-        location.pathname === '/feed')) &&
-    !screens.md;
-  // 混排结果绑定页面内的原请求，顶栏可编辑 userId 不参与该请求，避免形成两个输入来源。
-  const sandboxFeed =
-    import.meta.env.VITE_FEED_EXPOSURE_SANDBOX_ENABLED === 'true' && location.pathname === '/feed';
-  const debugContext = showsDebugContext(location.pathname) && !sandboxNarrow && !sandboxFeed;
+  const path = location.pathname;
+  const hasOwnControls =
+    (import.meta.env.VITE_FEED_EXPOSURE_SANDBOX_ENABLED === 'true' && path === '/feed') ||
+    (import.meta.env.VITE_NATURAL_EXPOSURE_SANDBOX_ENABLED === 'true' &&
+      ['/recommend', '/search'].includes(path)) ||
+    (import.meta.env.VITE_SANDBOX_EXPOSURE_ENABLED === 'true' && path === '/search-ads');
+  const debugContext = showsDebugContext(path) && !hasOwnControls;
+  const showScene = !['/query', '/search', '/user-interests'].includes(path);
+  const rail = !mobile && collapsed;
+  const navigation = (
+    <nav aria-label="主导航">
+      <Menu
+        mode="inline"
+        selectedKeys={[selectedKey]}
+        items={menuItems}
+        onClick={({ key }) => {
+          if (String(key).startsWith('/')) {
+            setDrawer(false);
+            navigate(key);
+          }
+        }}
+        {...(rail
+          ? {}
+          : {
+              openKeys,
+              onOpenChange: (keys: string[]) => setOpenKeys(keys.slice(-1)),
+            })}
+        style={{ borderInlineEnd: 0, background: 'transparent' }}
+      />
+    </nav>
+  );
+  const context = debugContext && (
+    <div className="shell-context">
+      <label>
+        调试用户
+        <InputNumber
+          aria-label="调试用户"
+          min={1}
+          max={Number.MAX_SAFE_INTEGER}
+          precision={0}
+          value={userId}
+          onChange={(v) => v && setUserId(v)}
+        />
+      </label>
+      {showScene && (
+        <label>
+          场景
+          <Select
+            aria-label="场景"
+            value={scene}
+            onChange={setScene}
+            options={SCENES.map((s) => ({ value: s, label: s }))}
+          />
+        </label>
+      )}
+    </div>
+  );
 
   return (
     <Layout style={{ minHeight: '100vh' }}>
@@ -417,76 +466,53 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       <a href="#main-content" className="skip-link">
         跳到主内容
       </a>
-      <Sider
-        className="shell-sider"
-        theme="light"
-        width={220}
-        breakpoint="lg"
-        collapsible
-        collapsed={collapsed}
-        onCollapse={setCollapsed}
-        trigger={null}
-        collapsedWidth={screens.lg ? 72 : 0}
-        style={{
-          background: SURFACE.sider,
-          borderRight: `1px solid ${SURFACE.cardBorder}`,
-          // 侧栏吸附:页面变长时随 window 滚动也保持可见(机制同 Header 的 sticky)。
-          // height:100vh + alignSelf:flex-start 抵消 flex 行的默认 stretch,让 100vh 生效;
-          // overflow:auto 兜底菜单超高时侧栏内部独立滚动。
-          position: 'sticky',
-          top: 0,
-          height: '100vh',
-          alignSelf: 'flex-start',
-          overflow: 'auto',
-        }}
-      >
-        <style>{SHELL_CSS}</style>
-        <div className={`shell-brand${collapsed ? ' shell-brand--collapsed' : ''}`}>
-          <span className="shell-logo-badge" aria-hidden>
-            🎯
-          </span>
-          {!collapsed && <span className="shell-logo">recsys 控制台</span>}
-        </div>
-        <nav aria-label="主导航">
-          <Menu
-            mode="inline"
-            selectedKeys={[selectedKey]}
-            items={menuItems}
-            onClick={({ key }) => {
-              if (String(key).startsWith('/')) navigate(key);
-            }}
-            {...(collapsed
-              ? {}
-              : {
-                  openKeys,
-                  onOpenChange: (keys: string[]) => {
-                    const next = keys.filter((k) => String(k).startsWith('grp-'));
-                    const added = next.find((k) => !openKeys.includes(k));
-                    setOpenKeys(added ? [added] : next.slice(-1));
-                  },
-                })}
-            style={{ borderInlineEnd: 0, background: 'transparent' }}
-          />
-        </nav>
-      </Sider>
-      <Layout style={{ background: SURFACE.page }}>
-        <Header
-          className="shell-header"
+      <style>{SHELL_CSS}</style>
+      {mobile ? (
+        <Drawer
+          placement="left"
+          open={drawer}
+          onClose={() => setDrawer(false)}
+          title="recsys 控制台"
+          width={LAYOUT.drawer}
+          styles={{ body: { padding: 0 } }}
+        >
+          {navigation}
+        </Drawer>
+      ) : (
+        <Sider
+          className="shell-sider"
+          theme="light"
+          width={LAYOUT.nav}
+          collapsible
+          collapsed={rail}
+          trigger={null}
+          collapsedWidth={LAYOUT.rail}
           style={{
-            background: '#fff',
-            borderBottom: '1px solid #f0f0f0',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 16,
-            paddingInline: sandboxNarrow ? 8 : 24,
+            background: SURFACE.sider,
+            borderRight: `1px solid ${SURFACE.cardBorder}`,
+            position: 'sticky',
+            top: 0,
+            height: '100vh',
+            alignSelf: 'flex-start',
+            overflow: 'auto',
           }}
         >
+          <div className={`shell-brand${rail ? ' shell-brand--collapsed' : ''}`}>
+            <span className="shell-logo-badge" aria-hidden>
+              <PartitionOutlined />
+            </span>
+            {!rail && <span className="shell-logo">recsys 控制台</span>}
+          </div>
+          {navigation}
+        </Sider>
+      )}
+      <Layout style={{ background: SURFACE.page }}>
+        <Header className="shell-header">
           <Button
             type="text"
             className="shell-fold"
-            aria-label={collapsed ? '展开菜单' : '收起菜单'}
-            icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
+            aria-label={mobile || rail ? '展开菜单' : '收起菜单'}
+            icon={mobile || rail ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
             onClick={toggleCollapsed}
           />
           <Space size="middle" align="center">
@@ -501,38 +527,12 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
                 {screens.md ? <span style={{ fontSize: 12, fontWeight: 600 }}>⌘K</span> : null}
               </Button>
             </Tooltip>
-            {debugContext ? (
-              <>
-                <Space size={6}>
-                  <Typography.Text type="secondary">userId</Typography.Text>
-                  <InputNumber
-                    min={1}
-                    value={userId}
-                    onChange={(v) => v && setUserId(v)}
-                    style={{ width: 110 }}
-                  />
-                </Space>
-                <Space size={6}>
-                  <Typography.Text type="secondary">场景</Typography.Text>
-                  <Select
-                    value={scene}
-                    onChange={setScene}
-                    style={{ width: 120 }}
-                    options={SCENES.map((s) => ({ value: s, label: s }))}
-                  />
-                </Space>
-                <Divider type="vertical" style={{ height: 24, marginInline: 0 }} />
-              </>
-            ) : null}
+            {screens.md && context}
             <IdentitySwitcher />
           </Space>
         </Header>
-        <Content
-          id="main-content"
-          role="main"
-          tabIndex={-1}
-          style={{ margin: 20, outline: 'none' }}
-        >
+        {!screens.md && context}
+        <Content id="main-content" role="main" tabIndex={-1} className="shell-main">
           {children}
         </Content>
       </Layout>

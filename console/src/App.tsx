@@ -1,3 +1,4 @@
+import { useAuth } from './hooks/useAuth';
 import { useEffect } from 'react';
 import { App as AntdApp } from 'antd';
 import { useLocation, useNavigate } from 'react-router-dom';
@@ -10,6 +11,7 @@ import { setMessageApi } from './api/notify';
 import { setRedirectToLogin } from './api/nav';
 
 export default function App() {
+  const { epoch } = useAuth();
   const { message } = AntdApp.useApp();
   const navigate = useNavigate();
   const location = useLocation();
@@ -38,7 +40,7 @@ export default function App() {
   return (
     <ErrorBoundary resetKey={location.pathname}>
       <RequireAuth>
-        <AppLayout>
+        <AppLayout key={epoch}>
           <AppRoutes />
         </AppLayout>
       </RequireAuth>

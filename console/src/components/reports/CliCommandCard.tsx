@@ -23,7 +23,7 @@ export default function CliCommandCard({ job, note }: { job: string; note?: stri
         padding: '10px 12px',
       }}
     >
-      <Space style={{ width: '100%', justifyContent: 'space-between' }} align="start">
+      <Space wrap style={{ width: '100%', justifyContent: 'space-between' }} align="start">
         <div>
           <Typography.Text type="secondary" style={{ fontSize: 12 }}>
             重新生成此报表(离线作业 <b>{job}</b>){note ? ` · ${note}` : ''}

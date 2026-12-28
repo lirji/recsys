@@ -52,3 +52,15 @@ it('取消经完整HTTP拦截链返回后没有错误通知、续期或清会话
   expect(auth.purge).not.toHaveBeenCalled();
   expect(auth.redirect).not.toHaveBeenCalled();
 });
+
+it('旧身份迟到的401不会触发新身份续期或登出', async () => {
+  const { revokeExposureSession } = await import('../../exposure/identity');
+  http.defaults.adapter = async (config) => {
+    revokeExposureSession();
+    throw new AxiosError('old', undefined, config, undefined, { status: 401 } as never);
+  };
+  await expect(http.get('/api/recommend')).rejects.toBeInstanceOf(CanceledError);
+  expect(auth.renew).not.toHaveBeenCalled();
+  expect(auth.purge).not.toHaveBeenCalled();
+  expect(auth.redirect).not.toHaveBeenCalled();
+});

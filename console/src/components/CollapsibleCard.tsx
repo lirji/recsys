@@ -28,6 +28,7 @@ export default function CollapsibleCard({
       title={
         <span
           role="button"
+          aria-expanded={open}
           tabIndex={0}
           onClick={toggle}
           onKeyDown={(e) => {

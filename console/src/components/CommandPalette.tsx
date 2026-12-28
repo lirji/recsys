@@ -88,6 +88,7 @@ export default function CommandPalette() {
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       setActive((i) => (results.length ? Math.min(i + 1, results.length - 1) : 0));

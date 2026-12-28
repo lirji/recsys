@@ -27,22 +27,10 @@ body {
   margin: 0;
 }
 
-/* 内容卡片:磨砂玻璃质感,与页底蓝/青/紫光晕成一套色系 —— 半透明白 + 背板模糊,让页底渐变从卡片里透出。
-   双类名(0,2,0)优先级压过 AntD 用 colorBgContainer 给 .ant-card 刷的白底;只作用于 bordered 内容卡片,
-   不动输入框/下拉等同 token 控件,也不动顶部 bordered=false 的控制条。inset 高光给玻璃一点边缘反光。 */
 .ant-card.ant-card-bordered {
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.82), rgba(246, 249, 255, 0.78));
-  backdrop-filter: blur(10px) saturate(120%);
-  -webkit-backdrop-filter: blur(10px) saturate(120%);
-  border-color: rgba(120, 150, 210, 0.18);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65), 0 1px 2px rgba(20, 40, 90, 0.04),
-    0 12px 30px -16px rgba(35, 60, 120, 0.18);
+  background: var(--surface);
+  border-color: var(--divider);
 }
-/* 卡片标题分割线也用带蓝调的柔描边,和玻璃边缘协调。 */
-.ant-card.ant-card-bordered > .ant-card-head {
-  border-bottom-color: rgba(120, 150, 210, 0.16);
-}
-
 /* 结果行(推荐 / 搜索 / Feed 共用):hover 微抬升 + 阴影。左边框 accent 与 rank 徽章的动态色走内联 style。
    放在全局表里(而非每行内联 <style>),避免列表 N 行注入 N 份重复样式,并让 :hover / 减少动效媒体查询干净可用。 */
 .itc-row {
@@ -191,4 +179,87 @@ body {
 }
 .exp-layer-ad {
   border-left: 3px solid #f59e0b;
+}
+
+/* 控制台布局角色。与 DESIGN.md 和 check-tokens.mjs 同步。 */
+:root {
+  --gap-hint: 4px;
+  --gap-control: 8px;
+  --gap-group: 12px;
+  --gap-section: 16px;
+  --gap-page: 20px;
+  --gap-wide: 24px;
+  --font-caption: 13px;
+  --font-body: 14px;
+  --font-section: 16px;
+  --font-title: 20px;
+  --control-touch: 40px;
+  --panel-radius: 14px;
+  --heading: #1f2a44;
+  --secondary: #52647d;
+  --divider: #dfe6f0;
+  --surface: #fff;
+}
+.page-head, .shell-header, .shell-context, .shell-context label {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-section);
+}
+.page-head, .shell-header { justify-content: space-between; }
+.page-head { flex-wrap: wrap; }
+.page-head > *, .shell-main, .shell-main .ant-space-item, .shell-main .ant-space { min-width: 0; max-width: 100%; }
+.page-head h1 {
+  margin: 0;
+  color: var(--heading);
+  font-size: var(--font-title);
+  font-weight: 700;
+  line-height: 1.4;
+  border-inline-start: 3px solid;
+  padding-inline-start: var(--gap-group);
+  overflow-wrap: anywhere;
+}
+.page-head-description {
+  color: var(--secondary);
+  margin-top: var(--gap-hint);
+  font-size: var(--font-caption);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.page-head-actions { overflow-wrap: anywhere; }
+.shell-main { margin: var(--gap-page); }
+.shell-header.ant-layout-header {
+  background: var(--surface);
+  border-bottom: 1px solid var(--divider);
+  padding-inline: var(--gap-page);
+  line-height: normal;
+}
+.shell-context label { gap: var(--gap-control); white-space: nowrap; color: var(--secondary); }
+.shell-context .ant-select, .shell-context .ant-input-number { width: 8em; }
+.item-title { overflow-wrap: anywhere; }
+.itc-row { border-color: var(--divider); }
+@media (max-width: 767.98px) {
+  .shell-main { margin: var(--gap-group); }
+  .shell-header.ant-layout-header { padding-inline: var(--gap-group); }
+  .shell-header .ant-btn { min-width: var(--control-touch); min-height: var(--control-touch); }
+  .shell-context {
+    flex-wrap: wrap;
+    padding: var(--gap-control) var(--gap-group);
+    background: var(--surface);
+    border-bottom: 1px solid var(--divider);
+    gap: var(--gap-control);
+  }
+  .shell-context label { flex: 1; }
+  .shell-context .ant-select, .shell-context .ant-input-number { width: auto; flex: 1; min-width: 6em; }
+  .shell-main .ant-card-head-wrapper { flex-wrap: wrap; gap: var(--gap-control); padding-block: var(--gap-control); }
+  .shell-main .ant-card-head-title { flex: 1 1 auto; white-space: normal; overflow-wrap: anywhere; }
+  .shell-main .ant-card-extra { max-width: 100%; overflow-wrap: anywhere; margin-inline-start: 0; }
+  .shell-main .ant-card > .ant-card-body { padding: var(--gap-group); }
+  .shell-main .ant-card > .ant-card-head { padding-inline: var(--gap-group); }
+  .shell-main .ant-card-extra .ant-space, .page-head-actions .ant-space { flex-wrap: wrap; }
+  .dbg-field { max-width: 100%; }
+  .dbg-field > :last-child { min-width: 0; max-width: 100%; }
+  .itc-row { flex-wrap: wrap; gap: var(--gap-control); padding: var(--gap-group); overflow-wrap: anywhere; }
+  .itc-row > :nth-child(2) { flex: 1 1 75% !important; }
+  .itc-row > :nth-child(3) { flex: 1 1 auto; }
+  .itc-row > * { max-width: 100%; }
 }

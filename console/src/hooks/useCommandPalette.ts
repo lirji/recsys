@@ -20,8 +20,17 @@ export function useCommandPalette() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
       if ((e.metaKey || e.ctrlKey) && (e.key === 'k' || e.key === 'K')) {
         e.preventDefault();
+        // 表单 / 抽屉优先消费键盘，避免跳页丢失输入。
+        if (
+          !open &&
+          Array.from(document.querySelectorAll('[role="dialog"],[role="alertdialog"]')).some(
+            (el) => el.getClientRects().length,
+          )
+        )
+          return;
         setOpen((o) => !o);
       } else if (e.key === 'Escape') {
         setOpen(false);
@@ -34,7 +43,7 @@ export function useCommandPalette() {
       window.removeEventListener('keydown', onKey);
       window.removeEventListener(OPEN_EVENT, onOpen);
     };
-  }, []);
+  }, [open]);
 
   return { open, setOpen };
 }

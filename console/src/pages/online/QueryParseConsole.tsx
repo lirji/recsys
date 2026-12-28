@@ -41,7 +41,7 @@ export default function QueryParseConsole() {
             <Input
               value={q}
               onChange={(e) => setQ(e.target.value)}
-              style={{ width: 320 }}
+              style={{ width: 'min(320px, 58vw)' }}
               onPressEnter={() => q.trim() && setApplied({ userId, q })}
             />
           </DebugField>
@@ -71,7 +71,7 @@ export default function QueryParseConsole() {
           </Descriptions>
 
           <Space align="start" size={24} wrap style={{ width: '100%' }}>
-            <div style={{ minWidth: 280 }}>
+            <div style={{ width: 'min(280px, 100%)' }}>
               <Typography.Title level={5}>词项权重 terms</Typography.Title>
               <Table
                 size="small"
@@ -84,7 +84,7 @@ export default function QueryParseConsole() {
                 ]}
               />
             </div>
-            <div style={{ minWidth: 280 }}>
+            <div style={{ width: 'min(280px, 100%)' }}>
               <Typography.Title level={5}>意图类目 intents</Typography.Title>
               <Table
                 size="small"
