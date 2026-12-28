@@ -115,7 +115,8 @@ test('历史版本比对、取消和回滚，核对后清空覆盖各只提交�
   await page.goto('/experiment');
   await page.getByRole('combobox', { name: '历史版本' }).click();
   await page.getByText(/^v1 ·/).click();
-  await expect(page.getByText('45 → 15')).toBeVisible();
+  await expect(page.getByText('45 → 15')).toHaveCount(2);
+  await expect(page.getByText('覆盖 rank.A.weight')).toBeVisible();
   await screens(page, 'version-history');
   const rollback = page.getByRole('button', { name: '回滚到所选版本' });
   await rollback.click();
@@ -128,9 +129,26 @@ test('历史版本比对、取消和回滚，核对后清空覆盖各只提交�
   await confirm(page).click();
   await expect(page.getByText('当前版本 v3')).toBeVisible();
   await page.getByRole('button', { name: '清除全部覆盖' }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByText('rank.A.weight')).toBeVisible();
+  await expect(dialog.getByText('将移除的值 15')).toBeVisible();
+  await screens(page, 'version-clear');
   await confirm(page).click();
   await expect(page.getByText('当前版本 v4')).toBeVisible();
   expect(actions).toEqual(['ROLLBACK', 'CLEAR']);
+});
+
+test('预检遇到相同版本但权重已变化，拒绝提交并保留草稿', async ({ page }) => {
+  let reads = 0;
+  await page.route('**/api/experiment/versions', (r) =>
+    r.fulfill({ json: current('v2', ++reads === 1 ? 45 : 30) }),
+  );
+  await page.goto('/experiment');
+  await edit(page).fill('60');
+  await review(page).click();
+  await expect(page.getByText(/原草稿未提交/)).toBeVisible();
+  await expect(edit(page)).toHaveValue('60');
+  await expect(confirm(page)).not.toBeVisible();
 });
 
 test('版本读取可用但无提交权，不出现旧写入口', async ({ page }) => {

@@ -61,7 +61,7 @@ function RollbackDiff({ snapshot, target }: { snapshot: Snapshot; target: Versio
   return (
     <div className="command-detail">
       <strong>目标版本 {target.version}</strong>
-      {rows.length ? <Differences items={rows} /> : <span>开关与权重相同</span>}
+      {rows.length ? <Differences items={rows} /> : <span>开关、权重和覆盖项相同</span>}
       {saltChanges.length > 0 && <span>分桶盐有变化的层 {saltChanges.join('、')}</span>}
       <SnapshotSummary snapshot={target.snapshot} />
     </div>
@@ -122,7 +122,10 @@ function Workspace({ identity }: { identity: ExposureIdentity }) {
     try {
       const current = await query.refetch();
       if (!current.isSuccess || identity.epoch !== exposureEpoch()) return;
+      const changed = snapshotDiff(data.snapshot, current.data.snapshot);
       if (
+        changed.rows.length > 0 ||
+        changed.saltChanges.length > 0 ||
         current.data.version !== data.version ||
         !current.data.allowedActions.includes(intent.action) ||
         (intent.action === 'ROLLBACK' &&
@@ -158,7 +161,8 @@ function Workspace({ identity }: { identity: ExposureIdentity }) {
       !proposal ||
       !data ||
       proposal.version !== data.version ||
-      !can(proposal.intent.action)
+      !can(proposal.intent.action) ||
+      (proposal.intent.action === 'ROLLBACK' && selected?.version !== proposal.intent.targetVersion)
     )
       return;
     lock.current = true;
@@ -405,9 +409,19 @@ function Workspace({ identity }: { identity: ExposureIdentity }) {
                 {proposal.intent.action === 'APPLY' ? (
                   <Differences items={plan.modified} />
                 ) : proposal.intent.action === 'CLEAR' ? (
-                  <span>
-                    将清除全部 {Object.keys(data.snapshot.overrides).length} 项覆盖并恢复静态配置。
-                  </span>
+                  <>
+                    <span>
+                      将清除以下 {Object.keys(data.snapshot.overrides).length}{' '}
+                      项覆盖。全局开关将恢复为{valueText(data.snapshot.staticEnabled)}
+                      。接口未提供各层的静态权重，请先核对部署配置。
+                    </span>
+                    {Object.entries(data.snapshot.overrides).map(([key, value]) => (
+                      <div key={key} className="catalog-links">
+                        <strong>{key}</strong>
+                        <span>将移除的值 {valueText(value)}</span>
+                      </div>
+                    ))}
+                  </>
                 ) : (
                   selected && <RollbackDiff snapshot={data.snapshot} target={selected} />
                 )}

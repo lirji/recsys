@@ -15,6 +15,8 @@ function fieldsOf(snapshot: Snapshot) {
 }
 
 function label(key: string) {
+  if (key === '#default') return '静态全局开关';
+  if (key.startsWith('#')) return '覆盖 ' + key.slice(1);
   return !key ? '全局开关' : key.includes('/') ? key + ' 权重' : key + ' 开关';
 }
 
@@ -56,6 +58,11 @@ export function draftPlan(snapshot: Snapshot, fields?: Draft['fields']) {
 export function snapshotDiff(current: Snapshot, target: Snapshot) {
   const a = fieldsOf(current);
   const b = fieldsOf(target);
+  // 两份快照的生效值即使相同，静态开关或覆盖来源也可能变化。
+  a.set('#default', current.staticEnabled);
+  b.set('#default', target.staticEnabled);
+  for (const [key, value] of Object.entries(current.overrides)) a.set('#' + key, value);
+  for (const [key, value] of Object.entries(target.overrides)) b.set('#' + key, value);
   const rows: Difference[] = [];
   for (const key of new Set([...a.keys(), ...b.keys()])) {
     if (a.get(key) !== b.get(key))

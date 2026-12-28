@@ -25,7 +25,7 @@ export type Snapshot = {
   staticEnabled: boolean;
   enabled: boolean;
   staticLayers: Record<string, Layer>;
-  overrides: Record<string, string | boolean | number>;
+  overrides: Record<string, boolean | number>;
 };
 export type Version = { version: string; snapshot: Snapshot };
 export type CurrentVersion = Version & {
@@ -54,20 +54,28 @@ export function parseSnapshot(value: unknown): Snapshot {
     const salt = layer.salt == null || layer.salt === '' ? undefined : text(layer.salt, 128);
     return [name, { enabled: bool(layer.enabled), salt, variants }] as const;
   });
-  const overrides = entries(row.overrides, 1024).map(([key, value]) => {
-    requireData(
-      typeof value === 'boolean' ||
-        (typeof value === 'string' && /^(true|false|\d{1,3})$/.test(value)) ||
-        (typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 100),
-    );
-    return [key, value] as const;
-  });
-  return {
-    staticEnabled: bool(row.staticEnabled),
-    enabled: bool(row.enabled),
-    staticLayers: Object.fromEntries(layers),
-    overrides: Object.fromEntries(overrides),
-  };
+  // Snapshot 中的层和变体已经合入覆盖。只允许指向唯一字段且与生效值相符的覆盖，
+  // 防止错误版本把另一个层的值带入清除确认或差异预览。
+  const enabled = bool(row.enabled);
+  const staticEnabled = bool(row.staticEnabled);
+  const effective = new Map<string, boolean | number>([['enabled', enabled]]);
+  for (const [name, layer] of layers) {
+    effective.set(name + '.enabled', layer.enabled);
+    for (const [variant, weight] of Object.entries(layer.variants)) {
+      const key = name + '.' + variant + '.weight';
+      requireData(!effective.has(key));
+      effective.set(key, weight);
+    }
+  }
+  const overrides = Object.fromEntries(
+    entries(row.overrides, 1024).map(([key, value]) => {
+      const field = effective.get(key);
+      requireData(field !== undefined && (value === field || value === String(field)));
+      return [key, field];
+    }),
+  );
+  requireData(overrides.enabled !== undefined || enabled === staticEnabled);
+  return { staticEnabled, enabled, staticLayers: Object.fromEntries(layers), overrides };
 }
 
 export function parseVersions(value: unknown): CurrentVersion {
@@ -179,8 +187,11 @@ export function applyExperimentCommand(
   if (intent.action === 'APPLY') {
     const { enabled, layers } = intent.changes;
     requireData(enabled !== undefined || layers.length > 0);
+    if (enabled !== undefined) bool(enabled);
     for (const row of distinct(layers, (layer) => layer.layer)) {
+      requireData(Object.prototype.hasOwnProperty.call(current.snapshot.staticLayers, row.layer));
       const layer = current.snapshot.staticLayers[row.layer];
+      if (row.enabled !== undefined) bool(row.enabled);
       requireData(layer && (row.enabled !== undefined || row.weights.length > 0));
       for (const { variant, value } of distinct(row.weights, (item) => item.variant)) {
         requireData(Object.prototype.hasOwnProperty.call(layer.variants, variant));

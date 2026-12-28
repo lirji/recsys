@@ -78,6 +78,40 @@ it.each([
   expect(() => parseVersions({ ...data, ...patch })).toThrow();
 });
 
+it('保留覆盖来源，识别生效值相同但回退后果不同的版本', () => {
+  const checked = parseVersions({
+    ...data,
+    snapshot: {
+      ...snapshot,
+      overrides: { enabled: 'true', 'rank.enabled': false, 'rank.A.weight': '40' },
+    },
+  }).snapshot;
+  expect(checked.overrides).toEqual({ enabled: true, 'rank.enabled': false, 'rank.A.weight': 40 });
+  const { rows } = snapshotDiff(checked, snapshot);
+  expect(rows.map((r) => r.label)).toEqual([
+    '覆盖 enabled',
+    '覆盖 rank.enabled',
+    '覆盖 rank.A.weight',
+  ]);
+});
+
+it.each([
+  { overrides: { 'rank.A.weight': '999' } },
+  { overrides: { 'rank.A.weight': '41' } },
+  { overrides: { 'rank.A.weight': true } },
+  { overrides: { 'rank.enabled': 'true' } },
+  { overrides: { 'missing.enabled': true } },
+  { enabled: false },
+  {
+    staticLayers: {
+      rank: { enabled: true, variants: { 'A.B': 10 } },
+      'rank.A': { enabled: true, variants: { B: 10 } },
+    },
+  },
+])('拒绝冲突、未知或存在歧义的实验覆盖', (patch) => {
+  expect(() => parseVersions({ ...data, snapshot: { ...snapshot, ...patch } })).toThrow();
+});
+
 it('只生成变化项，保留零和关闭值，重基不能默默丢失已删除变体', () => {
   const { changes, invalid } = draftPlan(
     snapshot,
