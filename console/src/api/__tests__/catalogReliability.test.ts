@@ -75,6 +75,18 @@ beforeEach(() => {
   }));
 });
 
+it('无法冻结意图时原地拒绝，不查询能力也不尝试兼容写', async () => {
+  vi.stubGlobal('structuredClone', undefined);
+  try {
+    await expect(api.createAd(owner, input)).rejects.toMatchObject({ code: 'CATALOG_NOT_READY' });
+    expect(fake.get).not.toHaveBeenCalled();
+    expect(fake.write).not.toHaveBeenCalled();
+    expect(recentCatalogWrites()).toHaveLength(0);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 it('14 种写按同一可靠协议校验，每次显式操作新编号，开户没有 owner 头', async () => {
   await api.createAdvertiser({ name: '测试' });
   await api.updateAdvertiser(owner, { name: '测试' });

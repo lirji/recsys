@@ -69,7 +69,8 @@ function dispatch<T, R>(job: Write<T, R>, config?: AxiosRequestConfig) {
 
 export async function catalogWrite<T, R>(job: Write<T, R>): Promise<R> {
   if (!features.catalogCommands) return job.decode((await dispatch(job)).data);
-  if (!features.catalogWrites) throw new ClientError('CATALOG_NOT_READY');
+  if (!features.catalogWrites || typeof globalThis.structuredClone !== 'function')
+    throw new ClientError('CATALOG_NOT_READY');
   const owner = job.owner === null ? undefined : advertiserId(job.owner);
   if (pending.has(owner)) throw new ClientError('CATALOG_CONFLICT');
   if (receipts.some((row) => row.owner === owner && row.state === 'unknown'))

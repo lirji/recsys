@@ -88,7 +88,7 @@ function IncidentPage({
   const compact = Grid.useBreakpoint().md === false;
   const [stack, setStack] = useState<string[]>([]);
   const [selected, setSelected] = useState<Incident>();
-  const after = stack.at(-1);
+  const after = stack[stack.length - 1];
   const query = useQuery({
     queryKey: ['incidents', identity, values.filter, after],
     queryFn: ({ signal }) => getIncidents(identity, values.filter, after, signal),

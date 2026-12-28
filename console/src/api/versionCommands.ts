@@ -118,7 +118,8 @@ export async function submitVersionCommand(
     else requireData(body.assigneeId === undefined);
   }
   if (isOutstanding(receipts.get(path))) throw new ClientError('CONFLICT');
-  if (!globalThis.crypto?.randomUUID) throw new ClientError('SERVICE_UNAVAILABLE');
+  if (!globalThis.crypto?.randomUUID || typeof globalThis.structuredClone !== 'function')
+    throw new ClientError('SERVICE_UNAVAILABLE');
   if (identity.epoch !== exposureEpoch()) throw new CanceledError();
   const id = crypto.randomUUID();
   const data = { ...structuredClone(body), commandId: id };

@@ -63,6 +63,19 @@ beforeEach(() => {
   fake.token.mockResolvedValue('header.' + btoa(JSON.stringify({ sub: 'test' })) + '.fixture');
 });
 
+it('无法冻结版本动作时不发送命令', async () => {
+  const identity = await resolveIdentity();
+  vi.stubGlobal('structuredClone', undefined);
+  try {
+    await expect(
+      submitVersionCommand(identity, actor, { expectedVersion: 'v1', action: 'CLAIM' }),
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    expect(fake.post).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 describe('信号和事件契约', () => {
   it('只按来源和级别比较数量，时间和文案不同不代表恢复', () => {
     const event = { source: 'latency', level: 'ERROR', message: '示例', ts: 1 };
