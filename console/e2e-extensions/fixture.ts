@@ -38,7 +38,9 @@ export const test = base.extend<{ role: TestRole }>({
 export { expect };
 
 export async function screens(page: Page, name: string) {
-  const out = process.env.CONSOLE_SHOTS;
+  const root = process.env.CONSOLE_SHOTS;
+  const out =
+    root && process.env.CONSOLE_CROSS_BROWSER === '1' ? join(root, test.info().project.name) : root;
   const previous = page.viewportSize();
   const fits = () =>
     page.evaluate(

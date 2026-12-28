@@ -20,6 +20,8 @@
 
 ## 本地开发 (dev)
 
+使用 Node.js 20.19+（20.x）、22.13+（22.x）或 24 及以上。推荐使用 22.x。以 `package-lock.json` 为准，在首次运行或拉取依赖升级后先执行 `cd console && npm ci`。整栈脚本会复用已有的 node_modules，不会自动替换旧版。Vite 保留原产物的语法目标。可靠目录和版本提交还要求浏览器支持结构化克隆及安全上下文中的随机 UUID。
+
 **推荐:整栈一键起**(脚本会把后端 8 个 app + 前端 Vite 都拉起,并把 `/api` 指到本机网关端口,免手敲 env):
 
 ```bash
@@ -31,7 +33,7 @@ scripts/dev-local.sh frontend    # 起 Vite:RECSYS_UI_PORT,/api → 本机网关
 只跑前端(后端已在别处起好):
 
 ```bash
-cd console && npm install && cd ..
+cd console && npm ci && cd ..
 # RECSYS_GATEWAY 指向你的网关地址；统一脚本会固定 Vite 入口端口。
 RECSYS_GATEWAY=http://localhost:9080 scripts/dev-local.sh frontend
 ```
@@ -147,9 +149,10 @@ console/
 管理员可从平台运维或调试信息进入 /observability。记录仅覆盖当前标签页内白名单 GET，最多 100 条，不持久化、不上传。健康与服务端指标每 15 秒独立刷新，最近 40 个采样只在本页有效。浏览器往返不代表服务端处理时长。清空、暂停和换人后，旧请求不能补写此前记录。
 
 可选构建参数 VITE_GRAFANA_URL 指向受信任的 Grafana HTTPS 基址（本机允许 HTTP），不含凭据、参数或片段，默认无外链。Docker 使用同名 build-arg。管理员点击后才发送候选 traceId 到配置的 Grafana，仍须 Grafana 自身授权。跳转采用 [Grafana Explore URL 结构](https://grafana.com/docs/grafana-cloud/learn-and-build/visualizations/explore/get-started-with-explore/) 和仓库预配置的 tempo 数据源。服务端默认 TRACING_SAMPLE 为 0.0，完整 ID 不保证有可查 span，8 位短号仅辅助本地排查，requestId 用于业务归因。接口、授权与实测范围见 [改进计划](../docs/plans/console-renewal/PLAN.md)。
+
 ## 第二阶段能力开关与联调
 
-先核对 [服务端现状、缺口和逐字段协议](../docs/plans/console-renewal/INTERFACES.md)。Vite 只在构建时读取设置。`VITE_CONSOLE_FEATURES` 默认空，多个键以英文逗号分开。未知值不会开启任何同名之外的功能。只有部署方完成对应的授权、数据和开关验证后才能启用。`docker build` 可用相同名称的 `--build-arg`，修改后须重建，不向镜像传凭据。
+先核对 [服务端现状、缺口和逐字段协议](../docs/plans/console-renewal/INTERFACES.md) 与 [17 个拟议操作的 OpenAPI 草案](../docs/plans/console-renewal/PROPOSED.openapi.yaml)。Vite 只在构建时读取设置。`VITE_CONSOLE_FEATURES` 默认空，多个键以英文逗号分开。未知值不会开启任何同名之外的功能。只有部署方完成对应的授权、数据和开关验证后才能启用。`docker build` 可用相同名称的 `--build-arg`，修改后须重建，不向镜像传凭据。
 
 |键|入口和前提|
 |---|---|
@@ -160,4 +163,32 @@ console/
 |catalog-commands、catalog-writes、catalog-pages|目录原号回查、可靠写、授权分页。独立启用 catalog-commands 仅能回查并停用目录写入。可靠写须有回查、服务端就绪声明及强制拒绝旧模式的保护|
 |experiment-history、experiment-versions、experiment-commands|按报告读取生效版本、版本编辑器与回查、条件提交。开启版本模式即停用原逐项写，停写可仅保留版本读取|
 
-本地默认构建执行 `npm run build`、`npm run test:e2e -- --workers=2`。`npm run test:e2e:extensions -- --workers=2` 使用独立目录和 4179 端口，开启契约测试配置，业务请求由浏览器测试拦截。切勿把测试构建部署为真实服务。回退先关闭上传和新提交，保留未决命令的只读核对渠道。
+### 复验和性能预算
+
+接口交接可单独执行 `uv run --script scripts/check-proposals.py`，核对提案、示例和开关。安装校验器后无需启动服务。
+
+在 `console/` 中使用未启用额外功能的环境。默认测试和扩展测试分开构建。扩展构建独占 4179 端口，开启全部提案开关。一般场景在浏览器截获 API，未声明的请求使测试失败。调用树缓存头专项另启回环随机端口，提供同一构建和合成响应，直接核对接收到的请求。不要把测试构建部署到真实环境。
+
+```bash
+npm ci
+npm run lint
+npm run typecheck
+npm run test:run
+npm run build
+npx playwright install chromium
+CI=1 npm run test:e2e -- --workers=2
+CI=1 npm run test:e2e:extensions -- --workers=2
+npm run test:performance
+```
+
+如需对照三种浏览器，先完成同一份默认构建，再在 `console/` 执行下列命令。设置 `CONSOLE_SHOTS` 可保存断点截图，跨浏览器运行时按引擎名分目录。CI 默认仍只运行 Chromium，沙箱专项使用原隔离配置。
+
+```bash
+npx playwright install chromium firefox webkit
+CONSOLE_CROSS_BROWSER=1 CI=1 npm run test:e2e -- --workers=2
+CONSOLE_CROSS_BROWSER=1 CI=1 npm run test:e2e:extensions -- --workers=2
+```
+
+性能脚本用 Chromium 独立上下文读取本地构建，固定 1440 × 900 和合成样本。CI 每场景默认 3 轮，按实际请求的唯一 JS 文件分别 gzip 并求和，取最大值校验 14 项预算，同时验证交互断言。用 `CONSOLE_RUNS=20 npm run test:performance` 记录中位数和 P95，支持 1–50 轮。仅比较本地旧产物时可用 `CONSOLE_DIST=/path/to/old-dist CONSOLE_RUNS=20 node scripts/measure-console.mjs --measure-only`，不用于 CI。登录同时记录自动化找到提示文本后两帧的 `readyMs` 和浏览器内表单完全显示、控件可用且连续两帧位置稳定的 `formMs`。耗时含浏览器调度和自动化等待，不能代替真实用户测量。
+
+回退先关闭上传和新提交，保留未决命令的只读核对渠道。
