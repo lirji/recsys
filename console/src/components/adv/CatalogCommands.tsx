@@ -108,7 +108,7 @@ function CommandReader({
     setSearch(null);
   };
   const result = active && query.isSuccess && !query.isFetching ? query.data : null;
-  const error = toApiError(query.error);
+  const { status: queryStatus, message: publicMessage } = toApiError(query.error);
   const unresolved = receipts.some((r) => r.id === id && r.state === 'unknown');
   const submit = () => {
     if (!validCommandId(id) || query.isFetching) return;
@@ -158,7 +158,7 @@ function CommandReader({
         <Alert
           type="warning"
           showIcon
-          message={error.status === 404 ? '当前范围未查到该命令' : error.message}
+          message={queryStatus === 404 ? '当前范围未查到该命令' : publicMessage}
           description="未查到或读取失败均不能证明未执行，请保留原号。"
         />
       )}

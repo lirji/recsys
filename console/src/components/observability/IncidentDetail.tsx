@@ -121,8 +121,8 @@ export default function IncidentDetail({
       if (active()) setBusy(false);
     }
   };
-  const error = toApiError(query.error);
-  if (denied || error.status === 403 || error.status === 401)
+  const { status: queryStatus, message: publicMessage } = toApiError(query.error);
+  if (denied || queryStatus === 403 || queryStatus === 401)
     return <Alert type="warning" showIcon message="当前无权查看此事件，请关闭详情并刷新事件列表" />;
   return (
     <div className="command-detail">
@@ -133,7 +133,7 @@ export default function IncidentDetail({
         </Button>
       </div>
       {query.isError ? (
-        <Alert type="warning" showIcon message={error.message} />
+        <Alert type="warning" showIcon message={publicMessage} />
       ) : query.isPending ? (
         <Spin />
       ) : null}

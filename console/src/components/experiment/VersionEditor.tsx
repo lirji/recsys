@@ -180,8 +180,8 @@ function Workspace({ identity }: { identity: ExposureIdentity }) {
       setBusy(false);
     }
   };
-  const error = toApiError(query.error);
-  const restricted = error.status === 403 || error.status === 401;
+  const { status: queryStatus, message: publicMessage } = toApiError(query.error);
+  const restricted = queryStatus === 403 || queryStatus === 401;
   const disabled = locked || stale || !can('APPLY');
   const field = (key: string, original: FieldValue) =>
     draft?.fields.has(key) ? draft.fields.get(key)! : original;
@@ -210,7 +210,7 @@ function Workspace({ identity }: { identity: ExposureIdentity }) {
       />
       {recent && receiptPanel}
       {query.isPending && <Spin />}
-      {query.isError && <Alert showIcon type="error" message={error.message} />}
+      {query.isError && <Alert showIcon type="error" message={publicMessage} />}
       {issue && !restricted && <Alert type="warning" showIcon message={issue} />}
       {data && plan && (
         <>
