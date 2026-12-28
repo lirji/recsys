@@ -138,6 +138,10 @@ console/
 │   ├── App.tsx / router.tsx / main.tsx
 ```
 
+## 全站升级与验收
+
+从 [页面审查](../docs/plans/console-renewal/AUDIT.md) 查问题编号，按 [实施计划](../docs/plans/console-renewal/PLAN.md) 了解路由、组件和接口取舍。复验命令、性能基线、构建警告和未验证边界见 [交付与验收](../docs/plans/console-renewal/RESULT.md)。新增样式遵循 [设计规范](../DESIGN.md)。
+
 ## 链路观测与证据边界
 
 管理员可从平台运维或调试信息进入 /observability。记录仅覆盖当前标签页内白名单 GET，最多 100 条，不持久化、不上传。健康与服务端指标每 15 秒独立刷新，最近 40 个采样只在本页有效。浏览器往返不代表服务端处理时长。清空、暂停和换人后，旧请求不能补写此前记录。
