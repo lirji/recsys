@@ -1,21 +1,27 @@
 import { expect, test as base, type Page } from '@playwright/test';
 import { join } from 'node:path';
 
-export const test = base.extend<{ role: 'ADMIN' | 'ADVERTISER' | 'USER' }>({
+type TestRole = 'ADMIN' | 'ADVERTISER' | 'USER';
+
+export async function installTestIdentity(page: Page, role: TestRole) {
+  await page.addInitScript((role) => {
+    if (location.pathname === '/login' || location.pathname === '/callback') return;
+    const claims = btoa(
+      JSON.stringify({ sub: 'isolated-operator', iss: 'fixture', roles: [role] }),
+    );
+    localStorage.setItem('recsys_token', 'fixture.' + claims + '.test');
+    localStorage.setItem('recsys_username', 'fixture');
+    localStorage.setItem('recsys_roles', JSON.stringify([role]));
+  }, role);
+}
+
+export const test = base.extend<{ role: TestRole }>({
   role: ['ADMIN', { option: true }],
   page: async ({ page, role, baseURL }, runTest) => {
     const unexpected: string[] = [];
     const errors: Error[] = [];
     page.on('pageerror', (error) => errors.push(error));
-    await page.addInitScript((role) => {
-      if (location.pathname === '/login' || location.pathname === '/callback') return;
-      const claims = btoa(
-        JSON.stringify({ sub: 'isolated-operator', iss: 'fixture', roles: [role] }),
-      );
-      localStorage.setItem('recsys_token', 'fixture.' + claims + '.test');
-      localStorage.setItem('recsys_username', 'fixture');
-      localStorage.setItem('recsys_roles', JSON.stringify([role]));
-    }, role);
+    await installTestIdentity(page, role);
     await page.route('**/*', (route) => {
       const url = new URL(route.request().url());
       if (url.origin !== baseURL || url.pathname.startsWith('/api/')) {
@@ -58,7 +64,8 @@ export async function screens(page: Page, name: string) {
       await page.screenshot({
         path: join(out, name + '-' + width + '.png'),
         animations: 'disabled',
-        fullPage: true,
+        // 固定抽屉与对话框只覆盖当前视口，整页截图会在下方拼入用户此时看不到的背景。
+        fullPage: (await page.getByRole('dialog').count()) === 0,
       });
   }
   await page.setViewportSize(previous);

@@ -9,7 +9,7 @@ test('完整追踪需主动查询，未留存可重试，服务端截断和并�
   );
   await page.route('**/api/console/traces/' + traceId, (route) => {
     reads++;
-    expect(route.request().headers()['cache-control']).toContain('no-store');
+    // Playwright 路由会改写 WebKit 缓存头。真实请求头由 trace-cache.spec.ts 在接收端断言。
     if (reads === 1) return route.fulfill({ status: 404, json: { code: 'NOT_FOUND' } });
     const span = (id: string, parent: string | null, start: number, duration: number) => ({
       spanId: id.repeat(16),
@@ -64,15 +64,20 @@ test('完整追踪需主动查询，未留存可重试，服务端截断和并�
   await page.keyboard.press('Escape');
   await expect(drawer).toHaveCount(0);
 });
-test('短标识与全零值不开放查询', async ({ page }) => {
-  await liveSystem(page);
-  let count = 0;
-  await page.route('**/api/recommend?*', (route) =>
-    route.fulfill({
-      json: { userId: 1, scene: 'feed', items: [], traceId: count++ ? '0'.repeat(32) : '12345678' },
-    }),
-  );
-  for (let i = 0; i < 2; i++) {
+// 分开文档生命周期。启用试点上报时，整页跳转可能合法触发上一份文档的批次发送。
+for (const [label, candidate] of [
+  ['短标识', '12345678'],
+  ['全零标识', '0'.repeat(32)],
+]) {
+  test(label + '不开放调用树查询', async ({ page }) => {
+    await liveSystem(page);
+    let reads = 0;
+    await page.route('**/api/recommend?*', (route) => {
+      reads++;
+      return route.fulfill({
+        json: { userId: 1, scene: 'feed', items: [], traceId: candidate },
+      });
+    });
     await page.goto('/recommend');
     await page
       .getByText(/调试信息/)
@@ -81,8 +86,9 @@ test('短标识与全零值不开放查询', async ({ page }) => {
     await page.getByRole('link', { name: '查看请求记录' }).click();
     await expect(page.getByRole('dialog')).toContainText('无可查询的分布式追踪标识');
     await expect(page.getByRole('button', { name: '查询调用树' })).toHaveCount(0);
-  }
-});
+    expect(reads).toBe(1);
+  });
+}
 
 test('窗口冻结、时点跳转与返回、迟到结果和 403 失败隐藏旧值', async ({ page }) => {
   const samples: URLSearchParams[] = [];
