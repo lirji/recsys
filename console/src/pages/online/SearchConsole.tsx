@@ -1,5 +1,5 @@
 import ItemMetaNotice from '../../components/explain/ItemMetaNotice';
-import { formatError, showApiError } from '../../api/errors';
+import { formatError } from '../../api/errors';
 import SandboxNaturalConsole from './SandboxNaturalConsole';
 import { NaturalKind } from '../../api/naturalExposure';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -7,7 +7,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Button, Card, Input, InputNumber, Modal, Space, Typography } from 'antd';
 import { getSearch } from '../../api/recommend';
 import { queryKeys } from '../../api/queryKeys';
-import { makeEvent, reportBehavior } from '../../api/behavior';
+import NaturalActions from '../../components/debug/NaturalActions';
 import { DebugError, DebugSnapshot } from '../../components/debug/DebugSnapshot';
 import { useRequestHistory, type HistoryEntry } from '../../hooks/useRequestHistory';
 import { useDebugParams, executionOptions } from '../../hooks/useDebugParams';
@@ -35,7 +35,7 @@ type SearchParams = {
 const label = (p: SearchParams) => `u${p.userId} · size ${p.size} · q="${p.q}"`;
 
 function LegacySearchConsole() {
-  const { initial, applied, setApplied, key, userId, setUserId, message, shareLink } =
+  const { initial, applied, setApplied, key, batch, userId, setUserId, message, shareLink } =
     useDebugParams<SearchParams>({ userId: 1, size: 10, q: 'action' });
   const [size, setSize] = useState(initial.size);
   const [q, setQ] = useState(initial.q);
@@ -90,19 +90,6 @@ function LegacySearchConsole() {
     if (p.userId !== userId) setUserId(p.userId);
     setApplied(p);
     setDrawerOpen(false);
-  };
-
-  const report = async (item: RecommendItem) => {
-    try {
-      const deliveredUserId = query.data?.userId ?? applied.userId;
-      const deliveredScene = query.data?.scene ?? 'search';
-      await reportBehavior(
-        makeEvent(deliveredUserId, item.itemId, 'CLICK', deliveredScene, 1.0, item.exposureId),
-      );
-      message.success(`已上报点击 · item ${item.itemId}`);
-    } catch (e) {
-      showApiError(e, (text) => message.error('上报失败: ' + text));
-    }
   };
 
   return (
@@ -176,22 +163,21 @@ function LegacySearchConsole() {
           <Space direction="vertical" size={8} style={{ width: '100%' }}>
             {items.map((it, i) => (
               <ItemCard
-                key={it.itemId}
+                key={JSON.stringify([batch, it.itemId, it.exposureId, i])}
                 item={it}
                 rank={i + 1}
                 maxScore={maxScore}
                 meta={meta.lookup(it.itemId)}
                 breakdown={explain?.scores?.[it.itemId]}
                 actions={
-                  <Button
-                    size="small"
-                    type="primary"
-                    ghost
-                    disabled={dirty}
-                    onClick={() => report(it)}
-                  >
-                    👍 点击
-                  </Button>
+                  <NaturalActions
+                    item={it}
+                    batch={batch}
+                    userId={applied.userId}
+                    scene="search"
+                    disabled={dirty || query.isFetching}
+                    allowImpression={false}
+                  />
                 }
               />
             ))}

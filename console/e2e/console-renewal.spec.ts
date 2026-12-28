@@ -323,7 +323,11 @@ test('用户画像的晚到标题补齐原表，查询后更新链接与全局�
       },
     }),
   );
-  await page.route('**/api/user/*/interests', (r) => r.fulfill({ json: { categories: [] } }));
+  await page.route('**/api/user/*/interests', (r) =>
+    r.fulfill({
+      json: { userId: Number(new URL(r.request().url()).pathname.split('/')[3]), categories: [] },
+    }),
+  );
   await page.route('**/api/console/items?*', async (r) => {
     await ready;
     return r.fulfill({ json: [{ itemId: 1, title: '延迟标题' }] });

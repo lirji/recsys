@@ -60,7 +60,7 @@ export default function User360() {
   }, [linked]);
 
   const query = useQuery({
-    queryKey: ['user360', applied],
+    queryKey: queryKeys.user360(applied),
     queryFn: () => getUserProfile(applied),
   });
   const interests = useQuery({

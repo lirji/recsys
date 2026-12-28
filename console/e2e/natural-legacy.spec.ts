@@ -18,7 +18,7 @@ for (const route of ['recommend', 'search']) {
           path === '/api/' + route
             ? {
                 userId: 1,
-                scene: 'feed',
+                scene: route === 'search' ? 'search' : 'feed',
                 items: [
                   {
                     itemId: 1,

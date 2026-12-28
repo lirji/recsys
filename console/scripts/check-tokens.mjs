@@ -4,6 +4,7 @@ import postcss from 'postcss';
 
 const read = (path) => readFileSync(path, 'utf8');
 const expected = {
+  'editor-width': 720,
   'gap-hint': 4,
   'gap-control': 8,
   'gap-group': 12,
@@ -32,7 +33,7 @@ function check(css) {
       vars[d.prop] = d.value;
     }
     if (
-      /\.(page-head|obs-|shell-context|shell-main)/.test(d.parent.selector) &&
+      /\.(page-head|obs-|shell-context|shell-main|interest-|action-note|command-|catalog-mobile|cuped-|trace-|feature-|incident-|version-|series-)/.test(d.parent.selector) &&
       /^(gap|padding|margin|border-radius|font-size)/.test(d.prop)
     ) {
       assert(!/\d+(px|em|rem)/.test(d.value), d.toString());

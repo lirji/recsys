@@ -57,6 +57,7 @@ export function useDebugParams<T extends Record<string, string | number>>(defaul
 
   return {
     key,
+    batch,
     initial,
     applied,
     setApplied,

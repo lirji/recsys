@@ -1,5 +1,4 @@
 import ItemMetaNotice from '../../components/explain/ItemMetaNotice';
-import { showApiError } from '../../api/errors';
 import SandboxNaturalConsole from './SandboxNaturalConsole';
 import { NaturalKind } from '../../api/naturalExposure';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -7,7 +6,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Button, Card, Input, InputNumber, Modal, Space, Typography } from 'antd';
 import { getRecommend } from '../../api/recommend';
 import { queryKeys } from '../../api/queryKeys';
-import { makeEvent, reportBehavior } from '../../api/behavior';
+import NaturalActions from '../../components/debug/NaturalActions';
 import { DebugError, DebugSnapshot } from '../../components/debug/DebugSnapshot';
 import { useRequestHistory, type HistoryEntry } from '../../hooks/useRequestHistory';
 import { useDebugParams, executionOptions } from '../../hooks/useDebugParams';
@@ -45,7 +44,7 @@ function LegacyRecommendConsole() {
     userId,
     scene,
     setUserId,
-    message,
+    batch,
     shareLink,
     setScene,
   } = useDebugParams<RecParams>({ userId: 1, size: 10, scene: 'feed', q: '' });
@@ -103,19 +102,6 @@ function LegacyRecommendConsole() {
 
   // 选中做对比的两条(entries 已按时间倒序 → [0]=较新=B,[1]=较旧=A)。
   const selectedEntries = history.entries.filter((e) => history.selected.includes(e.id));
-
-  const report = async (item: RecommendItem, action: 'IMPRESSION' | 'CLICK') => {
-    try {
-      const deliveredUserId = query.data?.userId ?? applied.userId;
-      const deliveredScene = query.data?.scene ?? applied.scene;
-      await reportBehavior(
-        makeEvent(deliveredUserId, item.itemId, action, deliveredScene, 1.0, item.exposureId),
-      );
-      message.success(`已上报 ${action} · item ${item.itemId}`);
-    } catch (e) {
-      showApiError(e, (text) => message.error('上报失败: ' + text));
-    }
-  };
 
   return (
     <Space direction="vertical" size={16} style={{ width: '100%' }}>
@@ -189,27 +175,21 @@ function LegacyRecommendConsole() {
           <Space direction="vertical" size={8} style={{ width: '100%' }}>
             {items.map((it, i) => (
               <ItemCard
-                key={it.itemId}
+                key={JSON.stringify([batch, it.itemId, it.exposureId, i])}
                 item={it}
                 rank={i + 1}
                 maxScore={maxScore}
                 meta={meta.lookup(it.itemId)}
                 breakdown={explain?.scores?.[it.itemId]}
                 actions={
-                  <>
-                    <Button size="small" disabled={dirty} onClick={() => report(it, 'IMPRESSION')}>
-                      曝光
-                    </Button>
-                    <Button
-                      size="small"
-                      type="primary"
-                      ghost
-                      disabled={dirty}
-                      onClick={() => report(it, 'CLICK')}
-                    >
-                      👍 点击
-                    </Button>
-                  </>
+                  <NaturalActions
+                    item={it}
+                    batch={batch}
+                    userId={applied.userId}
+                    scene={applied.scene}
+                    disabled={dirty || query.isFetching}
+                    allowImpression={true}
+                  />
                 }
               />
             ))}

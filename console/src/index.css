@@ -183,6 +183,7 @@ body {
 
 /* 控制台布局角色。与 DESIGN.md 和 check-tokens.mjs 同步。 */
 :root {
+  --editor-width: 720px;
   --gap-hint: 4px;
   --gap-control: 8px;
   --gap-group: 12px;
@@ -310,4 +311,12 @@ body {
   .exp-variant > .ant-space-item:first-child { min-width: 5em; }
   .exp-variant .ant-input-number { min-height: var(--control-touch); display: inline-flex; align-items: center; }
   .exp-weights .ant-btn { min-height: var(--control-touch); }
+}
+.interest-editor, .interest-fields, .interest-fields .ant-select { width: 100%; }
+.interest-fields { overflow-wrap: anywhere; }
+.interest-editor .ant-card { max-width: var(--editor-width); }
+.action-note { display: grid; gap: var(--gap-hint); font-size: var(--font-caption); color: var(--secondary); overflow-wrap: anywhere; }
+.action-note [role="status"]:empty { display: none; }
+@media (max-width: 767.98px) {
+  .interest-editor .ant-btn, .action-note .ant-btn { min-height: var(--control-touch); }
 }

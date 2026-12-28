@@ -15,3 +15,4 @@
 
 - --gap-hint、--gap-control、--gap-group、--gap-section、--gap-page、--gap-wide 按上表从小到大映射。--font-caption、--font-body、--font-section、--font-title 对应文字四档。--control-touch、--panel-radius 对应触控和面板。
 - --heading、--secondary、--divider、--surface 对应标题、次文字、分隔、内容。跨页尺寸走 theme/tokens.ts 的 LAYOUT；媒体查询断点保留字面量供静态检查。
+- 单列表单沿用原兴趣编辑器的上限 720，使用 --editor-width。小屏兴趣编辑与自然行为操作按钮沿用 --control-touch。

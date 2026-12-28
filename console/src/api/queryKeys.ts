@@ -11,6 +11,7 @@ export const queryKeys = {
   advertiser: (id: string) => ['advertiser', id] as const,
   ads: (advertiserId: string) => ['ads', advertiserId] as const,
   ad: (id: string) => ['ad', id] as const,
+  user360: (userId: number) => ['user360', userId] as const,
   interests: (userId: number) => ['interests', userId] as const,
   reportIndex: () => ['report-index'] as const,
   reportFile: (name: string) => ['report-file', name] as const,
