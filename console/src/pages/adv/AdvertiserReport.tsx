@@ -1,9 +1,9 @@
 import { useEffect, useMemo } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Alert, Card, Space, Table } from 'antd';
+import { Alert, Button, Card, Space, Table } from 'antd';
 import { BarChartOutlined, LineChartOutlined } from '@ant-design/icons';
 import { ChartSkeleton } from '../../components/Skeletons';
-import { useParams } from 'react-router-dom';
+import { Link, useParams } from 'react-router-dom';
 import { advertiserReport } from '../../api/advertiser';
 import { toApiError } from '../../api/client';
 import type { AdReportRow } from '../../api/types';
@@ -73,7 +73,12 @@ function LegacyAdvertiserReport({
   const labels = rows.map((r) => r.title || `#${r.adId}`);
 
   const columns = [
-    { title: 'adId', dataIndex: 'adId', width: 80 },
+    {
+      title: 'adId',
+      dataIndex: 'adId',
+      width: 160,
+      render: (id: string) => <Link to={`/advertiser/ad/${id}`}>{id}</Link>,
+    },
     { title: '标题', dataIndex: 'title', ellipsis: true },
     { title: '曝光', dataIndex: 'impressions', width: 90 },
     { title: '点击', dataIndex: 'clicks', width: 80 },
@@ -102,7 +107,14 @@ function LegacyAdvertiserReport({
       </Space>
     );
   if (query.isError)
-    return <Alert type="error" showIcon message={toApiError(query.error).message} />;
+    return (
+      <Alert
+        type="error"
+        showIcon
+        message={toApiError(query.error).message}
+        action={<Button onClick={() => void query.refetch()}>重试</Button>}
+      />
+    );
 
   return (
     <Space direction="vertical" size={16} style={{ width: '100%' }}>

@@ -167,7 +167,8 @@ export default function BidwordPanel({
                   </Button>
                   <Popconfirm
                     disabled={!canEdit || saving}
-                    title="删除该竞价词?"
+                    title={`删除竞价词「${r.keyword}」 #${r.id}？`}
+                    description="删除后该词不再用于此广告的关键词匹配。"
                     onConfirm={() => remove(r.id)}
                   >
                     <Button type="link" size="small" disabled={!canEdit || saving}>
@@ -193,10 +194,14 @@ export default function BidwordPanel({
         destroyOnClose
       >
         <Form form={form} layout="vertical" disabled={!canEdit || saving}>
-          <Form.Item name="keyword" label="关键词" rules={[{ required: true }]}>
+          <Form.Item
+            name="keyword"
+            label="关键词"
+            rules={[{ required: true, whitespace: true, max: 200 }]}
+          >
             <Input />
           </Form.Item>
-          <Space size={12} style={{ display: 'flex' }}>
+          <Space wrap size={12} style={{ display: 'flex' }}>
             <Form.Item name="matchType" label="匹配类型" style={{ flex: 1 }}>
               <Select
                 options={[
@@ -206,7 +211,14 @@ export default function BidwordPanel({
                 ]}
               />
             </Form.Item>
-            <Form.Item name="bid" label="出价" style={{ flex: 1 }}>
+            <Form.Item
+              name="bid"
+              label="出价"
+              rules={[
+                { required: true, type: 'number', min: Number.MIN_VALUE, message: '出价须大于 0' },
+              ]}
+              style={{ flex: 1 }}
+            >
               <InputNumber min={0} step={0.1} style={{ width: '100%' }} />
             </Form.Item>
             <Form.Item name="bidMode" label="出价模式" style={{ flex: 1 }}>

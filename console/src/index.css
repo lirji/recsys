@@ -297,3 +297,6 @@ body {
   font-size: var(--font-caption);
 }
 .debug-snapshot b { color:var(--heading); }
+.catalog-filter { margin-bottom: var(--gap-section); }
+.catalog-filter .ant-select { min-width: 9em; }
+.catalog-filter .ant-input-affix-wrapper { width: min(20em, 100%); }

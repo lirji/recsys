@@ -16,7 +16,7 @@ import {
   Tag,
 } from 'antd';
 import { PictureOutlined, SafetyCertificateOutlined, TagsOutlined } from '@ant-design/icons';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import {
   deleteAd,
   getAd,
@@ -42,6 +42,7 @@ export default function AdDetail() {
   const { adId = '' } = useParams();
   const { message } = App.useApp();
   const navigate = useNavigate();
+  const { state } = useLocation();
   const client = useQueryClient();
   const query = useQuery({ queryKey: queryKeys.ad(adId), queryFn: () => getAd(adId) });
   const ad = query.data;
@@ -66,8 +67,12 @@ export default function AdDetail() {
     try {
       await fn();
       message.success(ok);
-      if (deleted) navigate(`/advertiser/${ad!.advertiserId}/ads`);
-      else await client.invalidateQueries({ queryKey: queryKeys.ad(adId) });
+      if (deleted) {
+        const path = `/advertiser/${ad!.advertiserId}/ads`;
+        client.removeQueries({ queryKey: queryKeys.ad(adId), exact: true });
+        if (state?.catalog === path) navigate(-1);
+        else navigate(path, { replace: true });
+      } else await client.invalidateQueries({ queryKey: queryKeys.ad(adId) });
       await client.invalidateQueries({ queryKey: queryKeys.ads(ad!.advertiserId) });
       return true;
     } catch (error) {
@@ -132,6 +137,13 @@ export default function AdDetail() {
       <PageHeader
         title={`广告 #${ad.adId}`}
         accent={ACCENTS.ad}
+        extra={
+          state?.catalog === `/advertiser/${ad.advertiserId}/ads` ? (
+            <Button onClick={() => navigate(-1)}>返回广告列表</Button>
+          ) : (
+            <Link to={`/advertiser/${ad.advertiserId}/ads`}>广告列表</Link>
+          )
+        }
         description={ad.title || '广告详情 / 审核 / 创意 / 竞价词'}
       />
       <PermissionNotice access={access} />
@@ -144,7 +156,8 @@ export default function AdDetail() {
               编辑
             </Button>
             <Popconfirm
-              title="删除该广告?"
+              title={`删除广告「${ad.title}」 #${ad.adId}？`}
+              description={`广告主 #${ad.advertiserId} · 删除后将无法从列表继续管理。`}
               disabled={!canEdit || busy}
               onConfirm={() => act('editAds', () => deleteAd(adId), '已删除', true)}
             >
@@ -253,10 +266,14 @@ export default function AdDetail() {
         onCancel={() => !busy && setEditOpen(false)}
       >
         <Form form={form} layout="vertical" disabled={busy || !canEdit}>
-          <Form.Item name="title" label="标题" rules={[{ required: true }]}>
+          <Form.Item
+            name="title"
+            label="标题"
+            rules={[{ whitespace: true, max: 300, required: true }]}
+          >
             <Input />
           </Form.Item>
-          <Form.Item name="landingUrl" label="落地页 URL">
+          <Form.Item name="landingUrl" label="落地页 URL" rules={[{ max: 1000 }]}>
             <Input />
           </Form.Item>
           <Space size={12} style={{ display: 'flex' }} wrap>

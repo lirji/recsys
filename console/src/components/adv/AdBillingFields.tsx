@@ -17,6 +17,19 @@ export default function AdBillingFields() {
       <Form.Item
         name="targetCpa"
         label="目标 CPA"
+        dependencies={['optimizationType']}
+        rules={[
+          ({ getFieldValue }) => ({
+            validator(_, value) {
+              if (
+                ['OCPC', 'OCPM', 'CPA'].includes(getFieldValue('optimizationType')) &&
+                !(Number.isFinite(value) && value > 0)
+              )
+                return Promise.reject(new Error('请填写大于 0 的目标 CPA'));
+              return Promise.resolve();
+            },
+          }),
+        ]}
         extra="oCPC / oCPM / CPA 必填"
         style={{ flex: 1 }}
       >

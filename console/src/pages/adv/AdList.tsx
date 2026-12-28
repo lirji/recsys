@@ -1,3 +1,4 @@
+import { useCatalogList } from '../../components/adv/useCatalogList';
 import { showApiError } from '../../api/errors';
 import { useAdvertiserPermissions } from '../../hooks/useAdvertiserPermissions';
 import PermissionNotice from '../../components/adv/PermissionNotice';
@@ -26,6 +27,7 @@ export default function AdList() {
     queryKey: queryKeys.ads(advertiserId),
     queryFn: () => listAds(advertiserId),
   });
+  const list = useCatalogList(query.data, true);
   const [open, setOpen] = useState(false);
   const [form] = Form.useForm<AdUpsert>();
   const createMut = useMutation({
@@ -59,13 +61,19 @@ export default function AdList() {
       title: 'adId',
       dataIndex: 'adId',
       width: 160,
-      render: (id: string) => <Link to={`/advertiser/ad/${id}`}>{formatId(id)}</Link>,
+      render: (id: string) => (
+        <Link {...list.origin(id)} to={`/advertiser/ad/${id}`}>
+          {formatId(id)}
+        </Link>
+      ),
     },
     {
       title: '标题',
       dataIndex: 'title',
       render: (t: string, r: AdView) => (
-        <Link to={`/advertiser/ad/${r.adId}`}>{t || `#${r.itemId}`}</Link>
+        <Link {...list.origin(r.adId)} to={`/advertiser/ad/${r.adId}`}>
+          {t || `#${r.itemId}`}
+        </Link>
       ),
     },
     {
@@ -129,17 +137,25 @@ export default function AdList() {
       <PermissionNotice access={access} />
       <Card>
         {query.isError ? (
-          <Alert type="error" showIcon message={toApiError(query.error).message} />
-        ) : (
-          <Table<AdView>
-            rowKey="adId"
-            size="small"
-            loading={query.isLoading}
-            columns={columns}
-            dataSource={query.data ?? []}
-            pagination={false}
-            scroll={{ x: 880 }}
+          <Alert
+            type="error"
+            showIcon
+            message={toApiError(query.error).message}
+            action={<Button onClick={() => void query.refetch()}>重试</Button>}
           />
+        ) : (
+          <div ref={list.root}>
+            {list.toolbar}
+            <Table<AdView>
+              rowKey="adId"
+              size="small"
+              loading={query.isLoading}
+              columns={columns}
+              dataSource={list.rows}
+              pagination={list.pagination}
+              scroll={{ x: 880 }}
+            />
+          </div>
         )}
       </Card>
 
@@ -171,10 +187,14 @@ export default function AdList() {
           >
             <Input inputMode="numeric" maxLength={19} />
           </Form.Item>
-          <Form.Item name="title" label="标题" rules={[{ required: true, message: '必填' }]}>
+          <Form.Item
+            name="title"
+            label="标题"
+            rules={[{ whitespace: true, max: 300, required: true, message: '必填' }]}
+          >
             <Input />
           </Form.Item>
-          <Form.Item name="landingUrl" label="落地页 URL">
+          <Form.Item name="landingUrl" label="落地页 URL" rules={[{ max: 1000 }]}>
             <Input placeholder="https://..." />
           </Form.Item>
           <Space size={12} style={{ display: 'flex' }} wrap>

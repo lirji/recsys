@@ -13,7 +13,17 @@ export function StatusTag({ status }: { status?: string }) {
           : s.includes('pending')
             ? 'gold'
             : 'default';
-  return <Tag color={color}>{status ?? '—'}</Tag>;
+  return (
+    <Tag color={color}>
+      {s === 'active'
+        ? '启用'
+        : s === 'paused'
+          ? '暂停'
+          : s === 'over_budget'
+            ? '超预算'
+            : (status ?? '—')}
+    </Tag>
+  );
 }
 
 /** 审核是独立事实，旧服务缺字段或未知枚举不能当作已通过。 */

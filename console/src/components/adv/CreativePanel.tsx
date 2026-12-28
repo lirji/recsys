@@ -33,12 +33,16 @@ export default function CreativePanel({
   const openCreate = () => {
     setEditing(null);
     form.resetFields();
-    form.setFieldsValue({ status: 'approved' });
+    form.setFieldsValue({ status: 'active' });
     setOpen(true);
   };
   const openEdit = (c: CreativeView) => {
     setEditing(c);
-    form.setFieldsValue({ title: c.title, landingUrl: c.landingUrl, status: c.status });
+    form.setFieldsValue({
+      title: c.title,
+      landingUrl: c.landingUrl,
+      status: c.status === 'active' || c.status === 'paused' ? c.status : undefined,
+    });
     setOpen(true);
   };
 
@@ -149,7 +153,8 @@ export default function CreativePanel({
                   </Button>
                   <Popconfirm
                     disabled={!canEdit || saving}
-                    title="删除该创意?"
+                    title={`删除创意「${r.title}」 #${r.creativeId}？`}
+                    description="删除后将不再参与该广告的创意选择。"
                     onConfirm={() => remove(r.creativeId)}
                   >
                     <Button type="link" size="small" disabled={!canEdit || saving}>
@@ -175,18 +180,25 @@ export default function CreativePanel({
         destroyOnClose
       >
         <Form form={form} layout="vertical" disabled={!canEdit || saving}>
-          <Form.Item name="title" label="标题" rules={[{ required: true }]}>
+          <Form.Item
+            name="title"
+            label="标题"
+            rules={[{ required: true, whitespace: true, max: 300 }]}
+          >
             <Input />
           </Form.Item>
-          <Form.Item name="landingUrl" label="落地页 URL">
+          <Form.Item name="landingUrl" label="落地页 URL" rules={[{ max: 1000 }]}>
             <Input placeholder="https://..." />
           </Form.Item>
-          <Form.Item name="status" label="状态">
+          <Form.Item
+            name="status"
+            label="启停状态"
+            rules={[{ required: true, message: '请选择启用或暂停' }]}
+          >
             <Select
               options={[
-                { value: 'approved', label: 'approved' },
-                { value: 'pending_review', label: 'pending_review' },
-                { value: 'rejected', label: 'rejected' },
+                { value: 'active', label: '启用' },
+                { value: 'paused', label: '暂停' },
               ]}
             />
           </Form.Item>

@@ -201,7 +201,7 @@ export interface CreativeView {
 export interface CreativeUpsert {
   title: string;
   landingUrl?: string;
-  status?: string;
+  status?: 'active' | 'paused';
 }
 
 export interface AdView {

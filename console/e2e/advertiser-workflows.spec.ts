@@ -119,7 +119,7 @@ test('创意加载失败可重试，编辑使用未经取整的原始ID', async 
     adIdText: id,
     title: '精确创意',
     landingUrl: '/creative',
-    status: 'approved',
+    status: 'active',
   };
   await page.route(`**/api/advertiser/ad/${id}/creative`, (route) =>
     healthy
@@ -130,6 +130,7 @@ test('创意加载失败可重试，编辑使用未经取整的原始ID', async 
   await page.route(`**/api/advertiser/creative/${creativeId}`, async (route) => {
     expect(route.request().method()).toBe('PUT');
     expect(route.request().postDataJSON().title).toBe('更新后的精确创意');
+    expect(route.request().postDataJSON().status).toBe('active');
     creative.title = '更新后的精确创意';
     updated = true;
     return route.fulfill({ json: creative });
@@ -169,4 +170,56 @@ test('旧响应缺少审核状态时显示未知，权限失败可恢复', async
   await page.getByRole('button', { name: '重试权限查询' }).click();
   await expect(page.getByText('操作权限暂时无法确认')).toHaveCount(0);
   await expect(page.getByRole('button', { name: /^编\s*辑$/ })).toBeDisabled();
+});
+
+test('未知创意状态阻止提交，新增只发送启停状态', async ({ page }) => {
+  await fixture(page);
+  const writes: string[] = [];
+  const legacy = { creativeId: 22, adIdText: id, title: '历史创意', status: 'approved' };
+  await page.route(`**/api/advertiser/ad/${id}/creative`, (r) => {
+    if (r.request().method() === 'GET') return r.fulfill({ json: [legacy] });
+    writes.push(r.request().postDataJSON().status);
+    return r.fulfill({ json: { ...legacy, status: 'active' } });
+  });
+  await page.route('**/api/advertiser/creative/22', (r) => {
+    writes.push('unexpected');
+    return r.abort();
+  });
+  await page.goto(`/advertiser/ad/${id}`);
+  await page
+    .getByRole('row')
+    .filter({ hasText: '历史创意' })
+    .getByRole('button', { name: /编\s*辑/ })
+    .click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: /确\s*定|OK/ }).click();
+  await expect(dialog.getByText('请选择启用或暂停')).toBeVisible();
+  await dialog.getByRole('button', { name: /取\s*消|Cancel/ }).click();
+  expect(writes).toEqual([]);
+  await page.getByRole('button', { name: '新增创意' }).click();
+  await dialog.getByLabel('标题', { exact: true }).fill('新的创意');
+  await dialog.getByRole('button', { name: /确\s*定|OK/ }).click();
+  await expect(dialog).toBeHidden();
+  expect(writes).toEqual(['active']);
+});
+
+test('重复标题的列表返回保留过滤条件、页码和行焦点', async ({ page }) => {
+  await fixture(page);
+  const rows = Array.from({ length: 10 }, (_, i) => ({
+    ...ad(),
+    adId: i + 1,
+    adIdText: String(i + 1),
+  }));
+  await page.route('**/api/advertiser/1/ad', (r) => r.fulfill({ json: [...rows, ad()] }));
+  await page.goto('/advertiser/1/ads?review=pending_review');
+  await page.getByLabel('查找记录').fill('审核中');
+  await page.locator('.ant-pagination-item-2').click();
+  await page.getByRole('link', { name: '审核中的广告' }).click();
+  await page.getByRole('button', { name: '返回广告列表' }).click();
+  await expect(page.getByLabel('查找记录')).toHaveValue('审核中');
+  await expect(page.locator(`[data-row-key="${id}"] a`).first()).toBeFocused();
+  expect(new URL(page.url()).searchParams.get('page')).toBe('2');
+  await page.getByLabel('查找记录').fill(id);
+  await expect(page.getByText(/匹配 1 条/)).toBeVisible();
+  expect(new URL(page.url()).searchParams.has('page')).toBe(false);
 });

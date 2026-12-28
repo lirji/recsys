@@ -18,7 +18,7 @@ import {
   Select,
   Space,
 } from 'antd';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { getAdvertiser, updateAdvertiser } from '../../api/advertiser';
 import { queryKeys } from '../../api/queryKeys';
 import { toApiError } from '../../api/client';
@@ -31,6 +31,8 @@ import { formatBudgetEstimate } from '../../utils/adPricing';
 
 export default function AdvertiserDetail() {
   const { id } = useParams();
+  const { state } = useLocation();
+  const navigate = useNavigate();
   const advertiserId = id ?? '';
   const { message } = App.useApp();
   const access = useAdvertiserPermissions(advertiserId);
@@ -50,7 +52,7 @@ export default function AdvertiserDetail() {
     form.setFieldsValue({
       name: query.data.name,
       dailyBudget: query.data.dailyBudget,
-      status: query.data.status,
+      status: ['active', 'paused'].includes(query.data.status) ? query.data.status : undefined,
     });
     setOpen(true);
   };
@@ -83,12 +85,30 @@ export default function AdvertiserDetail() {
 
   if (query.isLoading) return <ResultRowsSkeleton rows={3} />;
   if (query.isError)
-    return <Alert type="error" showIcon message={toApiError(query.error).message} />;
+    return (
+      <Alert
+        type="error"
+        showIcon
+        message={toApiError(query.error).message}
+        action={<Button onClick={() => void query.refetch()}>重试</Button>}
+      />
+    );
   const a = query.data!;
 
   return (
     <Space direction="vertical" size={16} style={{ width: '100%' }}>
-      <PageHeader title={`广告主 #${a.advertiserId}`} accent={ACCENTS.ad} description={a.name} />
+      <PageHeader
+        extra={
+          state?.catalog === '/advertiser' ? (
+            <Button onClick={() => navigate(-1)}>返回广告主列表</Button>
+          ) : (
+            <Link to="/advertiser">广告主列表</Link>
+          )
+        }
+        title={`广告主 #${a.advertiserId}`}
+        accent={ACCENTS.ad}
+        description={a.name}
+      />
       <PermissionNotice access={access} />
       {SANDBOX_CONVERSION_ENABLED && <SandboxConversionPanel advertiserId={advertiserId} />}
       <Card
@@ -137,17 +157,29 @@ export default function AdvertiserDetail() {
           onCancel={() => !saving && setOpen(false)}
         >
           <Form form={form} layout="vertical" disabled={saving || !access.can('manageAdvertiser')}>
-            <Form.Item name="name" label="名称" rules={[{ required: true }]}>
+            <Form.Item
+              name="name"
+              label="名称"
+              rules={[{ required: true, whitespace: true, max: 200 }]}
+            >
               <Input />
             </Form.Item>
-            <Form.Item name="dailyBudget" label="日预算">
+            <Form.Item
+              name="dailyBudget"
+              label="日预算"
+              rules={[{ type: 'number', required: true, min: 0 }]}
+            >
               <InputNumber min={0} style={{ width: '100%' }} />
             </Form.Item>
-            <Form.Item name="status" label="状态">
+            <Form.Item
+              name="status"
+              label="状态"
+              rules={[{ required: true, message: '请选择启用或暂停' }]}
+            >
               <Select
                 options={[
-                  { value: 'active', label: 'active' },
-                  { value: 'paused', label: 'paused' },
+                  { value: 'active', label: '启用' },
+                  { value: 'paused', label: '暂停' },
                 ]}
               />
             </Form.Item>
