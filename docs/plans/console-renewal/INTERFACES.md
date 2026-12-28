@@ -60,7 +60,9 @@ spanId 为 16 位非全零十六进制，根 parentId 为 null。status 为 OK�
 |POST /{id}/actions|`{commandId,expectedVersion,action,assigneeId?}`，仅移交带目标|`{incidentId,commandId,state,version}`|
 |GET /{id}/actions/{commandId}|原事件及命令|与动作响应一致|
 
-source 沿用 service、latency、data-quality，severity 为 ERROR/WARN/INFO。事件状态 OPEN、ACKNOWLEDGED、RESOLVED。动作 CLAIM、TRANSFER、RESOLVE 以服务端 allowedActions 为准。命令状态 PENDING、COMPLETED、REJECTED。接收并不代表完成。并发认领只有一人成功，409 回读新版本和处理人。失权不读日志，不将告警文案传入 URL。联调另查同源多事件、复发去重、跨主体日志拒绝、丢失响应及审计一致性。
+事件号、版本、移交 ID 和服务名按稳定标识校验，以字母或数字开头，后续可有点、短横线、冒号与下划线，最长 120 字符。openedAt 和 source 在事件存续期内不可变。按 lastSeenAt 倒序、同值按 incidentId 固定排序。fromMs 与 toMs 须同时出现，起止有序、至多 24 小时。列表取 [openedAt, lastSeenAt] 与查询窗相交的事件。atMs 仅供前端标记定位，不作为 ID 或后端查询条件。游标不进入地址栏。assigneeLabel 未分配为 null。详情 summary 最长 1000 字符，assignees 最多 100 项，timeline 按时间最多 200 项，创建动作 OPEN，创建者允许“系统”，已恢复时 allowedActions 为空。日志 level 与 severity 同枚举，summary 最长 600 字符，traceId 可为 null，指定 traceId 时返回的所有记录必须匹配。日志的标签、正文、时间线及显示名一律由服务端脱敏，拒绝控制字符和额外私密上下文。
+
+source 沿用 service、latency、data-quality，severity 为 ERROR/WARN/INFO。事件状态 OPEN、ACKNOWLEDGED、RESOLVED。动作 CLAIM、TRANSFER、RESOLVE 以服务端 allowedActions 为准。命令状态 PENDING、COMPLETED、REJECTED。接收并不代表完成。前端确认后先重读事件并比对授权、目标与版本，写入仍必须由服务端做原子条件判断。COMPLETED 须回显新版本。并发认领只有一人成功，409 回读新版本和处理人。失权不读日志，不将告警文案传入 URL。联调另查同源多事件、复发去重、跨主体日志拒绝、丢失响应及审计一致性。
 
 ## I5 广告目录
 

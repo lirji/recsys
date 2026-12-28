@@ -110,6 +110,13 @@ export async function submitVersionCommand(
     resource.kind === 'experiment' ? features.experimentCommands : features.incidentActions;
   if (!enabled) throw new ClientError('FORBIDDEN');
   const path = endpoint(resource);
+  if (resource.kind === 'incident') {
+    identifier(body.expectedVersion);
+    oneOf(body.action, ['CLAIM', 'TRANSFER', 'RESOLVE']);
+    requireData(body.changes === undefined && body.targetVersion === undefined);
+    if (body.action === 'TRANSFER') identifier(body.assigneeId);
+    else requireData(body.assigneeId === undefined);
+  }
   if (isOutstanding(receipts.get(path))) throw new ClientError('CONFLICT');
   if (!globalThis.crypto?.randomUUID) throw new ClientError('SERVICE_UNAVAILABLE');
   if (identity.epoch !== exposureEpoch()) throw new CanceledError();

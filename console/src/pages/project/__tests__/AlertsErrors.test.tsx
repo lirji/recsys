@@ -6,7 +6,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { getAlerts } from '../../../api/alerts';
 import Alerts from '../Alerts';
 
-vi.mock('../../../api/alerts', () => ({ getAlerts: vi.fn() }));
+vi.mock('../../../api/alerts', async (load) => ({
+  ...(await load<typeof import('../../../api/alerts')>()),
+  getAlerts: vi.fn(),
+}));
 
 function mount() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });

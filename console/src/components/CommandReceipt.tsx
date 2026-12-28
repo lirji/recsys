@@ -25,10 +25,12 @@ export default function CommandReceipt({
   identity,
   resource,
   onChecked,
+  onRestricted,
 }: {
   identity: ExposureIdentity;
   resource: CommandResource;
   onChecked: (result: VersionReceipt, own: boolean) => void;
+  onRestricted?: () => void;
 }) {
   const recent = useVersionReceipt(resource);
   const [typed, setTyped] = useState('');
@@ -55,6 +57,7 @@ export default function CommandReceipt({
     } catch (e) {
       if (controller.signal.aborted || identity.epoch !== exposureEpoch()) return;
       const info = toApiError(e);
+      if (info.status === 401 || info.status === 403) onRestricted?.();
       setError(info.status === 404 ? '未查到原命令，仍需核实执行结果。' : info.message);
     } finally {
       request.current = undefined;
