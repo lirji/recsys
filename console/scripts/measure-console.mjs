@@ -10,6 +10,8 @@ const origin = 'http://127.0.0.1:4175';
 const root = resolve(process.env.CONSOLE_DIST ?? 'dist');
 const rounds = Number(process.env.CONSOLE_RUNS ?? 3);
 assert(Number.isSafeInteger(rounds) && rounds > 0 && rounds <= 50);
+const delay = Number(process.env.CONSOLE_DELAY_MS ?? 0);
+assert(Number.isSafeInteger(delay) && delay >= 0 && delay <= 1000);
 const reports = {
   'ab-report': [
     'bucket impressions clicks ctr ctr_ci_low ctr_ci_high users lift_vs_base p_value significant',
@@ -206,7 +208,9 @@ async function measure(browser, { path, text, chart, count }, round) {
       ).observe({ type: 'longtask' });
       document.addEventListener('input', () => (window.inputAt = performance.now()), true);
     });
-    await page.route('**/*', (route) => {
+    await page.route('**/*', async (route) => {
+      // 每个资源和接口独立增加同样的等待，暴露串行下载。没有模拟带宽或丢包。
+      if (delay) await new Promise((done) => setTimeout(done, delay));
       const req = route.request();
       const url = new URL(req.url());
       if (url.origin === origin && req.method() === 'GET') {
@@ -374,7 +378,7 @@ const budgets = {
   '/advertiser-5000': 470000,
 };
 console.table(summary);
-console.log(JSON.stringify({ summary, results }));
+console.log(JSON.stringify({ summary, results, delay }));
 assert.deepEqual(summary.map((row) => row.label).sort(), Object.keys(budgets).sort());
 if (!process.argv.includes('--measure-only')) {
   const over = summary.filter((row) => row.gzipBytes > budgets[row.label]);

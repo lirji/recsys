@@ -136,6 +136,34 @@ test('未知分类仅加载 CSV，其他可视化、图表内核和对比均未�
   expect(scripts.filter((s) => /Viz-|ChartFrame-|ReportCompare-/.test(s))).toEqual([]);
   await expect(page.locator('canvas')).toHaveCount(0);
 });
+test('文件下载未完成时已请求本类脚本，索引没有该文件时不预取', async ({ page }) => {
+  const { reads, scripts } = await reports(page);
+  await page.goto('/reports/eval?file=metrics-missing.csv');
+  await expect(page.getByText(/文件不在当前分类索引/)).toBeVisible();
+  expect(reads).toEqual([]);
+  expect(scripts.filter((s) => /Viz-|ChartFrame-|ReportCompare-/.test(s))).toEqual([]);
+
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => (release = resolve));
+  await page.route('**/api/console/report/file?*', async (route) => {
+    await pending;
+    await route.fallback();
+  });
+  const file = page.waitForRequest('**/api/console/report/file?*');
+  try {
+    await page.goto('/reports/eval', { waitUntil: 'domcontentloaded' });
+    await file;
+    await expect.poll(() => scripts.filter((s) => s.includes('EvalViz-'))).toHaveLength(1);
+    expect(reads).toEqual([]);
+    expect(scripts.filter((s) => /AbViz-|AdReportViz-|ReportCompare-/.test(s))).toEqual([]);
+  } finally {
+    release();
+  }
+  await expect(frame(page, 'radar.png')).toBeVisible();
+  expect(reads).toEqual([evalTable.fileName]);
+  expect(scripts.filter((s) => s.includes('EvalViz-'))).toHaveLength(1);
+});
+
 test('只加载本类图，选两份才读对比，雷达和折线可导出', async ({ page }) => {
   const { reads, scripts } = await reports(page);
   await page.goto('/reports/eval');

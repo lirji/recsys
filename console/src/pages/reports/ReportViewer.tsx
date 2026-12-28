@@ -1,4 +1,4 @@
-import { lazy, Suspense, useMemo, useState } from 'react';
+import { lazy, Suspense, useMemo, useState, type ComponentType } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Alert, Button, Breadcrumb, Card, Select, Space } from 'antd';
 import { FileSearchOutlined, LineChartOutlined } from '@ant-design/icons';
@@ -16,42 +16,28 @@ import PageHeader from '../../components/PageHeader';
 import { useAuth } from '../../hooks/useAuth';
 import { queryKeys } from '../../api/queryKeys';
 
-const EvalViz = lazy(() => import('../../components/reports/viz/EvalViz'));
-const AbViz = lazy(() => import('../../components/reports/viz/AbViz'));
-const AdReportViz = lazy(() => import('../../components/reports/viz/AdReportViz'));
-const DataQualityViz = lazy(() => import('../../components/reports/viz/DataQualityViz'));
-const AdQualityViz = lazy(() => import('../../components/reports/viz/AdQualityViz'));
-const AttributionViz = lazy(() => import('../../components/reports/viz/AttributionViz'));
-const DelayViz = lazy(() => import('../../components/reports/viz/DelayViz'));
-const BanditViz = lazy(() => import('../../components/reports/viz/BanditViz'));
 const ReportCompare = lazy(() => import('../../components/reports/ReportCompare'));
 
-function renderViz(category: string, table: ReportTable) {
-  switch (category) {
-    case 'eval':
-      return <EvalViz table={table} />;
-    case 'ab-report':
-      return <AbViz table={table} />;
-    case 'ad-report':
-      return <AdReportViz table={table} />;
-    case 'data-quality':
-      return <DataQualityViz table={table} />;
-    case 'ad-quality':
-      return <AdQualityViz table={table} />;
-    case 'ad-attribution':
-      return <AttributionViz table={table} />;
-    case 'ad-delay':
-      return <DelayViz table={table} />;
-    case 'bandit':
-      return <BanditViz table={table} />;
-    default:
-      return (
-        <Card size="small" title="明细">
-          <CsvTable table={table} />
-        </Card>
-      );
-  }
+type Visualization = ComponentType<{ table: ReportTable }>;
+
+function reportPanel(load: () => Promise<{ default: Visualization }>) {
+  let module: ReturnType<typeof load> | undefined;
+  const request = () => (module ??= load());
+  // 预取阶段还没有原表。失败交给同一个 lazy Promise，拿到表后才显示可导出的降级视图。
+  return { View: lazy(request), preload: () => void request().catch(() => undefined) };
 }
+
+const panels: Record<VizCategory, ReturnType<typeof reportPanel> | undefined> = {
+  eval: reportPanel(() => import('../../components/reports/viz/EvalViz')),
+  'ab-report': reportPanel(() => import('../../components/reports/viz/AbViz')),
+  'ad-report': reportPanel(() => import('../../components/reports/viz/AdReportViz')),
+  'data-quality': reportPanel(() => import('../../components/reports/viz/DataQualityViz')),
+  'ad-quality': reportPanel(() => import('../../components/reports/viz/AdQualityViz')),
+  'ad-attribution': reportPanel(() => import('../../components/reports/viz/AttributionViz')),
+  'ad-delay': reportPanel(() => import('../../components/reports/viz/DelayViz')),
+  bandit: reportPanel(() => import('../../components/reports/viz/BanditViz')),
+  other: undefined,
+};
 
 export default function ReportViewer() {
   const { category = 'other' } = useParams();
@@ -74,9 +60,15 @@ function CategoryReports({ category }: { category: string }) {
   const fileAllowed = !fileParam || filesOfCat.some((f) => f.fileName === fileParam);
   const selected = fileAllowed ? fileParam || filesOfCat[0]?.fileName || '' : '';
 
+  const panel = panels[vizCategoryOf(selected)];
+  const View = panel?.View;
   const fileQuery = useQuery({
     queryKey: queryKeys.reportFile(selected),
-    queryFn: () => getReportFile(selected),
+    queryFn: () => {
+      // 索引确认当前文件后，并行下载数据和这个分类的图表，不预取其他分类或对比模块。
+      panel?.preload();
+      return getReportFile(selected);
+    },
     enabled: index.isSuccess && !!selected,
   });
 
@@ -216,7 +208,13 @@ function CategoryReports({ category }: { category: string }) {
           }
         >
           <Suspense fallback={<ChartSkeleton height={360} />}>
-            {renderViz(category, fileQuery.data)}
+            {View ? (
+              <View table={fileQuery.data} />
+            ) : (
+              <Card size="small" title="明细">
+                <CsvTable table={fileQuery.data} />
+              </Card>
+            )}
           </Suspense>
         </ErrorBoundary>
       ) : null}

@@ -189,6 +189,6 @@ CONSOLE_CROSS_BROWSER=1 CI=1 npm run test:e2e -- --workers=2
 CONSOLE_CROSS_BROWSER=1 CI=1 npm run test:e2e:extensions -- --workers=2
 ```
 
-性能脚本用 Chromium 独立上下文读取本地构建，固定 1440 × 900 和合成样本。CI 每场景默认 3 轮，按实际请求的唯一 JS 文件分别 gzip 并求和，取最大值校验 14 项预算，同时验证交互断言。用 `CONSOLE_RUNS=20 npm run test:performance` 记录中位数和 P95，支持 1–50 轮。仅比较本地旧产物时可用 `CONSOLE_DIST=/path/to/old-dist CONSOLE_RUNS=20 node scripts/measure-console.mjs --measure-only`，不用于 CI。登录同时记录自动化找到提示文本后两帧的 `readyMs` 和浏览器内表单完全显示、控件可用且连续两帧位置稳定的 `formMs`。耗时含浏览器调度和自动化等待，不能代替真实用户测量。
+性能脚本用 Chromium 独立上下文读取本地构建，固定 1440 × 900 和合成样本。CI 每场景默认 3 轮，按实际请求的唯一 JS 文件分别 gzip 并求和，取最大值校验 14 项预算，同时验证交互断言。用 `CONSOLE_RUNS=20 npm run test:performance` 记录中位数和 P95，支持 1–50 轮。仅比较本地旧产物时可用 `CONSOLE_DIST=/path/to/old-dist CONSOLE_RUNS=20 node scripts/measure-console.mjs --measure-only`，不用于 CI。登录同时记录自动化找到提示文本后两帧的 `readyMs` 和浏览器内表单完全显示、控件可用且连续两帧位置稳定的 `formMs`。可选 `CONSOLE_DELAY_MS=100` 会给每个资源和接口独立增加 100 毫秒等待，用于检查串行加载。范围为 0–1000，默认 0，不模拟带宽限制和丢包。耗时含浏览器调度和自动化等待，不能代替真实用户测量。
 
 回退先关闭上传和新提交，保留未决命令的只读核对渠道。
