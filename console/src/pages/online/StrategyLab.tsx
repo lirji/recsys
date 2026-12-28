@@ -4,7 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Button, Card, Col, Input, InputNumber, Row, Select, Space, Tag, Typography } from 'antd';
 import { DiffOutlined } from '@ant-design/icons';
 import { getRecommend } from '../../api/recommend';
-import { DebugError, DebugSnapshot } from '../../components/debug/DebugSnapshot';
+import { RequestLink, DebugError, DebugSnapshot } from '../../components/debug/DebugSnapshot';
 import { useDebugParams, executionOptions } from '../../hooks/useDebugParams';
 import { useItemMeta } from '../../hooks/useItemMeta';
 import PageHeader from '../../components/PageHeader';
@@ -193,6 +193,10 @@ export default function StrategyLab() {
         }
         extra={
           <Space size={8}>
+            <RequestLink
+              label={`核对 ${side} 请求`}
+              value={side === 'A' ? (queryA.data ?? queryA.error) : (queryB.data ?? queryB.error)}
+            />
             {dirty ? <Tag color="orange">待对比</Tag> : null}
             <Typography.Text type="secondary" className="mono">
               {items.length} 条

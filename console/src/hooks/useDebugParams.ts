@@ -75,6 +75,7 @@ function newBatch() {
 }
 
 export const executionOptions = {
+  structuralSharing: false,
   staleTime: Infinity,
   refetchOnReconnect: false,
   refetchOnWindowFocus: false,

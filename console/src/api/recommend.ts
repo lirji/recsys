@@ -1,3 +1,4 @@
+import { forwardObservation } from './observations';
 import { ClientError } from './errors';
 import { http } from './client';
 import type { RecommendResponse } from './types';
@@ -13,7 +14,7 @@ function checked(data: RecommendResponse, userId: number, scene?: string) {
     (scene && data.scene !== scene) ||
     !Array.isArray(data.items)
   )
-    throw new ClientError('CONSOLE_USER_DATA_UNAVAILABLE');
+    throw forwardObservation(data, new ClientError('CONSOLE_USER_DATA_UNAVAILABLE'));
   return data;
 }
 

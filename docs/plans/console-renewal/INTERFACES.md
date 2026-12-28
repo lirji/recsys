@@ -29,7 +29,7 @@
 
 `{traceId, rootStartMs, durationUs, truncated, spans:[{spanId, parentId, service, operation, startOffsetUs, durationUs, status}]}`
 
-spanId 为 16 位非全零十六进制，根 parentId 为 null。status 为 OK、ERROR 或 UNSET。最多 300 段，超限由后端截断并标记。只允许稳定服务名和操作模板，禁返 SQL、请求体、凭据、用户 ID、原始标签及堆栈。404 统一提示“未查到”，不区分未采样或到期。联调采集一条已授权完整调用和一条其他主体不可见调用，核对父子、并行、截断和孤立段。需要配置真实采样和留存。
+spanId 为 16 位非全零十六进制，根 parentId 为 null。status 为 OK、ERROR 或 UNSET。最多 300 段，超限由后端截断并标记。service 为最多 120 字符的稳定标识。operation 为不超过 160 字符的操作名或模板，可前置方法和一个空格，如 `GET /api/items/{id}`。startOffsetUs 相对 rootStartMs，可为负，durationUs 不应为负。浏览器按返回总时长和段偏移共用刻度，不累加并行段。服务端须做模板化，禁返 SQL、请求体、凭据、用户 ID、原始标签及堆栈。404 统一提示“未查到”，不区分未采样或到期。联调采集一条已授权完整调用和一条其他主体不可见调用，核对父子、并行、截断和孤立段。需要配置真实采样和留存。
 
 ## I2 历史指标、发布与目标
 
@@ -37,7 +37,7 @@ spanId 为 16 位非全零十六进制，根 parentId 为 null。status 为 OK�
 
 `{service,metric,fromMs,toMs,stepSec,unit,coverage,source,points:[{atMs,value}],releases:[{atMs,version}],slo:null|{target,eligible,good,fromMs,toMs}}`
 
-吞吐单位 qps、时延 ms、其余 ratio。服务端按固定聚合配置输出至多 360 个时间点，端点包含在请求窗内，无样本显式给 null，客户端也识别漏点。服务端合并分布后求分位，不能平均多实例 P99。目标与指标窗口可不同，分别回显。eligible 与 good 是同一有效口径的总量及达标量，good 不超过 eligible。消耗比例为 `(eligible-good)/(eligible*(1-target))`，零流量、目标为 100% 时不除零，目标缺失只显示指标。确认目标、例外、周期、最小覆盖后才用于运维考核。联调核对数据源、同一发布时间、缺测和预算超支。
+吞吐单位 qps、时延 ms、其余 ratio。服务端按固定聚合配置输出至多 360 个时间点，以 fromMs 为首个时间点，后续按整数步长 stepSec 对齐，时间点不得超过 toMs。含端点最多 361 个格子，返回点不超过 360 个，建议按窗口选用 15、60、300 秒。无样本显式给 null，缺失格子与同刻冲突值按缺测断线。coverage 取 0–1 或 null，最多 100 个发布点。服务端合并分布后求分位，不能平均多实例 P99。目标与指标窗口可不同，分别回显。实时接口仅提供当前页签内最近 40 个不同的检查时刻，读取失败记录本地时间并留断点。eligible 与 good 是同一有效口径的总量及达标量，good 不超过 eligible。消耗比例为 `(eligible-good)/(eligible*(1-target))`，零流量、目标为 100% 时不除零，目标缺失只显示指标。确认目标、例外、周期、最小覆盖后才用于运维考核。联调核对数据源、同一发布时间、缺测和预算超支。
 
 ## I3 浏览器体验
 

@@ -100,6 +100,7 @@ http.interceptors.response.use(
         status,
         error.response?.data,
         toApiError(error).code,
+        error,
       );
     return Promise.reject(error);
   },

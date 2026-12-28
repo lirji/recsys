@@ -1,3 +1,4 @@
+import { requireData, timestamp } from './contract';
 import { http } from './client';
 import type {
   ServiceHealth,
@@ -21,11 +22,24 @@ export async function getSystemModules(): Promise<SystemModule[]> {
 
 export async function getSystemHealth(): Promise<ServiceHealth[]> {
   const { data } = await http.get<ServiceHealth[]>('/api/console/system/health');
+  requireData(Array.isArray(data) && data.length <= 1000);
+  for (const row of data) {
+    requireData(
+      row &&
+        [row.kind, row.service, row.name, row.status].every((field) => typeof field === 'string'),
+    );
+    timestamp(row.checkedAt);
+  }
   return data;
 }
 
 export async function getSystemMetrics(): Promise<SystemMetrics> {
   const { data } = await http.get<SystemMetrics>('/api/console/system/metrics');
+  requireData(data && typeof data.available === 'boolean');
+  timestamp(data.checkedAt);
+  for (const field of [data.recommendP99Ms, data.recommendAvgMs, data.recommendQps, data.adP99Ms]) {
+    requireData(field == null || (Number.isFinite(field) && field >= 0));
+  }
   return data;
 }
 

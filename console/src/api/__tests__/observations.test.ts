@@ -1,5 +1,7 @@
 import { afterEach, expect, it } from 'vitest';
 import {
+  observationId,
+  forwardObservation,
   beginObservation,
   endObservation,
   observeAsAdmin,
@@ -54,4 +56,32 @@ it('仅合法完整候选可用于受配的追踪外链', () => {
   const url = new URL(grafanaLink('trace', id, 'https://grafana.test/base/')!);
   expect(url.pathname).toBe('/base/explore');
   expect(JSON.parse(url.searchParams.get('panes')!).rec.queries[0].query).toBe(id);
+});
+it('同一追踪的不同读取按响应对象分开，转投影与错误保留原号，淘汰后不能误中其他记录', () => {
+  observeAsAdmin(true);
+  const traceId = 'd'.repeat(32);
+  const a = { traceId, requestId: 'A' };
+  const b = { traceId, requestId: 'B' };
+  const error = new Error('private');
+  endObservation(begin(), 200, a);
+  endObservation(begin(), 503, b, 'BAD_GATEWAY', error);
+  expect(observationId(a)).toBe(observations().rows[1].id);
+  expect(observationId(b)).toBe(observationId(error));
+  expect(observationId(a)).not.toBe(observationId(b));
+  expect(observationId({ ...a })).toBeUndefined();
+  expect(observationId(forwardObservation(a, { items: [] }))).toBe(observationId(a));
+  const single = { requestId: 'only' };
+  endObservation(begin(), 200, single);
+  expect(observations().rows[0]).toMatchObject({
+    id: observationId(single),
+    requestId: 'only',
+    traceId: undefined,
+  });
+  expect(JSON.stringify(observations().rows)).not.toContain('private');
+  for (let i = 0; i < 100; i++) endObservation(begin(), 200, { traceId });
+  expect(observations().rows.some((r) => r.id === observationId(a))).toBe(false);
+  revokeExposureSession();
+  observeAsAdmin(true);
+  expect(observationId(a)).toBeUndefined();
+  expect(observationId(error)).toBeUndefined();
 });

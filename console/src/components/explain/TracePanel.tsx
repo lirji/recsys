@@ -1,7 +1,6 @@
 import { formatError } from '../../api/errors';
-import { Link } from 'react-router-dom';
-import { useAuth } from '../../hooks/useAuth';
-import { observations, traceCandidate } from '../../api/observations';
+import { RequestLink } from '../debug/DebugSnapshot';
+import { traceCandidate } from '../../api/observations';
 import { useMemo, useState, type ReactNode } from 'react';
 import { App, Button, Collapse, Input, Space, Typography } from 'antd';
 import { CopyOutlined, DownloadOutlined } from '@ant-design/icons';
@@ -42,14 +41,7 @@ export default function TracePanel({
   raw: unknown;
 }) {
   const { message } = App.useApp();
-  const { user } = useAuth();
   const [expanded, setExpanded] = useState(false);
-  const row =
-    expanded && traceId
-      ? observations().rows.find(
-          (r) => r.traceId === traceId && (!requestId || r.requestId === requestId),
-        )
-      : undefined;
   const [kw, setKw] = useState('');
   const json = useMemo(
     () => (expanded ? JSON.stringify(redactExposureSecrets(raw), null, 2) : ''),
@@ -76,23 +68,21 @@ export default function TracePanel({
 
   const body = (
     <div>
-      {traceId && (
-        <p>
-          {traceCandidate(traceId)
-            ? '可尝试在 Tempo 查询，是否留存取决于采样。'
-            : '本地关联标识，不用于 Tempo 查询。'}
-          {user?.roles.includes('ADMIN') && (
-            <Link to="/observability" state={{ record: row?.id }}>
-              {' '}
-              查看请求记录
-            </Link>
-          )}
-        </p>
-      )}
+      <div className="catalog-links">
+        {traceId && (
+          <span>
+            {traceCandidate(traceId)
+              ? '完整追踪标识，能否查询取决于采样和留存。'
+              : '本地关联标识，不用于 Tempo 查询。'}
+          </span>
+        )}
+        {expanded && <RequestLink value={raw} />}
+      </div>
       <Space wrap style={{ marginBottom: 8 }}>
         <Input
           size="small"
           allowClear
+          aria-label="过滤调试内容"
           placeholder="过滤 / 高亮关键字"
           value={kw}
           onChange={(e) => setKw(e.target.value)}

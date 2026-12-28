@@ -342,3 +342,14 @@ body {
   .ant-alert > .ant-alert-action { flex-basis: 100%; margin-inline-start: 0; }
   .ant-alert > .ant-alert-action .ant-btn { min-height: var(--control-touch); height: auto; white-space: normal; }
 }
+.span-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: center; gap: var(--gap-control); }
+.span-scale { position: relative; height: var(--gap-control); border-radius: var(--gap-hint); background: var(--divider); overflow: hidden; }
+.span-scale > span { position: absolute; inset-block: 0; min-width: 1px; border-radius: inherit; }
+.span-group summary { cursor: pointer; min-height: var(--control-touch); line-height: var(--control-touch); font-weight: 600; }
+.metric-trend { display: grid; gap: var(--gap-control); grid-template-columns: minmax(0, 1fr); }
+.metric-trend svg { width: 100%; height: 9em; }
+.metric-target { cursor: pointer; }
+.metric-target:hover { fill: var(--divider); opacity: 0.35; }
+@media (max-width: 767.98px) {
+  .span-row { grid-template-columns: minmax(0, 1fr); padding-bottom: var(--gap-group); }
+}

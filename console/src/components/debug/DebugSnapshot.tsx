@@ -2,27 +2,31 @@ import { Alert } from 'antd';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../../hooks/useAuth';
 import { toApiError } from '../../api/errors';
-import { observations } from '../../api/observations';
+import { observationId } from '../../api/observations';
+
+export function RequestLink({ value, label = '查看请求记录' }: { value: unknown; label?: string }) {
+  const { user } = useAuth();
+  const record = observationId(value);
+  return record && user?.roles.includes('ADMIN') ? (
+    <Link to="/observability" state={{ record }}>
+      {label}
+    </Link>
+  ) : null;
+}
 
 export function DebugError({ error }: { error: unknown }) {
-  const { user } = useAuth();
   const info = toApiError(error);
-  const row = info.traceId && observations().rows.find((r) => r.traceId === info.traceId);
   return (
     <Alert
       type="error"
       showIcon
       message={info.message}
       description={
-        info.traceId && (
-          <span className="mono">
-            traceId {info.traceId}{' '}
-            {user?.roles.includes('ADMIN') && (
-              <Link to="/observability" state={{ record: row && row.id }}>
-                查看请求记录
-              </Link>
-            )}
-          </span>
+        (info.traceId || observationId(error)) && (
+          <div className="catalog-links">
+            {info.traceId && <span className="mono">traceId {info.traceId}</span>}
+            <RequestLink value={error} />
+          </div>
         )
       }
     />

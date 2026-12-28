@@ -19,7 +19,7 @@ const endpoints = new Map(
   }),
 );
 export type Observation = {
-  id: number;
+  id: string;
   name: string;
   endedAt: number;
   duration: number;
@@ -29,6 +29,19 @@ export type Observation = {
   requestId?: string;
 };
 type Start = { generation: number; name: string; started: number };
+// 到 history.state 的只是一段文档内随机编号。弱引用不持有原始 DTO、错误或请求参数。
+const instance = Array.from(crypto.getRandomValues(new Uint32Array(3))).join('-');
+let bindings = new WeakMap<object, string>();
+export function observationId(data: unknown) {
+  return admin && data && typeof data === 'object' ? bindings.get(data) : undefined;
+}
+
+export function forwardObservation<T extends object>(source: unknown, target: T): T {
+  const id = observationId(source);
+  if (id) bindings.set(target, id);
+  return target;
+}
+
 let generation = 0,
   serial = 0,
   admin = false;
@@ -56,6 +69,7 @@ export function pauseObservations(paused: boolean) {
 export function observeAsAdmin(allowed: boolean) {
   if (admin === allowed) return;
   admin = allowed;
+  bindings = new WeakMap();
   generation++;
   publish({ paused: false, rows: [] });
 }
@@ -74,11 +88,12 @@ export function endObservation(
   status: number | undefined,
   data: unknown,
   code?: string,
+  error?: unknown,
 ) {
   if (!start || start.generation !== generation || !admin || snapshot.paused) return;
   const body = data as { traceId?: unknown; requestId?: unknown } | null;
   const row: Observation = {
-    id: ++serial,
+    id: instance + '-' + ++serial,
     name: start.name,
     endedAt: Date.now(),
     duration: Math.round(performance.now() - start.started),
@@ -87,6 +102,9 @@ export function endObservation(
     traceId: clean(body?.traceId),
     requestId: clean(body?.requestId),
   };
+  for (const value of [data, error]) {
+    if (value && typeof value === 'object') bindings.set(value, row.id);
+  }
   publish({ paused: false, rows: [row, ...snapshot.rows].slice(0, 100) });
 }
 export const traceCandidate = (id?: string) => !!id && /^(?!0{32}$)[a-f\d]{32}$/i.test(id);

@@ -1,4 +1,5 @@
 import { advertiserId } from './advertiserIds';
+import { forwardObservation } from './observations';
 import { http } from './client';
 import type { SearchAdsResponse } from './types';
 
@@ -11,7 +12,7 @@ export async function getSearchAds(p: {
   const { data } = await http.get<SearchAdsResponse>('/api/search-ads', {
     params: { q: p.q, userId: p.userId, slots: p.slots, scene: p.scene },
   });
-  return {
+  return forwardObservation(data, {
     ...data,
     ads: data.ads.map((ad) => ({
       ...ad,
@@ -19,7 +20,7 @@ export async function getSearchAds(p: {
       advertiserId: exact(ad.advertiserId, ad.advertiserIdText),
       creativeId: exact(ad.creativeId, ad.creativeIdText, true),
     })),
-  };
+  });
 }
 
 // 兼容只提供 long 的服务；没有可靠文本不能把 JS 舍入后的值回传。
