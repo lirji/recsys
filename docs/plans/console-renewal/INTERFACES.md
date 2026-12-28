@@ -1,0 +1,83 @@
+# 前端升级接口清单与联调约定
+
+2026-12-29 · 对照 12cd4f01，关联 [实施计划](PLAN.md#第二阶段全前端实施) 和 [核查结果](AUDIT.md)。接口前缀均为同源路径。下表的“缺”是仓库当前未实现的服务端能力。其路径、字段、上限、错误和权限是供前后端评审的 **v1 建议契约**，不构成现网承诺。隔离构建用 Playwright 截获请求，默认构建不会调用这些路径。
+
+## 按交付方查缺口
+
+|编号|服务端责任边界|已有，可直接核对|缺少，按依赖顺序列出|前端启用项|
+|---|---|---|---|---|
+|I1|网关、recsys-console、追踪存储|响应 traceId、requestId，选配 Grafana Explore|指定请求的授权、脱敏调用树|traces|
+|I2|recsys-console、Prometheus、发布记录、服务负责人|GET /api/console/system/health、/system/metrics 的实时值|历史序列、发布点、统计窗口、目标与有效分母|series|
+|I3|前端平台、网关、recsys-console|当前标签页 GET 与渲染统计|体验批次接收、聚合读取，采样策略与保留期审批|vitals、experience-read、experience-send 各自独立|
+|I4|recsys-console、事件存储、日志服务、值班权限|GET /api/console/alerts、/diagnosis 的当前信号|事件列表与详情、脱敏日志、允许动作、带版本写和回查|incidents、incident-actions|
+|I5|recsys-advertiser|目录 CRUD、两种命令 GET、两套游标、作用域权限|可靠准入能力声明、严格拒绝错误路由、两种授权列表游标分页|catalog-commands、catalog-writes、catalog-pages|
+|I6|离线作业、报表索引、实验服务|原始及可选 CUPED 列、GET /api/experiment、逐项改权重|文件与生效版本映射、版本化读取、条件原子提交、回滚和命令核对|experiment-history、experiment-versions、experiment-commands|
+|I7|前端工程|Vite 资产、Chromium、TypeScript 跟踪与 CI|无业务新接口。线上统计复用 I3|默认执行|
+
+开关以 `VITE_CONSOLE_FEATURES` 中逗号分隔的完整键匹配。未配置、空、未知均不启用对应功能，没有“全部启用”通配符。读取和写入独立，写入依赖相应读取能力。传输另需合法的 `VITE_EXPERIENCE_SAMPLE_RATE` 和 `VITE_CONSOLE_BUILD`。不能把开关当成用户权限。真实启用前分别核实下列服务端约束。
+
+### 共用约定
+
+- **授权是接入前提。** GatewaySecurityConfig 当前对 GET /api/console/** 放行，服务端也有公开前缀。I1–I4 与 I6 报表历史配置读取应在公开规则前独立匹配，按角色、范围和具体资源二次授权，禁止 nosec 运行这些能力。当前按单组织服务，内部透传不能证明任意租户归属。多租户前须由可信身份派生组织并在服务端查询中限定，不接受 URL 指定主体。角色撤销后禁止旧对象进入新缓存。
+- **数据形状。** 时间点使用 UTC epoch 整数毫秒，durationUs 单独用微秒，比例使用 0–1，缺值为 null。业务 long ID 用正十进制字符串，版本为不可计算的稳定字符串。游标为有界不透明值，由服务端绑定主体、筛选、排序、时间窗及快照，调用方仅回送。未返回合法游标不提供下一页。GET 成功返回 200 JSON，禁止用 HTML 登录页回退。服务端给敏感读取配置 Cache-Control: no-store。
+- **错误。** 400 参数错误，401 身份失效，403 未授权，404 当前范围未找到，409 版本/意图/游标冲突，429 限流，503 依赖不可用。错误体沿用项目已登记的 code、可选 traceId，新增错误码经 contracts/errors.json 与生成器同步。界面不展示远端异常原文。403/401 清空受限内容。无数据与查询失败分开，错误路由绝不自动降级为另一条写入路径。
+- **写入。** 使用浏览器生成的一次性 UUID，服务端应绑定可信主体、资源、期望版本、动作及规范化载荷，重复相同意图返回原结果，不同内容 409。结果未知时只能按原号回查，未找到不能证明没执行。提交中禁重复，禁止自动补发。记录操作者、时间、对象、旧新版本和命令号，前端不提交审计身份。要求服务端公布幂等保留期，未确认前不承诺可恢复时长。
+
+## I1 调用树
+
+`GET /api/console/traces/{traceId}`。ADMIN，服务端验证该主体可查看此请求所涉及的资源与时间范围。只接受非全零 32 位十六进制标识。服务端负责固定下游、限窗、限并发、审计和裁剪，不开放 TraceQL、代理 URL 或任意存储查询。返回如下。
+
+`{traceId, rootStartMs, durationUs, truncated, spans:[{spanId, parentId, service, operation, startOffsetUs, durationUs, status}]}`
+
+spanId 为 16 位非全零十六进制，根 parentId 为 null。status 为 OK、ERROR 或 UNSET。最多 300 段，超限由后端截断并标记。只允许稳定服务名和操作模板，禁返 SQL、请求体、凭据、用户 ID、原始标签及堆栈。404 统一提示“未查到”，不区分未采样或到期。联调采集一条已授权完整调用和一条其他主体不可见调用，核对父子、并行、截断和孤立段。需要配置真实采样和留存。
+
+## I2 历史指标、发布与目标
+
+`GET /api/console/system/series?service=...&metric=...&fromMs=...&toMs=...`。ADMIN。service 为 recommendation 或 ads，metric 为 qps、errorRate、p95、p99、saturation。固定 15 分钟、1 小时或 24 小时。返回如下。
+
+`{service,metric,fromMs,toMs,stepSec,unit,coverage,source,points:[{atMs,value}],releases:[{atMs,version}],slo:null|{target,eligible,good,fromMs,toMs}}`
+
+吞吐单位 qps、时延 ms、其余 ratio。服务端按固定聚合配置输出至多 360 个时间点，端点包含在请求窗内，无样本显式给 null，客户端也识别漏点。服务端合并分布后求分位，不能平均多实例 P99。目标与指标窗口可不同，分别回显。eligible 与 good 是同一有效口径的总量及达标量，good 不超过 eligible。消耗比例为 `(eligible-good)/(eligible*(1-target))`，零流量、目标为 100% 时不除零，目标缺失只显示指标。确认目标、例外、周期、最小覆盖后才用于运维考核。联调核对数据源、同一发布时间、缺测和预算超支。
+
+## I3 浏览器体验
+
+- `POST /api/console/experience/batches`，已授权的 ADMIN 试点。请求 `{events:[{build,routeTemplate,metric,valueBucket,resultClass,deviceClass,sampleRate}]}`，每批最多 20 条，200 或 204 即结束。只记有限的路由模板，版本须来自构建，设备 mobile 或 desktop。指标分为文档 LCP/INP/CLS、站内切换、首个业务读取、HTTP 往返与渲染错误。禁止 URL、路由实参、标识、时间线、DOM、请求载荷、令牌、异常原文或 PerformanceEntry。接收方按枚举与范围逐字段拒绝额外内容，以接收时间分桶，另有速率和大小限制。
+- `GET /api/console/experience/summary?window=...`，ADMIN，窗口 15m、1h、24h。返回 `{fromMs,toMs,rows:[{build,routeTemplate,metric,valueBucket,resultClass,deviceClass,count}]}`，每行是桶内计数，最多 500 行。仅统计合法样本，缺值不能解释为 0。应另行确认保留期、最小聚合人数、授权、抽样比例及停用流程，默认无发送。
+- 客户端不依赖上报结果，不经业务续期重发、不跟随重定向、禁带 referrer、禁持久化。隐藏/离开时最多尝试一次，断网、限流或认证失败丢弃，暂停、清除与身份变化取消排队及在途。联调需检查原始收包，故障不能导致业务退出或重复写入。
+
+## I4 事件、日志和动作
+
+所有路径以 `/api/console/incidents` 为根。ADMIN 加事件权限。当前 alerts 返回的 {level,source,message,ts} 不能作为事件号。
+
+|方法及后缀|输入|成功响应|
+|---|---|---|
+|GET 根|可选 source、state、fromMs、toMs、cursor，limit=20|`{items:[{incidentId,source,severity,openedAt,lastSeenAt,state,version,assigneeLabel}],nextCursor}`|
+|GET /{id}|事件号|上行单项加 `{summary,allowedActions,assignees:[{id,label}],canReadLogs,timeline:[{atMs,action,actorLabel}]}`|
+|GET /{id}/logs|fromMs、toMs，至多 24h，可选完整 traceId|`{incidentId,items:[{atMs,service,level,summary,traceId}],truncated}`。最多 100 项，服务端预先做字段白名单与脱敏|
+|POST /{id}/actions|`{commandId,expectedVersion,action,assigneeId?}`，仅移交带目标|`{incidentId,commandId,state,version}`|
+|GET /{id}/actions/{commandId}|原事件及命令|与动作响应一致|
+
+source 沿用 service、latency、data-quality，severity 为 ERROR/WARN/INFO。事件状态 OPEN、ACKNOWLEDGED、RESOLVED。动作 CLAIM、TRANSFER、RESOLVE 以服务端 allowedActions 为准。命令状态 PENDING、COMPLETED、REJECTED。接收并不代表完成。并发认领只有一人成功，409 回读新版本和处理人。失权不读日志，不将告警文案传入 URL。联调另查同源多事件、复发去重、跨主体日志拒绝、丢失响应及审计一致性。
+
+## I5 广告目录
+
+**已实现，需环境启用。** CatalogCommandController 与 CatalogWriteRouter 需要后端可靠模式。`GET /api/advertiser/catalog-commands/{commandId}` 用于当前主体开户，`GET /api/advertiser/{advertiserId}/catalog-commands/{commandId}` 用于归属范围，分别要求平台 administrate 且原 actor、一致 owner 且有 view。可传 afterStep、afterEvent 与 limit（1–100）。响应 `{commandId,advertiserId,state,phase,hasResult,errorType,summary:{steps:{items,nextCursor},events:{items,nextCursor},targets}}`。steps 含 shardId、stepKey、stepId、state、round、attempts、errorType。events 含 shardId、outboxId、aggregateVersion、state、round、attempts、brokerPartition、brokerOffset、errorType。targets 含 total、completed、conflicts、cancelled、paused、pending。两库两类独立游标，满页后可返回空页。超出安全整数范围的 long 建议补 Text 字段，当前显示未知。开户始终按原命令查，不能改走 owner。
+
+**缺可靠写能力声明。** 建议 `GET /api/advertiser/catalog-capabilities`，返回 `{reliable:true,admission:true,strictHeaders:true}`，服务端与网关保证未启用或滚动切换时拒绝命令头写，不能回退旧模式忽略。每次提交先校验。现有 14 个 CRUD 方法不改原 URL、正文或参数，均传 X-Catalog-Command-Id，非开户再传 X-Catalog-Advertiser-Id，响应校验命令头。只读查询不依赖准入。必须完成可靠分片迁移、初始化、源与 writer 绑定、授权验证，才可独立开启写入。核对同号重放、同号异参 409、停库、撤权、删除后、已完成但事件暂停。
+
+**缺授权分页。** 建议 `GET /api/advertiser/search` 和 `GET /api/advertiser/{advertiserId}/ad/search`，参数 q、status、review（仅广告）、cursor、limit=10。结果 `{items,nextCursor}`，沿用 AdvertiserWire 或 AdWire，长 ID 的 Text 字段必须精确。服务端先限授权集合再按 ID 升序筛选分页；q 匹配完整 ID 或名称片段。筛选变化游标作废。无总数不展示总页数。游标失效主动回首批，删除末条回前批，不能自动换成全量查询。
+
+## I6 报表和实验版本
+
+**已有。** `GET /api/console/report/index`、`GET /api/console/report/file?name=...` 继续读取原 CSV。AbReportJob 可选列遵循 [E6 设计](EXTENSIONS.md)，另含 insufficient_variance。原 GET /api/experiment 是合并后的当前值，可能有实例缓存。原逐项权重 POST、开关 POST、DELETE override 不提供版本条件或原子性。
+
+**缺报表绑定。** 建议 `GET /api/console/report/experiment-context?name=...`，仅 ADMIN 且限当前能查看的报表和实验，不能仅凭报表权限读取配置。返回 `{fileName,runId,fromMs,toMs,segments:[{version,fromMs,toMs,snapshot}]}`。snapshot 沿用 ExperimentSnapshot。按真实生效时间给出片段，空数组表示无绑定，禁止以文件日期或当前权重补齐。历史只读，不提供从报表直接回写。跨版本、空档、错文件、长区间与授权变化需验证。
+
+**缺版本写。** experiment-versions 开启版本阅读和原命令查询，开启后不再出现原逐项写。experiment-commands 另行允许提交，单独开启无效。ADMIN，均以 `/api/experiment` 为前缀。GET /versions 返回 `{version,snapshot,allowedActions,versions:[{version,effectiveAt}]}`，GET /versions/{version} 返回 `{version,snapshot}`。snapshot 含 staticEnabled、enabled、staticLayers、overrides，各层含 enabled、variants、可选 salt。建议版本提交和回滚使用同一接口。
+
+- POST /commands 的请求为 `{commandId,expectedVersion,action,changes?,targetVersion?}`。APPLY 提交部分差异 `{enabled?,layers:[{layer,enabled?,weights:[{variant,value}]}]}`，权重为非负有界整数，作用域和变体必须存在。ROLLBACK 只给目标版本，CLEAR 清覆盖。均须 allowedActions 放行、核对当前版本、服务端原子比较并写入，回滚也生成新版本。禁止拆成多个旧写模拟。
+- GET /commands/{commandId} 与 POST 统一返回 `{commandId,state,version}`，state 取 PENDING、COMPLETED、REJECTED。完成仍回读当前版本，不承诺所有实例已收敛。409 保留草稿与当前值，重新确认前禁发。联调并发、丢失 ACK、过期命令、回滚权限、旧实例缓存和版本切换。
+
+## 验收顺序
+
+先对照接口所有者确认授权、错误、字段、时间口径与例外，再在隔离测试环境逐项启用读取。验证其他主体、过期授权、空数据和服务失败后，才评估开启写入或传输。对接记录必须区分浏览器模拟、真实宿主、真实下游及生产验证。关停时先阻止新意图，已有编号留给原命令核对。前端回退不撤销已提交动作。

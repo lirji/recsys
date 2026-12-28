@@ -95,3 +95,45 @@ GET /api/console/report/index 成功后校验类别和文件，GET /api/console/
 ## 独立评审记录
 
 2026-12-29，五方向审查完成后，独立评审批准 D1–D6 的技术方案。用户已在本次任务中授权设计完成后开始实施。采纳评审补充条件：HTTP 完成与业务成功分开；仅常驻 app 进入在线率；健康与指标各自标时；清空、暂停和身份撤销阻止在途记录回填；站内关联只传临时序号；令牌解析前后核对代次；从观测返回尽量复用已执行快照；同步构建参数文档。E1–E7 为后续提案。实施中验证的历史报表跳转和图表按需加载已记录在交付页，未开启新增服务。
+
+## 第二阶段全前端实施
+
+**基线与目标。** 12cd4f01。用户已授权继续实施全部 E1–E7 并列清欠缺接口。五方向只读核查及扩大范围后的补查均已结束，证据见 [29–40](AUDIT.md)。本计划承接 D1–D6，下面是唯一执行顺序。目标是让普通用户、运营和管理员在原入口能核实一次交付、一次配置或一次故障；能说明证据来源、范围和动作结果；窄屏和键盘可完成路径。已有能力直接接通，欠缺接口实现前端客户端、状态、交互、验证和开关，详见 [I1–I7 契约](INTERFACES.md)。不新增生产后端、网关规则、存储、采样策略或生产部署，不替客户决定 SLO、数据保留、实验版本生效范围或授权边界。不把模拟验收说成跨服务实测。保留现有 Sandbox 与普通调试两条路径。
+
+### 决策记录
+
+|问题|备选|结论和理由|
+|---|---|---|
+|缺少数据和写权限|先放静态数据、直接连中间件、或前端契约配隔离验收|采用第三种。默认构建不发任何拟议请求，按相互独立的能力开关呈现，服务端授权和业务回执才有最终效力|
+|高密度工作区|在一页堆叠面板、再建导航、或原页按任务切换|选任务切换。已有入口保留，运维页首屏仍是当前状态，详情抽屉延迟查询，窄屏对象与动作同区。图表旁保留可读表格|
+|响应归属|同 trace 找最新、或按响应对象与文档内随机序号绑定|选后者。保持 DTO 纯净，调试快照关闭结构共享，变换 DTO 时转交关联。刷新、清空、跨身份不复用|
+|写操作可靠性|自动重发、前端推断成功、或固定意图且只读核对|选第三种。普通写不自动续期重放，未知回查原号；版本命令与兼容写互斥。广告命令先检查能力，未确认不切换旧写|
+|性能与依赖|关闭检查、换图表库、或先定位再拆分|保留严格模式与 ECharts，按官方模块接口注册。分离错误码查找以验证跟踪证据。体验指标采用固定版本 web-vitals 6.2.3 按需加载，避免自行近似 INP，页面和文档测量分开|
+
+### 执行顺序、路由与组件树
+
+**W1 基础、身份、构建（30、35、38、40）。** 改 src/api/{client,errors}.ts、exposure/identity.ts、hooks/useAuth 和 useGlobalUser、components/{adv/ConversionActorScope,exposure/ExposureScope,charts/EGauge,explain/ChannelBreakdown} 的纯逻辑导出及消费者。拆分类型收窄，保留错误码生成文件和文案精确匹配。OIDC 组织变化撤销，GET 最多续期重试一次，普通写即使续期成功也不自动重放。保持有明确回执协议的沙箱队列独立。补 config/features.ts、vite-env.d.ts、.env.example、Dockerfile、README 及隔离 Playwright 配置。删减功能时只需去掉对应键并重建，未知键不启用。主工作区 Compose 留给原任务。稳定 E5 实际 HTTP 测试宿主，仅在 CatalogApplicationTest/Process 测试代码中限制回环监听、同目录原子发布就绪 JSON。依据为退出时 Tomcat 等待 Acceptor.stop 的线程采样和回环对照实验；保留 8 秒故障断言与所有业务断言。测慢网与换组织、无重发、生成码一致、冷/热类型检查、测试宿主启动与退出。
+
+**W2 自然行为与兴趣（29、30）。** /recommend、/search → online/{RecommendConsole,SearchConsole} → ItemCard → debug/NaturalActions → /user360?userId=…；/user-interests → ColdStartInterests → 当前兴趣、编辑和核对。改 api/{behavior,user,user360,queryKeys} 与 User360。响应 userId 和 scene 必须与已执行快照一致，搜索为 search。物料 ID 为安全正整数。缺曝光标识标明不能精确归因，非法值不写。普通曝光为额外写入，明确确认。POST /api/behavior 不把 HTTP 200 当新增，只有 ok=true 标已接收；缺确认、超时、结果未知均不自动补写。按交付、用户、物料和动作保留会话内回执并互斥，撤销后旧响应无效。GET /api/user/{id}/interests、GET /api/console/user/{id} 核对主体，前者校验类目数组；未改动点击保存不写、清空二次确认。冻结 POST 内容，校验 ok/userId/categories，回读失败保留草稿、可仅核对，失效同用户画像缓存。验收错用户零写、连点一次、主动回看、空兴趣、切身份、回执与回读分离。
+
+**W3 广告交互（31、32）。** /advertiser → /advertiser/:id、/:id/ads 或 /:id/report → /advertiser/ad/:adId → 返回原报表或两级列表。改 pages/adv/{AdvertiserList,AdvertiserDetail,AdList,AdDetail,AdvertiserReport}、components/adv/useCatalogList、online/SearchAdsConsole、index.css。md 以下原对象、金额、状态与操作在同一个响应式行内，长编号可换行；可排序字段保留，禁止双份写按钮。按 location.key 留有限原行和精确链接，replace 保留来源，直接访问不跳未知历史；移除末条回有效页，无原行聚焦筛选。核验 390/767/768 与 991/992/1440、同名第二页、跨页返回及键盘。顺带补 StrategyLab、BucketBoard、ReportViewer 控件名称。
+
+**W4 目录可靠性与规模（E5、36）。** 依赖 W1/W3。api/{advertiser,catalogCommands,catalogPages}、components/adv/{CatalogCommands,CreativePanel,BidwordPanel,useCatalogList}、hooks 与上述列表/详情复用原权限、精确字符串 ID、身份代次和失权清理。工作区 → 原号输入/本标签回执 → 命令总览 → 分开的步骤与传播页。按 I5 命令头、查询、权限、能力与搜索协议实施。14 种写入显式获得 owner，开户无 owner；同范围锁，校验后一次 UUID，超时保留原号，错回显不报成功，关闭编辑后仍可查询，禁止自动生成替代写。只读开关可独立工作。手动翻页独立维护两组游标与前页，切对象/关闭取消读取，403 清空旧摘要。列表游标与命令游标分开，默认数组筛选不变。验证超大 ID、零目标、暂停事件、冲突、撤权、延迟、空末页、权限不足/未启用零误写、旧模式兼容和真实隔离服务命令查询。
+
+**W5 实验和报表（E6、37）。** 依赖 W1。/reports/ab-report?file=… ↔ /bucket-board?file=… 的全桶视图 → experiment/CupedPanel 和 ExperimentContext。改 components/experiment/abReport、components/reports/viz/{AbViz,AdReportViz}、BucketBoard、ReportViewer。原始统计与调整统计分别展示，选择口径随 URL 保留；按 AbReportJob 校验唯一基线、命名、列、applied、完整比较字段与有限数，非正基线不比较。无原始 CI 复用，覆盖率按曝光、调整均值可越界、交叉人数等模型量只展示一次。历史版本片段仅按 I6 精确文件展示。广告 bucket 与位次、ALL 分开。/experiment → ExperimentConsole → 兼容逐项写或版本编辑器，改 api/experiment 与版本模块。兼容模式权重保存前重读对比，冲突保留草稿。版本模式按 I6 展示当前、历史和草稿差异，审批前核对版本，APPLY、CLEAR、ROLLBACK 确认后单命令提交，冲突保留输入待重基，丢失回执只读原号，旧写不可用。测五列、缺数、未生效仍有数、原始与调整相反、广告分桶、历史跨版本、冲突、丢失、手动回查和回滚。
+
+**W6 运维证据与历史（E1、E2、33、34）。** 依赖 W1。api/{client,observations,ads}、useDebugParams、components/{explain/TracePanel,debug/DebugSnapshot} → /observability → 当前服务、最近 40 次采样和 100 条白名单摘要 → 详情抽屉 → TraceTimeline，另有历史指标页签 → 指标/时间选择 → 趋势与等价表、发布、目标和告警入口。新增 api 与 components/observability 中的 I1/I2 模块。重复 trace、仅 requestId、错误、刷新和缓存淘汰均按临时记录定位，不泄露 URL。完整候选且主动点击才查树，检测环、孤儿、截断、时钟重叠，父子时长不相加。样本去重有序，失败断线。历史查询冻结结束时间，0、无值、缺口、低覆盖、零分母、无目标分别处理。抽屉关闭取消，失权清空。核对窗口跳转、返回、迟到结果与停用零查询。
+
+**W7 浏览器体验（E3、35）。** 依赖 W1/W6。App、ErrorBoundary、api/{nav,observations,experience}、components/observability/Experience → /observability 的前端体验页签。默认仅从本地白名单摘要统计路由请求、异常和往返耗时，不计自监测。vitals 按文档一次注册，按加载路由采文档指标；站内切页、首个业务读取另计。无样本不补零。仅管理员、非登录回调、有效构建与采样且明确启用时按 I3 发送；关闭不加载库，撤销即丢失旧代回调、清队列、停止可移除监听与在途发送。不得凭库回调跨身份追补，库本身没有解绑接口。独立同源传输无重试、无业务通知，限定字段和容量，数据摘要可单独读取。测 StrictMode、隐藏、暂停、清除、错误边界、切组织和限流对业务无影响。
+
+**W8 告警、事件与日志（E4、34、40）。** 依赖 W1/W6。project/Alerts → 来源及级别筛选、有限变化摘要 → /diagnosis?source=…，强制新读，保留信号时间、检查时刻和返回条件。/alerts → 事件记录 → IncidentDetail → Logs / 处置确认 / 时间线。新增 api/incidents 和 components/observability 下事件组件，对接 I4。快照变化不冒充事件恢复。日志授权后按时间、合法 trace 主动读取。版本改变、并发认领、移交候选变化、撤权、恢复、未知与原号核对分开，禁止双提交。测试失权零请求、同源多条、刷新失败、空日志、超时、409 和迟到响应。
+
+**W9 图表与整体交付（E7、38–40）。** components/charts/{ChartFrame,echartsTheme,AdBiddingChart} 统一按模块注册 Canvas、Bar、Line、Custom、Gauge、Funnel、Radar、坐标、滚动图例、提示、基准线。reports/ReportViewer 按分类与对比懒加载，加载失败仍能查原表。scripts、e2e、e2e-extensions、package.json、.github/workflows/console-ci.yml 增加可复跑的性能和隔离场景。用相同构建选项、浏览器、视口、样本比较冷加载 JS gzip、长任务、图表首次可用和列表交互。检查 tooltip、PNG 有内容、置信须线、重开与局部失败。维持既有 chunk 警告和类型覆盖。预算用基线与实际对照确定，不能用资源字节推导线上 P99。
+
+### 总验收、风险和恢复
+
+每批改界面后执行 check:tokens，按 DESIGN.md 检查 390、767、768、991、992、1440 的截图，实际验证焦点、请求次数和返回。验收包含默认构建不触发 I1–I6 拟议接口及无新上传、开关构建请求严格拦截、客体错配和过期身份零写回、旧 23 个业务路由及登录/回调无文档溢出。npm ci、lint、typecheck、test:run、build、默认与扩展 E2E、错误码生成和公开错误、适用沙箱与容器、CI 均记录结果。对服务端新能力列明仍缺的正向及越权实测。存在告警处置与版本提交未决时保留原编号，不用回退页面代替业务恢复。关闭传输和新写、保留回查，必要时重建旧包，按依赖逆序撤销本阶段提交。未授权生产发布。核实远端基线、保护原目录更改、仅交付本任务。
+
+### 第二阶段独立审批记录
+
+2026-12-29。独立技术评审已批准 W1–W9 实施，范围限前端和测试宿主。采纳两项补充，I6 报表关联也须在网关公开前缀前单独授权，仅广告报表角色不读实验；experiment-commands 独立于 experiment-versions，停写保留原号查询，不能切换至兼容写入。用户已授权七项一并推进，生产启用、真实数据采集与服务端新增契约均未获准上线。

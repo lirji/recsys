@@ -1,5 +1,7 @@
 # 前端可继续推进的能力设计
 
+本页为第一轮提出的七项产品设计。第二阶段的实施范围、开关和最终前端接口约定以 [计划](PLAN.md#第二阶段全前端实施) 和 [接口清单](INTERFACES.md) 为准。
+
 本页展开 [实施计划](PLAN.md) 中的 E1–E7。现有接口以仓库代码为准。下文标为“拟议”的字段、路由、限额和处理规则属于设计假设，尚未形成服务端契约。每项都可独立关闭。新能力关停时，保留 D1–D5 的基本调试、只读证据、报表与查询操作。
 
 |方向|现在交付的入口|继续推进需要哪些条件|先验证什么|
@@ -58,7 +60,7 @@
 
 **页面结构。** /reports/ab-report 选文件 → /bucket-board?file=… 已实现。下一步在完整分桶视图加入“原始 / CUPED 调整”及“生效配置”两区。原始曝光 CTR 与调整后用户口径分列，切换口径时重新计算可用字段和筛选。保存放量始终指向当前实验配置，不允许历史报表直接写覆盖。
 
-**解析。** 按 AbReportJob 实际列名扩展 abReport.ts，先检查 cuped_status。仅 applied 且必要数字有限时显示 cuped_adjusted_ctr、cuped_users、cuped_covariate_coverage、cuped_se、cuped_variance_reduction 和 cuped_crossover_users。基线及比较桶均满足条件才采用 cuped_lift_vs_base、cuped_p_value 和 cuped_significant。no_eligible_users、baseline_insufficient、insufficient_users、insufficient_paired_users、no_covariate_variance 分别提示具体原因，缺列或未知状态保留原始模式。不得把方差增加改写为下降，不能拿调整结果的标记套用到原始 CTR。
+**解析。** 按 AbReportJob 实际列名扩展 abReport.ts，先检查 cuped_status。仅 applied 且必要数字有限时显示 cuped_adjusted_ctr、cuped_users、cuped_covariate_coverage、cuped_se、cuped_variance_reduction 和 cuped_crossover_users。基线及比较桶均满足条件才采用 cuped_lift_vs_base、cuped_p_value 和 cuped_significant。no_eligible_users、baseline_insufficient、insufficient_users、insufficient_paired_users、insufficient_variance、no_covariate_variance 分别提示具体原因，缺列或未知状态保留原始模式。不得把方差增加改写为下降，不能拿调整结果的标记套用到原始 CTR。
 
 **历史与验收。** 拟在报表索引增加运行编号、配置版本和生效区间；跨多版本需标出边界。无版本只显示无法关联。原子批量写与托管回滚需另有版本条件及提交接口。先测旧五列、空调整字段、基线不足仍带数值、负方差降低、交叉用户和版本冲突。关闭扩展仅回到现有原始报表，不改变 Redis 配置。
 
