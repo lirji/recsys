@@ -178,6 +178,27 @@ test('只加载本类图，选两份才读对比，雷达和折线可导出', as
   await screens(page, 'comparison');
 });
 
+test('图表刚可用时布局立即变窄，画布和导出随容器调整', async ({ page }) => {
+  await reports(page);
+  await page.addInitScript(() => {
+    // 模拟组件首次挂载同一帧侧区展开。不要等第一次 resize 通知后再改变尺寸。
+    const layout = new MutationObserver(() => {
+      const host = document.querySelector<HTMLElement>('[data-chart="ab-report-ctr.png"]');
+      if (!host?.querySelector('button:enabled') || !host.querySelector('canvas')) return;
+      layout.disconnect();
+      host.style.width = '310px';
+    });
+    layout.observe(document, { childList: true, subtree: true, attributes: true });
+  });
+  await page.goto('/reports/ab-report');
+  const chart = frame(page, 'ab-report-ctr.png');
+  await expect(chart).toHaveCSS('width', '310px');
+  await expect(chart.locator('canvas').first()).toHaveCSS('width', '310px');
+  const data = await png(page, chart, 'ab-report-ctr.png');
+  expect(data.width).toBe(620);
+  expect(data.capLines).toBeGreaterThanOrEqual(4);
+});
+
 test('置信须线与提示内容实际可见，导出为双倍分辨率非空 PNG', async ({ page }) => {
   await reports(page);
   await page.goto('/reports/ab-report');

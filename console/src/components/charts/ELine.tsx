@@ -33,12 +33,12 @@ export default function ELine({
   const option = {
     tooltip: { trigger: 'axis' as const },
     legend: { top: 0, type: 'scroll' as const },
-    grid: { left: 52, right: 20, top: 36, bottom: 48 },
+    grid: { left: 52, right: 20, top: yName ? 56 : 36, bottom: 48 },
     xAxis: {
       type: 'category' as const,
       boundaryGap: false,
       data: categories,
-      axisLabel: { interval: 0, rotate: categories.length > 5 ? 30 : 0 },
+      axisLabel: { interval: 0, hideOverlap: true, rotate: categories.length > 5 ? 30 : 0 },
     },
     yAxis: { type: 'value' as const, name: yName, scale: true },
     series: series.map((s, i) => {

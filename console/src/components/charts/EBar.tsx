@@ -21,11 +21,11 @@ export default function EBar({
   const option = {
     tooltip: { trigger: 'axis' as const },
     legend: { top: 0 },
-    grid: { left: 48, right: 20, top: 36, bottom: 40 },
+    grid: { left: 48, right: 20, top: yName ? 56 : 36, bottom: 40 },
     xAxis: {
       type: 'category' as const,
       data: categories,
-      axisLabel: { interval: 0, rotate: categories.length > 8 ? 30 : 0 },
+      axisLabel: { interval: 0, hideOverlap: true, rotate: categories.length > 8 ? 30 : 0 },
     },
     yAxis: { type: 'value' as const, name: yName },
     series: series.map((s, i) => ({

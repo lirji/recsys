@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import ReactEChartsCore from 'echarts-for-react/esm/core';
 import { Alert, Button } from 'antd';
 import { DownloadOutlined } from '@ant-design/icons';
@@ -8,6 +8,17 @@ import { usePrefersReducedMotion } from '../../hooks/usePrefersReducedMotion';
 import { LAYOUT } from '../../theme/tokens';
 
 const canvas = { renderer: 'canvas' } as const;
+// 初次通知也可能是一次真实的布局变化。只在实际尺寸不同时重排，避免中断入场动画。
+function fitChart(chart: ReturnType<ReactEChartsCore['getEchartsInstance']>) {
+  if (chart.isDisposed()) return false;
+  const { clientWidth: width, clientHeight: height } = chart.getDom();
+  if (!width || !height) return false;
+  if (chart.getWidth() !== width || chart.getHeight() !== height) {
+    chart.resize({ width, height, animation: { duration: 0 } });
+  }
+  return true;
+}
+
 export default function ChartFrame({
   option,
   height = 320,
@@ -23,6 +34,15 @@ export default function ChartFrame({
   const [ready, setReady] = useState(false);
   const [failed, setFailed] = useState(false);
   const reduce = usePrefersReducedMotion();
+  useLayoutEffect(() => {
+    if (!ready || typeof ResizeObserver === 'undefined') return;
+    const chart = ref.current?.getEchartsInstance();
+    if (!chart || chart.isDisposed()) return;
+    const observer = new ResizeObserver(() => fitChart(chart));
+    observer.observe(chart.getDom());
+    fitChart(chart);
+    return () => observer.disconnect();
+  }, [ready]);
   const config = useMemo(() => {
     const legend = option.legend;
     return {
@@ -37,7 +57,7 @@ export default function ChartFrame({
   const exportPng = () => {
     try {
       const inst = ref.current?.getEchartsInstance();
-      if (!inst || inst.isDisposed() || !inst.getWidth() || !inst.getHeight()) {
+      if (!inst || !fitChart(inst)) {
         setFailed(true);
         return;
       }
@@ -69,6 +89,7 @@ export default function ChartFrame({
         echarts={chartEngine}
         option={config}
         opts={canvas}
+        autoResize={typeof ResizeObserver === 'undefined'}
         theme={ECHARTS_THEME}
         onChartReady={() => setReady(true)}
         style={{ height }}

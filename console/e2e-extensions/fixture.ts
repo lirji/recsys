@@ -48,7 +48,17 @@ export async function screens(page: Page, name: string) {
         document.documentElement.scrollWidth <= window.innerWidth &&
         [...document.querySelectorAll('.ant-drawer-body')].every(
           (node) => node.scrollWidth <= node.clientWidth + 1,
-        ),
+        ) &&
+        // 图层本身会裁剪溢出。只检查文档宽度，可能把还没适应窄屏的半张图当成合格截图。
+        [...document.querySelectorAll('.chart-frame .echarts-for-react')].every((host) => {
+          if (!host.clientWidth || !host.clientHeight) return true;
+          const canvas = host.querySelector('canvas');
+          return (
+            canvas &&
+            Math.abs(canvas.clientWidth - host.clientWidth) <= 1 &&
+            Math.abs(canvas.clientHeight - host.clientHeight) <= 1
+          );
+        }),
     );
   await expect.poll(fits).toBe(true);
   // CI 即使不保存图片也要在断点两侧验证文档与抽屉，避免局部回归只有手工验收才能发现。

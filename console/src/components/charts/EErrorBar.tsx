@@ -2,7 +2,7 @@ import { use as registerModules } from 'echarts/core';
 import { CustomChart } from 'echarts/charts';
 import { MarkLineComponent } from 'echarts/components';
 import { PALETTE, barGradient, escapeLabel } from './echartsTheme';
-import { rgba } from '../../theme/tokens';
+import { ACCENTS, TEXT, rgba } from '../../theme/tokens';
 import ChartFrame from './ChartFrame';
 
 registerModules([CustomChart, MarkLineComponent]);
@@ -11,7 +11,7 @@ const WHISKER = '#3b4657'; // 误差须的深灰,压过渐变柱以保证可读
 
 // 带置信区间误差棒的柱状图:柱=点估计,上下须=CI(如 AB 报表逐桶 CTR 的 Wilson 95% 区间)。
 // 误差须用 custom series 的 renderItem 手绘(竖线 + 上下横帽),与柱共用同一类目轴对齐。
-// markers[i] 非空则在柱顶标注(如「★显著」),一眼分出与基线有显著差异的桶。
+// markers[i] 非空则在置信区间上方标注(如「★显著」),一眼分出与基线有显著差异的桶。
 //
 // 可选(向后兼容,全部 undefined 时行为与原先逐字节一致):
 //   baselineValue —— 画一条横向「基线」虚线锚点,让每根柱可读成「相对基线」。
@@ -49,7 +49,7 @@ export default function EErrorBar({
   const fmt = (n: number) => (Number.isFinite(n) ? +n.toFixed(4) : 0);
 
   const option = {
-    grid: { left: 52, right: 20, top: 40, bottom: 48 },
+    grid: { left: 52, right: 20, top: 56, bottom: 48 },
     legend: { top: 0, data: [barName, 'CI'] },
     tooltip: {
       trigger: 'axis' as const,
@@ -66,6 +66,7 @@ export default function EErrorBar({
       data: categories,
       axisLabel: {
         interval: 0,
+        hideOverlap: true,
         rotate: categories.length > 6 ? 30 : 0,
         width: 120,
         overflow: 'truncate' as const,
@@ -85,8 +86,8 @@ export default function EErrorBar({
                 itemStyle:
                   i === highlightIndex
                     ? {
-                        color: rgba(highlightColor ?? '#22d3ee', 0.85),
-                        borderColor: highlightColor ?? '#22d3ee',
+                        color: rgba(highlightColor ?? ACCENTS.rank, 0.85),
+                        borderColor: highlightColor ?? ACCENTS.rank,
                         borderWidth: 1,
                         borderType: 'dashed' as const,
                         borderRadius: [4, 4, 0, 0] as [number, number, number, number],
@@ -110,22 +111,13 @@ export default function EErrorBar({
                 lineStyle: { color: '#8a94a6', type: 'dashed' as const, width: 1 },
                 label: {
                   formatter: '基线',
-                  color: '#8a94a6',
+                  color: TEXT.secondary,
                   fontSize: 11,
                   position: 'insideEndTop' as const,
                 },
                 data: [{ yAxis: baselineValue }],
               }
             : undefined,
-        label: markers
-          ? {
-              show: true,
-              position: 'top' as const,
-              fontSize: 11,
-              color: WHISKER,
-              formatter: (p: { dataIndex: number }) => markers[p.dataIndex] ?? '',
-            }
-          : undefined,
       },
       {
         name: 'CI',
@@ -146,7 +138,9 @@ export default function EErrorBar({
           const xi = api.value(0);
           const lowP = api.coord([xi, api.value(1)]);
           const highP = api.coord([xi, api.value(2)]);
-          const cap = Math.max(3, (api.size ? api.size([1, 0])[0] : 20) * 0.14);
+          const slot = api.size ? api.size([1, 0])[0] : 20;
+          const cap = Math.max(3, Math.min(20, slot * 0.14));
+          const marker = markers?.[xi];
           const style = { stroke: WHISKER, lineWidth: 1.5, fill: rgba('#ffffff', 0) };
           const seg = (x1: number, y1: number, x2: number, y2: number) => ({
             type: 'line' as const,
@@ -159,6 +153,23 @@ export default function EErrorBar({
               seg(highP[0] - cap, highP[1], highP[0] + cap, highP[1]),
               seg(highP[0], highP[1], lowP[0], lowP[1]),
               seg(lowP[0] - cap, lowP[1], lowP[0] + cap, lowP[1]),
+              // 以区间上限定位，防止须线穿过文字。密集时仍可在提示与原表查看含义。
+              ...(marker && slot >= 48
+                ? [
+                    {
+                      type: 'text' as const,
+                      style: {
+                        text: marker,
+                        fill: WHISKER,
+                        fontSize: 12,
+                        align: 'center',
+                        verticalAlign: 'bottom',
+                        x: highP[0],
+                        y: highP[1] - 5,
+                      },
+                    },
+                  ]
+                : []),
             ],
           };
         },
