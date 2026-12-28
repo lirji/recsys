@@ -1,9 +1,9 @@
 # 控制台前端(console)镜像:多阶段 —— node 构建 SPA → nginx 同源托管 + 反代 /api。
 #   docker build -t recsys/console ./console
-#   docker run -p 8095:80 -e RECSYS_GATEWAY=http://host.docker.internal:8080 recsys/console
+#   docker run -p "127.0.0.1:${RECSYS_UI_PORT:-9095}:80" -e "RECSYS_GATEWAY=http://host.docker.internal:${GATEWAY_PORT:-8080}" recsys/console
 
 # ---------- 构建阶段 ----------
-FROM node:20-alpine AS build
+FROM node:24-alpine AS build
 WORKDIR /app
 # 认证模式(构建期烘焙,Vite 的 VITE_* 是编译期内联;改模式需重建镜像):
 #   oidc(默认)=Casdoor 租户登录;legacy=应急回滚演示登录(网关须同步切换,成对开关)
