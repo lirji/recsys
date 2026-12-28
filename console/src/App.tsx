@@ -1,16 +1,19 @@
 import { useAuth } from './hooks/useAuth';
 import { visitExperience } from './api/experience';
 import { observeAsAdmin } from './api/observations';
-import { useEffect, useLayoutEffect, useRef } from 'react';
-import { App as AntdApp } from 'antd';
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef } from 'react';
+import PageLoadFailure from './components/PageLoadFailure';
+import { App as AntdApp, Spin } from 'antd';
 import { useLocation, useNavigate } from 'react-router-dom';
 import AppLayout from './components/AppLayout';
 import AppRoutes, { RequireAuth } from './router';
-import LoginPage from './pages/LoginPage';
 import CallbackPage from './pages/CallbackPage';
 import ErrorBoundary from './components/ErrorBoundary';
 import { setMessageApi } from './api/notify';
 import { setRedirectToLogin } from './api/nav';
+
+// 已登录用户无需加载演示表单。回调仍随入口提供，避免拖延兑换和清理临时参数。
+const LoginPage = lazy(() => import('./pages/LoginPage'));
 
 export default function App() {
   const { epoch, user, switching, ready } = useAuth();
@@ -48,7 +51,13 @@ export default function App() {
   // /login 与 /callback 独立全屏(不套 AppLayout、在守卫之前处理——回调时刻还没有 user,
   // 套 RequireAuth 会被弹回 /login 形成死循环);其余路由经守卫,未登录拦回登录页。
   if (pathname === '/login') {
-    return <LoginPage />;
+    return (
+      <ErrorBoundary resetKey={pathname} fallback={<PageLoadFailure login />}>
+        <Suspense fallback={<Spin fullscreen tip="正在加载登录页面" />}>
+          <LoginPage />
+        </Suspense>
+      </ErrorBoundary>
+    );
   }
   if (pathname === '/callback') {
     return <CallbackPage />;

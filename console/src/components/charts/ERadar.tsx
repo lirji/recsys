@@ -1,6 +1,11 @@
+import { use as registerModules } from 'echarts/core';
+import { RadarChart } from 'echarts/charts';
+import { RadarComponent } from 'echarts/components';
 import { PALETTE } from './echartsTheme';
 import { rgba } from '../../theme/tokens';
 import ChartFrame from './ChartFrame';
+
+registerModules([RadarChart, RadarComponent]);
 
 export interface RadarIndicator {
   name: string;

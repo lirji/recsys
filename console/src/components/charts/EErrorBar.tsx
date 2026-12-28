@@ -1,6 +1,11 @@
+import { use as registerModules } from 'echarts/core';
+import { CustomChart } from 'echarts/charts';
+import { MarkLineComponent } from 'echarts/components';
 import { PALETTE, barGradient, escapeLabel } from './echartsTheme';
 import { rgba } from '../../theme/tokens';
 import ChartFrame from './ChartFrame';
+
+registerModules([CustomChart, MarkLineComponent]);
 
 const WHISKER = '#3b4657'; // 误差须的深灰,压过渐变柱以保证可读
 

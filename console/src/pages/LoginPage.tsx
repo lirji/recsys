@@ -119,11 +119,6 @@ const LPA_CSS = `
     0 26px 70px rgba(26, 54, 110, 0.22),
     0 2px 8px rgba(26, 54, 110, 0.08),
     inset 0 1px 0 rgba(255, 255, 255, 0.75);
-  animation: lpa-rise 0.6s cubic-bezier(0.22, 1, 0.36, 1) both;
-}
-@keyframes lpa-rise {
-  from { opacity: 0; transform: translateY(16px) scale(0.985); }
-  to   { opacity: 1; transform: translateY(0) scale(1); }
 }
 
 /* ---- 品牌区(桌面) ---- */
@@ -256,7 +251,6 @@ const LPA_CSS = `
 
 @media (prefers-reduced-motion: reduce) {
   .lpa-blob { animation: none !important; }
-  .lpa-card { animation: none !important; }
   .lpa-demo-row,
   .lpa-demo-row .lpa-arrow,
   .lpa-btn.ant-btn-primary,

@@ -1,6 +1,10 @@
+import { use as registerModules } from 'echarts/core';
+import { GaugeChart } from 'echarts/charts';
 import type { GaugeBand } from './gaugeBands';
 import { ACCENTS } from '../../theme/tokens';
 import ChartFrame from './ChartFrame';
+
+registerModules([GaugeChart]);
 
 // 通用单值仪表盘:健康度直观量表。用于 ECE / PSI / 覆盖率 / 预算消耗 / pacing / 质量度乘子等单值。
 // bands 给定分段配色(默认单段中性色);当前值落在哪一段就用该段色描指针/进度/读数,一眼看出健康态。
@@ -50,7 +54,8 @@ export default function EGauge({
           distance: 12,
           color: '#9aa3b2',
           fontSize: 9,
-          formatter: (v: number) => (Math.abs(v) >= 1000 ? (v / 1000).toFixed(0) + 'k' : `${+v.toFixed(2)}`),
+          formatter: (v: number) =>
+            Math.abs(v) >= 1000 ? (v / 1000).toFixed(0) + 'k' : `${+v.toFixed(2)}`,
         },
         title: { offsetCenter: [0, '80%'], color: '#6b7280', fontSize: 12 },
         detail: {

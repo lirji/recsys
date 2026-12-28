@@ -1,5 +1,9 @@
+import { use as registerModules } from 'echarts/core';
+import { FunnelChart } from 'echarts/charts';
 import { PALETTE, barGradient, escapeLabel } from './echartsTheme';
 import ChartFrame from './ChartFrame';
+
+registerModules([FunnelChart]);
 
 export interface FunnelStage {
   name: string;

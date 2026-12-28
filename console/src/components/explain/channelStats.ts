@@ -37,8 +37,6 @@ export function deriveChannelStats(
     }))
     .sort(
       (a, b) =>
-        b.rawCount - a.rawCount ||
-        b.survived - a.survived ||
-        a.channel.localeCompare(b.channel),
+        b.rawCount - a.rawCount || b.survived - a.survived || a.channel.localeCompare(b.channel),
     );
 }

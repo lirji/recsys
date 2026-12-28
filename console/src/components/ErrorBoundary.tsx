@@ -2,6 +2,8 @@ import { Component, type ErrorInfo, type ReactNode } from 'react';
 import { Button, Result } from 'antd';
 import { ReloadOutlined } from '@ant-design/icons';
 import { recordRenderError } from '../api/experience';
+import PageLoadFailure from './PageLoadFailure';
+import { PageLoadError } from '../utils/lazyPage';
 import { formatError } from '../api/errors';
 
 interface Props {
@@ -49,6 +51,7 @@ export default class ErrorBoundary extends Component<Props, State> {
     if (!error) return this.props.children;
     if (this.props.fallback !== undefined) return this.props.fallback;
 
+    if (error instanceof PageLoadError) return <PageLoadFailure />;
     return (
       <div role="alert" style={{ padding: 24 }}>
         <Result

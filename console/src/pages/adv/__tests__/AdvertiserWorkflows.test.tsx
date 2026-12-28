@@ -1,4 +1,4 @@
-import { App } from 'antd';
+import { App, ConfigProvider } from 'antd';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
@@ -72,15 +72,18 @@ function mount(element = <AdDetail />, path = `/advertiser/ad/${id}`) {
   });
   return render(
     <QueryClientProvider client={client}>
-      <App>
-        <MemoryRouter initialEntries={[path]}>
-          <Routes>
-            <Route path="/advertiser/ad/:adId" element={element} />
-            <Route path="/advertiser" element={element} />
-            <Route path="/advertiser/:advId/ads" element={element} />
-          </Routes>
-        </MemoryRouter>
-      </App>
+      {/* jsdom 声明了 AnimationEvent，但不会完成 CSS 动画。浏览器回归保留真实动效。 */}
+      <ConfigProvider theme={{ token: { motion: false } }}>
+        <App>
+          <MemoryRouter initialEntries={[path]}>
+            <Routes>
+              <Route path="/advertiser/ad/:adId" element={element} />
+              <Route path="/advertiser" element={element} />
+              <Route path="/advertiser/:advId/ads" element={element} />
+            </Routes>
+          </MemoryRouter>
+        </App>
+      </ConfigProvider>
     </QueryClientProvider>,
   );
 }

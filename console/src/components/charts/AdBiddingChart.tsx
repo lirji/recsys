@@ -1,8 +1,12 @@
+import { use as registerModules } from 'echarts/core';
+import { LineChart } from 'echarts/charts';
 import ChartFrame from './ChartFrame';
 import type { SponsoredAd } from '../../api/types';
 import { ACCENTS } from '../../theme/tokens';
 import { barGradient } from './echartsTheme';
 import { adPriceUnit } from '../../utils/adPricing';
+
+registerModules([LineChart]);
 
 // 排序分和各计费单位的报价不可直接比较；图中只展示逐广告报价，明确其单位。
 

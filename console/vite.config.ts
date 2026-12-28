@@ -14,6 +14,8 @@ export default defineConfig({
     },
   },
   build: {
+    // 与原 Vite 5 的 modules 输出目标保持一致，构建工具升级不提高浏览器语法要求。
+    target: ['es2020', 'edge88', 'firefox78', 'chrome87', 'safari14'],
     outDir: 'dist',
     emptyOutDir: true,
     chunkSizeWarningLimit: 1500,

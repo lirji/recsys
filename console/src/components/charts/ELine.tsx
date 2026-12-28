@@ -1,6 +1,10 @@
+import { use as registerModules } from 'echarts/core';
+import { LineChart } from 'echarts/charts';
 import { PALETTE } from './echartsTheme';
 import { rgba } from '../../theme/tokens';
 import ChartFrame from './ChartFrame';
+
+registerModules([LineChart]);
 
 export interface LineSeries {
   name: string;

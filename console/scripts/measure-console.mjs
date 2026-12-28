@@ -162,6 +162,43 @@ async function measure(browser, { path, text, chart, count }, round) {
         localStorage.setItem('recsys_roles', '["ADMIN"]');
         localStorage.setItem('recsys_token', 'fixture.' + claims + '.example');
         localStorage.setItem('recsys_username', 'operator');
+      } else {
+        // 在浏览器内按帧观察。自动化轮询可能在入场动画期间就报告文本可见。
+        let previous;
+        const observeLogin = () => {
+          const card = document.querySelector('.lpa-card');
+          const controls = [
+            card?.querySelector('input[autocomplete="username"]'),
+            card?.querySelector('input[type="password"]'),
+            card?.querySelector('button[type="submit"]'),
+          ];
+          const rect = card?.getBoundingClientRect();
+          if (
+            rect &&
+            Number(getComputedStyle(card).opacity) >= 0.999 &&
+            controls.every(
+              (element) =>
+                element &&
+                !element.disabled &&
+                element.getClientRects().length &&
+                getComputedStyle(element).visibility === 'visible',
+            )
+          ) {
+            if (
+              previous &&
+              Math.abs(previous.left - rect.left) < 0.5 &&
+              Math.abs(previous.top - rect.top) < 0.5
+            ) {
+              window.formMs = performance.now();
+              return;
+            }
+            previous = rect;
+          } else {
+            previous = undefined;
+          }
+          requestAnimationFrame(observeLogin);
+        };
+        requestAnimationFrame(observeLogin);
       }
       window.longTasks = [];
       new PerformanceObserver((list) =>
@@ -212,6 +249,10 @@ async function measure(browser, { path, text, chart, count }, round) {
       const filterMs = (await nextPaint(page)) - (await page.evaluate(() => window.inputAt));
       assert.equal(reads.filter((path) => path === '/api/advertiser').length, 1);
       await record(name, readyMs, { filterMs });
+    } else if (path === '/login') {
+      const frame = await page.waitForFunction(() => window.formMs || false);
+      await record(name, readyMs, { formMs: await frame.jsonValue() });
+      await frame.dispose();
     } else {
       await record(name, readyMs);
     }
@@ -293,6 +334,7 @@ const summary = [...new Set(results.map((r) => r.label))].map((label) => {
   for (const key of [
     'files',
     'readyMs',
+    'formMs',
     'filterMs',
     'expandMs',
     'switchMs',
@@ -304,7 +346,7 @@ const summary = [...new Set(results.map((r) => r.label))].map((label) => {
       item[key] = Math.round(median(group.map((r) => r[key])) * 10) / 10;
   }
   if (group.length >= 20) {
-    for (const key of ['readyMs', 'filterMs', 'expandMs', 'switchMs']) {
+    for (const key of ['readyMs', 'formMs', 'filterMs', 'expandMs', 'switchMs']) {
       if (group[0][key] !== undefined) {
         const sorted = group.map((r) => r[key]).sort((a, b) => a - b);
         item[key + 'P95'] = Math.round(sorted[Math.ceil(sorted.length * 0.95) - 1] * 10) / 10;

@@ -6,39 +6,19 @@ import {
   use as registerModules,
   format,
 } from 'echarts/core';
-import {
-  BarChart,
-  LineChart,
-  CustomChart,
-  RadarChart,
-  FunnelChart,
-  GaugeChart,
-} from 'echarts/charts';
-import {
-  GridComponent,
-  LegendComponent,
-  TooltipComponent,
-  MarkLineComponent,
-  RadarComponent,
-} from 'echarts/components';
+import { BarChart } from 'echarts/charts';
+import { GridComponent, LegendComponent, TooltipComponent } from 'echarts/components';
 import { LabelLayout } from 'echarts/features';
 import { CanvasRenderer } from 'echarts/renderers';
 import { BRAND, FUNNEL_BG, SURFACE, TEXT, hexOfPreset, rgba } from '../../theme/tokens';
 
-// 图表入口只在图表模块执行。LegendComponent 同时安装普通和滚动图例。
+// 柱状图和通用图层跨页共享。其余图形由实际使用它们的懒加载组件先行注册。
 registerModules([
   CanvasRenderer,
   BarChart,
-  LineChart,
-  CustomChart,
-  RadarChart,
-  GaugeChart,
-  FunnelChart,
   GridComponent,
-  RadarComponent,
   LegendComponent,
   TooltipComponent,
-  MarkLineComponent,
   LabelLayout,
 ]);
 export const chartEngine = { init, getInstanceByDom, dispose };

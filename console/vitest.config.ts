@@ -1,3 +1,4 @@
+import { availableParallelism } from 'node:os';
 import { defineConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
 import { fileURLToPath, URL } from 'node:url';
@@ -12,6 +13,8 @@ export default defineConfig({
     },
   },
   test: {
+    // 多个 Ant Design 表单并发渲染时，限制 jsdom 工作进程数，避免挤占同一用例的交互时限。
+    maxWorkers: Math.min(3, availableParallelism()),
     environment: 'jsdom',
     globals: true,
     setupFiles: ['./src/test/setup.ts'],

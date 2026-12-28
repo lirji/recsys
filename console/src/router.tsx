@@ -1,4 +1,5 @@
-import { lazy, Suspense, useEffect, type ReactNode } from 'react';
+import { lazyPage } from './utils/lazyPage';
+import { Suspense, useEffect, type ReactNode } from 'react';
 import { Spin } from 'antd';
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { routeReady } from './api/experience';
@@ -9,29 +10,29 @@ import EmptyState from './components/EmptyState';
 import { hasAnyRole } from './api/access';
 import type { Role } from './api/auth';
 
-const ProjectOverview = lazy(() => import('./pages/project/ProjectOverview'));
-const User360 = lazy(() => import('./pages/project/User360'));
-const Observability = lazy(() => import('./pages/project/Observability'));
-const Diagnosis = lazy(() => import('./pages/project/Diagnosis'));
-const AlertsPanel = lazy(() => import('./pages/project/Alerts'));
-const OpsConsole = lazy(() => import('./pages/project/OpsConsole'));
-const RecommendConsole = lazy(() => import('./pages/online/RecommendConsole'));
-const SearchConsole = lazy(() => import('./pages/online/SearchConsole'));
-const SearchAdsConsole = lazy(() => import('./pages/online/SearchAdsConsole'));
-const FeedConsole = lazy(() => import('./pages/online/FeedConsole'));
-const QueryParseConsole = lazy(() => import('./pages/online/QueryParseConsole'));
-const RecallLab = lazy(() => import('./pages/online/RecallLab'));
-const StrategyLab = lazy(() => import('./pages/online/StrategyLab'));
-const ExperimentConsole = lazy(() => import('./pages/online/ExperimentConsole'));
-const BucketBoard = lazy(() => import('./pages/experiment/BucketBoard'));
-const ColdStartInterests = lazy(() => import('./pages/online/ColdStartInterests'));
-const AdvertiserList = lazy(() => import('./pages/adv/AdvertiserList'));
-const AdvertiserDetail = lazy(() => import('./pages/adv/AdvertiserDetail'));
-const AdList = lazy(() => import('./pages/adv/AdList'));
-const AdDetail = lazy(() => import('./pages/adv/AdDetail'));
-const AdvertiserReport = lazy(() => import('./pages/adv/AdvertiserReport'));
-const ReportsIndex = lazy(() => import('./pages/reports/ReportsIndex'));
-const ReportViewer = lazy(() => import('./pages/reports/ReportViewer'));
+const ProjectOverview = lazyPage(() => import('./pages/project/ProjectOverview'));
+const User360 = lazyPage(() => import('./pages/project/User360'));
+const Observability = lazyPage(() => import('./pages/project/Observability'));
+const Diagnosis = lazyPage(() => import('./pages/project/Diagnosis'));
+const AlertsPanel = lazyPage(() => import('./pages/project/Alerts'));
+const OpsConsole = lazyPage(() => import('./pages/project/OpsConsole'));
+const RecommendConsole = lazyPage(() => import('./pages/online/RecommendConsole'));
+const SearchConsole = lazyPage(() => import('./pages/online/SearchConsole'));
+const SearchAdsConsole = lazyPage(() => import('./pages/online/SearchAdsConsole'));
+const FeedConsole = lazyPage(() => import('./pages/online/FeedConsole'));
+const QueryParseConsole = lazyPage(() => import('./pages/online/QueryParseConsole'));
+const RecallLab = lazyPage(() => import('./pages/online/RecallLab'));
+const StrategyLab = lazyPage(() => import('./pages/online/StrategyLab'));
+const ExperimentConsole = lazyPage(() => import('./pages/online/ExperimentConsole'));
+const BucketBoard = lazyPage(() => import('./pages/experiment/BucketBoard'));
+const ColdStartInterests = lazyPage(() => import('./pages/online/ColdStartInterests'));
+const AdvertiserList = lazyPage(() => import('./pages/adv/AdvertiserList'));
+const AdvertiserDetail = lazyPage(() => import('./pages/adv/AdvertiserDetail'));
+const AdList = lazyPage(() => import('./pages/adv/AdList'));
+const AdDetail = lazyPage(() => import('./pages/adv/AdDetail'));
+const AdvertiserReport = lazyPage(() => import('./pages/adv/AdvertiserReport'));
+const ReportsIndex = lazyPage(() => import('./pages/reports/ReportsIndex'));
+const ReportViewer = lazyPage(() => import('./pages/reports/ReportViewer'));
 
 export function RequireAuth({ children }: { children: ReactNode }) {
   const { user, ready, switching } = useAuth();
@@ -71,7 +72,8 @@ export default function AppRoutes() {
   const location = useLocation();
   return (
     <ErrorBoundary resetKey={location.pathname}>
-      <Suspense fallback={<div style={{ margin: 20 }}><ChartSkeleton height={360} /></div>}>
+      {/* 按路径切换加载边界。路由切换时旧页不能继续接收输入，同页筛选仍保留焦点。 */}
+      <Suspense key={location.pathname} fallback={<div role="status" aria-label="正在加载页面" style={{ margin: 20 }}><ChartSkeleton height={360} /></div>}>
         <Routes>
         <Route path="/" element={<Navigate to="/overview" replace />} />
 

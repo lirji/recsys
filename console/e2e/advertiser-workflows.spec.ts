@@ -312,3 +312,63 @@ test('投放报表有独立返回路径，无效凭据给出恢复入口', async
   await expect(page.locator('.catalog-mobile')).toContainText(id);
   expect(reads).toBe(2);
 });
+test('跨页脚本加载期间不能误改上一个列表的同名筛选条件', async ({ page }) => {
+  await fixture(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.route('**/api/advertiser', (route) =>
+    route.fulfill({
+      json: [
+        {
+          advertiserId: 1,
+          name: '示例账户',
+          status: 'active',
+          dailyBudget: 1,
+          spentToday: 0,
+          remainingBudget: 1,
+        },
+      ],
+    }),
+  );
+  await page.route('**/api/advertiser/1/ad', (route) => route.fulfill({ json: [ad()] }));
+  let release!: () => void;
+  const hold = new Promise<void>((done) => {
+    release = done;
+  });
+  await page.route('**/assets/AdList-*.js', async (route) => {
+    await hold;
+    return route.continue();
+  });
+  await page.goto('/advertiser?q=示例');
+  const entry = page.getByRole('link', { name: '广告', exact: true });
+  // 按键派发完后立即记录，不能等断言轮询时旧页才消失。慢脚本和快速输入是两个独立窗口。
+  await entry.evaluate((link) => {
+    const oldInput = document.querySelector<HTMLInputElement>('[aria-label="查找记录"]')!;
+    window.addEventListener(
+      'click',
+      () => {
+        // 在本次事件提交结束、下一次用户输入之前检查。不同引擎在冒泡时的提交位置不同。
+        queueMicrotask(() => {
+          document.body.dataset.previousFilter =
+            link.isConnected && oldInput.isConnected && !oldInput.disabled ? 'active' : 'gone';
+        });
+      },
+      { once: true },
+    );
+  });
+  const loading = page.waitForRequest('**/assets/AdList-*.js');
+  try {
+    await entry.press('Enter');
+    await loading;
+    expect(await page.locator('body').getAttribute('data-previous-filter')).toBe('gone');
+    await expect(page.getByRole('status', { name: '正在加载页面' })).toBeVisible();
+    await expect(page.getByLabel('查找记录')).not.toBeVisible();
+    await expect(page.getByRole('button', { name: '新建广告主' })).not.toBeVisible();
+  } finally {
+    release();
+  }
+  await expect(page.getByRole('link', { name: '审核中的广告' })).toBeVisible();
+  await page.getByLabel('查找记录').fill('审核中');
+  await page.getByRole('button', { name: '返回广告主列表' }).click();
+  await expect(entry).toBeFocused();
+  await expect(page.getByLabel('查找记录')).toHaveValue('示例');
+});

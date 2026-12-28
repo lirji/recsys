@@ -1,6 +1,7 @@
 import { showApiError } from '../../api/errors';
 import { features } from '../../config/features';
-import { lazy, Suspense, useRef, useState } from 'react';
+import { lazyPage } from '../../utils/lazyPage';
+import { Suspense, useRef, useState } from 'react';
 import { exposureEpoch } from '../../exposure/identity';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -49,7 +50,7 @@ function layerSignature(layer?: ExperimentLayer) {
   ]);
 }
 
-const VersionEditor = lazy(() => import('../../components/experiment/VersionEditor'));
+const VersionEditor = lazyPage(() => import('../../components/experiment/VersionEditor'));
 
 export default function ExperimentConsole() {
   if (features.experimentVersions)
