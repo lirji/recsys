@@ -4,6 +4,8 @@
 
 ## 按交付方查缺口
 
+共缺 **17 个 HTTP 操作**，分别为 14 个 GET 和 3 个 POST。建议将 [OpenAPI 3.1 草案](PROPOSED.openapi.yaml) 导入接口工具，按 operationId 分配联调任务。前端有对应入口和隔离场景。真实服务的路由、数据、资源授权和审计尚未验收。服务端还有几项不增加 URL 的要求，尤其是 I5 中 14 种目录写入必须在准入不足时拒绝命令头，I6 需要保存报表运行期的不可变快照。
+
 |编号|服务端责任边界|已有，可直接核对|缺少，按依赖顺序列出|前端启用项|
 |---|---|---|---|---|
 |I1|网关、recsys-console、追踪存储|响应 traceId、requestId，选配 Grafana Explore|指定请求的授权、脱敏调用树|traces|
@@ -15,6 +17,32 @@
 |I7|前端工程|Vite 资产、Chromium、TypeScript 跟踪与 CI|无业务新接口。线上统计复用 I3|默认执行|
 
 开关以 `VITE_CONSOLE_FEATURES` 中逗号分隔的完整键匹配。未配置、空、未知均不启用对应功能，没有“全部启用”通配符。读取和写入独立，写入依赖相应读取能力。传输另需合法的 `VITE_EXPERIENCE_SAMPLE_RATE` 和 `VITE_CONSOLE_BUILD`。不能把开关当成用户权限。真实启用前分别核实下列服务端约束。
+
+## 按端点查缺口
+
+本表仅列拟议端点。路径参数在花括号内。输入格列出查询参数或 POST 请求体类型，响应格对应草案中同名 schema。是否必填、限额和枚举以草案及下文为准。I4、I5、I6 提交类开关还须开启相应的读取开关。
+
+|编号|用途|方法与路径|查询或正文|成功响应|开关|
+|---|---|---|---|---|---|
+|I1|读取脱敏调用树|`GET /api/console/traces/{traceId}`|无|`Trace`|`traces`|
+|I2|读取历史指标、发布点和目标|`GET /api/console/system/series`|service、metric、fromMs、toMs|`Series`|`series`|
+|I3|接收限量体验分桶|`POST /api/console/experience/batches`|`Batch`|200 或 204|`experience-send`|
+|I3|读取按构建和模板分组的体验计数|`GET /api/console/experience/summary`|window|`Summary`|`experience-read`|
+|I4|按时间和来源查事件|`GET /api/console/incidents`|source、state、fromMs、toMs、cursor、limit|`IncidentPage`|`incidents`|
+|I4|读取事件、可用操作和处置时间线|`GET /api/console/incidents/{id}`|无|`IncidentDetail`|`incidents`|
+|I4|按时间窗及可选追踪号读取脱敏日志|`GET /api/console/incidents/{id}/logs`|fromMs、toMs、traceId|`LogPage`|`incidents`|
+|I4|有条件地认领、移交或恢复|`POST /api/console/incidents/{id}/actions`|`IncidentAction`|`IncidentReceipt`|`incident-actions`|
+|I4|用原编号核对事件处置|`GET /api/console/incidents/{id}/actions/{commandId}`|无|`IncidentReceipt`|`incidents`|
+|I5|核对目录可靠写入准入|`GET /api/advertiser/catalog-capabilities`|无|`Capabilities`|`catalog-writes`|
+|I5|在授权集合内分页搜索广告主|`GET /api/advertiser/search`|q、status、cursor、limit|`AdvertiserPage`|`catalog-pages`|
+|I5|在广告主范围内分页搜索广告|`GET /api/advertiser/{advertiserId}/ad/search`|q、status、review、cursor、limit|`AdPage`|`catalog-pages`|
+|I6|按文件查真实生效的版本片段|`GET /api/console/report/experiment-context`|name|`ReportContext`|`experiment-history`|
+|I6|读取当前实验版本和可用操作|`GET /api/experiment/versions`|无|`Versions`|`experiment-versions`|
+|I6|读取单个不可变版本|`GET /api/experiment/versions/{version}`|无|`Version`|`experiment-versions`|
+|I6|按版本原子应用、清除覆盖或回滚|`POST /api/experiment/commands`|`ExperimentCommand`|`Receipt`|`experiment-commands`|
+|I6|核对实验命令原号|`GET /api/experiment/commands/{commandId}`|无|`Receipt`|`experiment-versions`|
+
+现有目录的两条命令回查 GET 和原业务写入未计入 17 个缺口。I3 的本地采样与 I7 的构建检查可独立运行。I1–I4 和 I6 的敏感查询必须先建立明确的权限边界。
 
 ### 共用约定
 
@@ -78,11 +106,27 @@ source 沿用 service、latency、data-quality，severity 为 ERROR/WARN/INFO。
 
 **缺报表绑定。** 建议 `GET /api/console/report/experiment-context?name=...`，仅 ADMIN 且限当前能查看的报表和实验，不能仅凭报表权限读取配置。返回 `{fileName,runId,fromMs,toMs,segments:[{version,fromMs,toMs,snapshot}]}`。snapshot 沿用 ExperimentSnapshot。按真实生效时间给出片段，空数组表示无绑定，禁止以文件日期或当前权重补齐。单次最多 100 段，按左闭右开 UTC 时间范围返回，不得重叠或超出运行窗口。历史只读，不提供从报表直接回写。跨版本、空档、错文件、长区间与授权变化需验证。
 
-**缺版本写。** experiment-versions 开启版本阅读和原命令查询，开启后不再出现原逐项写。experiment-commands 另行允许提交，单独开启无效。ADMIN，均以 `/api/experiment` 为前缀。GET /versions 返回 `{version,snapshot,allowedActions,versions:[{version,effectiveAt}]}`，GET /versions/{version} 返回 `{version,snapshot}`。snapshot 含 staticEnabled、enabled、staticLayers、overrides，各层含 enabled、variants、可选 salt。建议版本提交和回滚使用同一接口。当前约定版本历史最多 200 个，每份不超过 64 层、每层不超过 128 个变体，权重为 0–100 的整数，不要求权重和等于 100。overrides 最多 1024 项，只允许开关值和数字权重。版本及运行、层、变体、事件、候选人代号采用 1–120 位字母数字和 `_.:-`，首位为字母或数字，不包含路径。
+**缺版本写。** experiment-versions 开启版本阅读和原命令查询，开启后不再出现原逐项写。experiment-commands 另行允许提交，单独开启无效。ADMIN，均以 `/api/experiment` 为前缀。GET /versions 返回 `{version,snapshot,allowedActions,versions:[{version,effectiveAt}]}`，GET /versions/{version} 返回 `{version,snapshot}`。snapshot 含 staticEnabled、enabled、staticLayers、overrides，各层含 enabled、variants、可选 salt。建议版本提交和回滚使用同一接口。当前约定版本历史最多 200 个，每份不超过 64 层、每层不超过 128 个变体，权重为 0–100 的整数，不要求权重和等于 100。staticLayers 沿用旧字段名，表示合入覆盖后的生效值，不能从这里反推清除后的静态权重。overrides 最多 1024 项，键限 `enabled`、`{layer}.enabled` 和 `{layer}.{variant}.weight`。键必须唯一指向已知字段，值必须与生效值相同，接受布尔值、整数及其规范字符串（`"true"`、`"false"`、`"0"` 至 `"100"`，不带前导零）。没有全局覆盖时 enabled 等于 staticEnabled。旧接口可接受的权重范围可能更大，启用版本功能前需核对历史，禁止浏览器默默截断。版本及运行、层、变体、事件、候选人代号采用 1–120 位字母数字和 `_.:-`，首位为字母或数字，不包含路径。
 
 - POST /commands 的请求为 `{commandId,expectedVersion,action,changes?,targetVersion?}`。APPLY 提交部分差异 `{enabled?,layers:[{layer,enabled?,weights:[{variant,value}]}]}`，权重为非负有界整数，作用域和变体必须存在。ROLLBACK 只给目标版本，CLEAR 清覆盖。均须 allowedActions 放行、核对当前版本、服务端原子比较并写入，回滚也生成新版本。禁止拆成多个旧写模拟。
 - GET /commands/{commandId} 与 POST 统一返回 `{commandId,state,version}`，state 取 PENDING、COMPLETED、REJECTED。已完成命令必须返回与 expectedVersion 不同的新版本，原号回查返回相同终态。完成仍回读当前版本，不承诺所有实例已收敛。409 保留草稿与当前值，重新确认前禁发。联调并发、丢失 ACK、过期命令、回滚权限、旧实例缓存和版本切换。
 
 ## 验收顺序
+
+建议按以下顺序交接。每组向前端提供一个隔离环境、两个不同权限的测试主体，以及可复查的用例编号。以下均为上线前待完成事项。
+
+|顺序|交付方和动作|允许接入的可检验条件|失败或撤回时的行为|
+|---|---|---|---|
+|1|网关和各资源服务收窄新增路由|直接请求和经网关访问都能区分无身份、普通用户、同范围管理员和跨范围身份。受限响应无公共缓存。仅合法角色还不足以读任意对象|所有提案入口继续关闭。先验证不能访问，再发放试点权限|
+|2|观测平台提供 I1、I2，值班团队提供 I4 只读部分|可用一条采样命中请求核对服务顺序和时间窗，另有未采样、发布、空窗、低覆盖、无日志权限和脱敏日志样例|保留当前值与本标签记录，避免把历史缺口解读为恢复|
+|3|广告服务和实验作业接通 I5、I6 读取|按原号查到真实目录状态。跨页无越权、漏项、重复或精度损失。可从一份报表核对一个完整生效区间和一次版本切换|分页与报表绑定可独立关停，未决命令仍需查询。版本读取已开时保持旧写关闭|
+|4|事件、实验和广告分别试开提交|验证并发只有一个状态推进，同号同意图幂等、异参冲突，丢响应可查终态，撤权、滚动部署、依赖故障均无旁路。目录还要验证 14 种写与开户作用域|撤下相应提交开关，核对原号、审计和业务状态，不能用刷新、切换旧写或换号替代核对|
+|5|前端平台与数据负责人独立批准 I3|明确采样、保留期、删除、限流和最小聚合阈值。检查原始收包无查询串、明细、身份和异常原文。拒绝额外字段，401/403 只停体验传输|采样率归零并移除发送键重建，接收端拒收。单独决定是否保留本地指标和聚合查询|
+
+### 导入与核对
+
+在仓库根目录可用 `uvx --from openapi-spec-validator==0.7.2 openapi-spec-validator docs/plans/console-renewal/PROPOSED.openapi.yaml` 检查 OpenAPI 3.1 结构。无需修改前端或服务端运行时依赖。草案提供全部必填参数的示例和 19 份 JSON 正文，包括 3 个 POST 的输入和 16 个查询或命令的输出，批次上报允许无正文。示例使用合成数据。联调时根据测试环境替换版本、编号和权限，切勿复制示例命令直连生产。
+
+结构校验不能证明时间顺序、目标归属、配置一致性、意图幂等或真实授权。前端的正反向用例在 [扩展浏览器场景](../../../console/e2e-extensions) 和 [协议单测](../../../console/src/api/__tests__)。新增后端测试时请将事务、故障、跨主体和审计断言放在对应资源服务。
 
 先对照接口所有者确认授权、错误、字段、时间口径与例外，再在隔离测试环境逐项启用读取。验证其他主体、过期授权、空数据和服务失败后，才评估开启写入或传输。对接记录必须区分浏览器模拟、真实宿主、真实下游及生产验证。关停时先阻止新意图，已有编号留给原命令核对。前端回退不撤销已提交动作。

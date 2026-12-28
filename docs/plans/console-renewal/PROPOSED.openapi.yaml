@@ -1,0 +1,1064 @@
+openapi: 3.1.0
+info:
+  title: Recsys 控制台待接接口草案
+  version: 0.1.0
+  description: |
+    本文件只描述第二阶段欠缺的服务端能力，不能用于判断真实部署已经支持这些端点。
+    启用条件、错误代码、跨字段校验和现有接口的兼容要求见同目录 INTERFACES.md。
+    示例取自隔离合成数据，统一了命令编号及长整数字段，实际提交需重新取得版本和授权、生成新命令号。
+    由受信任身份确定组织、角色和资源范围。禁止匿名公开、代理任意下游或接受客户端声明的主体。
+    敏感读取应返回 Cache-Control no-store。命令编号绑定主体、动作、版本和规范化载荷。
+    重复相同意图应返回原结果，重复编号不同意图返回 409。不得因 404 或超时自动重新提交。
+servers:
+  - url: /
+security:
+  - bearer: []
+tags:
+  - { name: I1, description: 调用树 }
+  - { name: I2, description: 历史指标与服务目标 }
+  - { name: I3, description: 浏览器体验 }
+  - { name: I4, description: 事件与脱敏日志 }
+  - { name: I5, description: 广告目录准入与分页 }
+  - { name: I6, description: 报表绑定与实验版本 }
+paths:
+  /api/console/traces/{traceId}:
+    get:
+      tags: [I1]
+      operationId: readTrace
+      summary: 读取脱敏调用树
+      description: ADMIN。只读已授权请求。下游地址、限窗、脱敏和截断由服务端控制。
+      x-console-feature: traces
+      parameters:
+        - $ref: '#/components/parameters/traceId'
+      responses:
+        '200':
+          description: 已授权的查询结果或命令回执
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Trace' }
+              example:
+                traceId: abababababababababababababababab
+                rootStartMs: 1700000000000
+                durationUs: 50000
+                truncated: false
+                spans:
+                - spanId: '1111111111111111'
+                  parentId: null
+                  startOffsetUs: 0
+                  durationUs: 50000
+                  operation: GET /api/recommend
+                  service: gateway
+                  status: OK
+                - spanId: '2222222222222222'
+                  parentId: '1111111111111111'
+                  startOffsetUs: 2000
+                  durationUs: 45000
+                  operation: fetchItems
+                  service: engine
+                  status: ERROR
+                - spanId: '3333333333333333'
+                  parentId: '1111111111111111'
+                  startOffsetUs: 5000
+                  durationUs: 40000
+                  operation: fetchItems
+                  service: engine
+                  status: OK
+        default: { $ref: '#/components/responses/PublicError' }
+  /api/console/system/series:
+    get:
+      tags: [I2]
+      operationId: readMetricHistory
+      summary: 读取历史指标、发布点和目标
+      description: ADMIN。固定 15 分钟、1 小时或 24 小时。回显同一服务、指标与时间窗。
+      x-console-feature: series
+      parameters:
+        - $ref: '#/components/parameters/service'
+        - $ref: '#/components/parameters/metric'
+        - $ref: '#/components/parameters/fromMs'
+        - $ref: '#/components/parameters/toMs'
+      responses:
+        '200':
+          description: 已授权的查询结果或命令回执
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Series' }
+              example:
+                fromMs: 1699996400000
+                toMs: 1700000000000
+                stepSec: 600
+                metric: p99
+                service: recommendation
+                unit: ms
+                coverage: 0.72
+                source: prometheus
+                points:
+                - atMs: 1699996400000
+                  value: 0
+                - atMs: 1699997000000
+                  value: 7
+                - atMs: 1699997600000
+                  value: 14
+                - atMs: 1699998800000
+                  value: 28
+                - atMs: 1699999400000
+                  value: null
+                - atMs: 1700000000000
+                  value: 42
+                releases:
+                - atMs: 1699996404000
+                  version: v4
+                slo:
+                  target: 0.95
+                  good: 90
+                  eligible: 100
+                  fromMs: 1699996400000
+                  toMs: 1700000000000
+        default: { $ref: '#/components/responses/PublicError' }
+  /api/console/experience/batches:
+    post:
+      tags: [I3]
+      operationId: sendExperienceBatch
+      summary: 接收限量体验分桶
+      description: 仅获准试点的 ADMIN。严格白名单、限流、按接收时间聚合。拒绝任何额外字段。
+      x-console-feature: experience-send
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Batch' }
+            example:
+              events:
+              - build: fixture-v1
+                routeTemplate: /recommend
+                metric: http
+                resultClass: ok
+                valueBucket: lt100
+                deviceClass: desktop
+                sampleRate: 1
+              - build: fixture-v1
+                routeTemplate: /recommend
+                metric: firstRead
+                resultClass: ok
+                valueBucket: lt500
+                deviceClass: desktop
+                sampleRate: 1
+              - build: fixture-v1
+                routeTemplate: /recommend
+                metric: LCP
+                resultClass: ok
+                valueBucket: lt500
+                deviceClass: desktop
+                sampleRate: 1
+      responses:
+        '200':
+          description: 已接收
+        '204': { description: 已接收，无正文 }
+        default: { $ref: '#/components/responses/PublicError' }
+  /api/console/experience/summary:
+    get:
+      tags: [I3]
+      operationId: readExperienceSummary
+      summary: 读取按构建和模板分组的体验计数
+      description: ADMIN。聚合行在相同维度内唯一。无样本返回空数组。
+      x-console-feature: experience-read
+      parameters:
+        - $ref: '#/components/parameters/window'
+      responses:
+        '200':
+          description: 已授权的查询结果或命令回执
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Summary' }
+              example:
+                fromMs: 1700000000000
+                toMs: 1700003600000
+                rows:
+                - build: console-2026.12
+                  deviceClass: desktop
+                  metric: LCP
+                  valueBucket: lt2500
+                  routeTemplate: /advertiser/:id
+                  count: 31
+                  resultClass: ok
+                - build: console-2026.12
+                  deviceClass: mobile
+                  metric: http
+                  valueBucket: lt500
+                  routeTemplate: /advertiser/:id
+                  count: 20
+                  resultClass: server
+                - build: console-2026.12
+                  deviceClass: desktop
+                  metric: CLS
+                  valueBucket: clsMid
+                  routeTemplate: /advertiser/:id
+                  count: 10
+                  resultClass: ok
+        default: { $ref: '#/components/responses/PublicError' }
+  /api/console/incidents:
+    get:
+      tags: [I4]
+      operationId: searchIncidents
+      summary: 按时间和来源查事件
+      description: ADMIN 加事件读取权。可选起止须成对且不超过 24 小时。按最近信号降序，稳定翻页。
+      x-console-feature: incidents
+      parameters:
+        - $ref: '#/components/parameters/source'
+        - $ref: '#/components/parameters/state'
+        - $ref: '#/components/parameters/fromOptional'
+        - $ref: '#/components/parameters/toOptional'
+        - $ref: '#/components/parameters/cursor'
+        - $ref: '#/components/parameters/incidentLimit'
+      responses:
+        '200':
+          description: 已授权的查询结果或命令回执
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/IncidentPage' }
+              example:
+                items:
+                - incidentId: inc-1
+                  source: latency
+                  state: OPEN
+                  severity: ERROR
+                  version: v1
+                  openedAt: 1700000000000
+                  lastSeenAt: 1700000060000
+                  assigneeLabel: null
+                - incidentId: inc-2
+                  source: latency
+                  state: OPEN
+                  severity: ERROR
+                  version: v1
+                  openedAt: 1700000000000
+                  lastSeenAt: 1700000060000
+                  assigneeLabel: null
+                nextCursor: opaque-next
+        default: { $ref: '#/components/responses/PublicError' }
+  /api/console/incidents/{id}:
+    get:
+      tags: [I4]
+      operationId: readIncident
+      summary: 读取事件、可用操作和处置时间线
+      description: ADMIN 加当前事件权限。恢复后操作列表为空。候选人和时间线按权限裁剪。
+      x-console-feature: incidents
+      parameters:
+        - $ref: '#/components/parameters/id'
+      responses:
+        '200':
+          description: 已授权的查询结果或命令回执
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/IncidentDetail' }
+              example:
+                incidentId: inc-1
+                source: latency
+                state: OPEN
+                severity: ERROR
+                version: v1
+                openedAt: 1700000000000
+                lastSeenAt: 1700000060000
+                assigneeLabel: null
+                summary: 推荐服务耗时超过当前窗口基线
+                allowedActions:
+                - CLAIM
+                - TRANSFER
+                - RESOLVE
+                assignees:
+                - id: oncall-1
+                  label: 值班甲
+                canReadLogs: true
+                timeline:
+                - atMs: 1700000000000
+                  action: OPEN
+                  actorLabel: 监控服务
+        default: { $ref: '#/components/responses/PublicError' }
+  /api/console/incidents/{id}/logs:
+    get:
+      tags: [I4]
+      operationId: readIncidentLogs
+      summary: 按时间窗及可选追踪号读取脱敏日志
+      description: 额外要求当前事件的日志访问权。时间窗不超过 24 小时。只允许已脱敏摘要。
+      x-console-feature: incidents
+      parameters:
+        - $ref: '#/components/parameters/id'
+        - $ref: '#/components/parameters/fromMs'
+        - $ref: '#/components/parameters/toMs'
+        - $ref: '#/components/parameters/traceFilter'
+      responses:
+        '200':
+          description: 已授权的查询结果或命令回执
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LogPage' }
+              example:
+                incidentId: inc-1
+                truncated: false
+                items:
+                - level: WARN
+                  service: engine
+                  atMs: 1699999995000
+                  summary: 下游读取超时，回退当前可用结果
+                  traceId: abababababababababababababababab
+        default: { $ref: '#/components/responses/PublicError' }
+  /api/console/incidents/{id}/actions:
+    post:
+      tags: [I4]
+      operationId: submitIncidentAction
+      summary: 有条件地认领、移交或恢复
+      description: 服务端在同一事务中验证事件权限、操作、目标及当前版本。冲突返回 409。
+      x-console-feature: incident-actions
+      parameters:
+        - $ref: '#/components/parameters/id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/IncidentAction' }
+            example:
+              expectedVersion: v1
+              action: RESOLVE
+              commandId: 75e4a3fc-c3a8-4947-ba57-5d7ef540d791
+      responses:
+        '200':
+          description: 已授权的查询结果或命令回执
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/IncidentReceipt' }
+              example:
+                commandId: 75e4a3fc-c3a8-4947-ba57-5d7ef540d791
+                state: COMPLETED
+                version: v2
+                incidentId: inc-1
+        default: { $ref: '#/components/responses/PublicError' }
+  /api/console/incidents/{id}/actions/{commandId}:
+    get:
+      tags: [I4]
+      operationId: readIncidentCommand
+      summary: 用原编号核对事件处置
+      description: 校验事件和原命令归属。停写时保留只读回查。未找到不证明未执行。
+      x-console-feature: incidents
+      parameters:
+        - $ref: '#/components/parameters/id'
+        - $ref: '#/components/parameters/incidentCommandId'
+      responses:
+        '200':
+          description: 已授权的查询结果或命令回执
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/IncidentReceipt' }
+              example:
+                commandId: 75e4a3fc-c3a8-4947-ba57-5d7ef540d791
+                state: COMPLETED
+                version: v2
+                incidentId: inc-1
+        default: { $ref: '#/components/responses/PublicError' }
+  /api/advertiser/catalog-capabilities:
+    get:
+      tags: [I5]
+      operationId: readCatalogCapabilities
+      summary: 核对目录可靠写入准入
+      description: ADMIN 或有广告管理权的 ADVERTISER。三个条件均为真才能继续。每次写入前重新核对，不能替代资源授权。
+      x-console-feature: catalog-writes
+      responses:
+        '200':
+          description: 已授权的查询结果或命令回执
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Capabilities' }
+              example:
+                reliable: true
+                admission: true
+                strictHeaders: true
+        default: { $ref: '#/components/responses/PublicError' }
+  /api/advertiser/search:
+    get:
+      tags: [I5]
+      operationId: searchAdvertisers
+      summary: 在授权集合内分页搜索广告主
+      description: 先按广告主查看权限限定集合，再过滤和按精确 ID 升序翻页。
+      x-console-feature: catalog-pages
+      parameters:
+        - $ref: '#/components/parameters/q'
+        - $ref: '#/components/parameters/status'
+        - $ref: '#/components/parameters/cursor'
+        - $ref: '#/components/parameters/catalogLimit'
+      responses:
+        '200':
+          description: 已授权的查询结果或命令回执
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AdvertiserPage' }
+              example:
+                items:
+                - advertiserId: 1306381397547552769
+                  advertiserIdText: '1306381397547552769'
+                  name: 春风文化
+                  dailyBudget: 700
+                  status: active
+                  spentToday: 18
+                  remainingBudget: 682
+                nextCursor: null
+        default: { $ref: '#/components/responses/PublicError' }
+  /api/advertiser/{advertiserId}/ad/search:
+    get:
+      tags: [I5]
+      operationId: searchAds
+      summary: 在广告主范围内分页搜索广告
+      description: 校验归属和查看权限，按精确 ID 升序。每条必须带相同 advertiserIdText。
+      x-console-feature: catalog-pages
+      parameters:
+        - $ref: '#/components/parameters/advertiserId'
+        - $ref: '#/components/parameters/q'
+        - $ref: '#/components/parameters/status'
+        - $ref: '#/components/parameters/review'
+        - $ref: '#/components/parameters/cursor'
+        - $ref: '#/components/parameters/catalogLimit'
+      responses:
+        '200':
+          description: 已授权的查询结果或命令回执
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AdPage' }
+              example:
+                items:
+                - adId: 7
+                  adIdText: '7'
+                  advertiserId: 1306381397547552769
+                  advertiserIdText: '1306381397547552769'
+                  title: 周末专场 7
+                  itemId: 1
+                  status: active
+                  optimizationType: CPC
+                  qualityScore: 1
+                  reviewStatus: approved
+                  hasEmbedding: false
+                  creatives: []
+                  bidwords: []
+                nextCursor: null
+        default: { $ref: '#/components/responses/PublicError' }
+  /api/console/report/experiment-context:
+    get:
+      tags: [I6]
+      operationId: readReportContext
+      summary: 按文件查真实生效的版本片段
+      description: 仅 ADMIN，分别验证文件和实验访问权。按实际生效区间分段。禁止用当前快照补空档。
+      x-console-feature: experiment-history
+      parameters:
+        - $ref: '#/components/parameters/name'
+      responses:
+        '200':
+          description: 已授权的查询结果或命令回执
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ReportContext' }
+              example:
+                fileName: ab-report-20261229.csv
+                runId: report-9
+                fromMs: 1790000000000
+                toMs: 1790000060000
+                segments:
+                - version: v1
+                  fromMs: 1790000000000
+                  toMs: 1790000020000
+                  snapshot:
+                    staticEnabled: true
+                    enabled: true
+                    staticLayers:
+                      rank:
+                        enabled: true
+                        variants:
+                          A: 15
+                          B: 50
+                        salt: rank-01
+                      recall:
+                        enabled: false
+                        variants:
+                          base: 75
+                          hot: 25
+                    overrides:
+                      rank.A.weight: '15'
+                - version: v2
+                  fromMs: 1790000030000
+                  toMs: 1790000060000
+                  snapshot:
+                    staticEnabled: true
+                    enabled: true
+                    staticLayers:
+                      rank:
+                        enabled: true
+                        variants:
+                          A: 45
+                          B: 50
+                        salt: rank-01
+                      recall:
+                        enabled: false
+                        variants:
+                          base: 75
+                          hot: 25
+                    overrides:
+                      rank.A.weight: '45'
+        default: { $ref: '#/components/responses/PublicError' }
+  /api/experiment/versions:
+    get:
+      tags: [I6]
+      operationId: readCurrentExperiment
+      summary: 读取当前实验版本和可用操作
+      description: 仅 ADMIN。返回已合入覆盖的生效值、操作权限及历史索引。
+      x-console-feature: experiment-versions
+      responses:
+        '200':
+          description: 已授权的查询结果或命令回执
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Versions' }
+              example:
+                version: v2
+                snapshot:
+                  staticEnabled: true
+                  enabled: true
+                  staticLayers:
+                    rank:
+                      enabled: true
+                      variants:
+                        A: 45
+                        B: 50
+                      salt: rank-01
+                    recall:
+                      enabled: false
+                      variants:
+                        base: 75
+                        hot: 25
+                  overrides:
+                    rank.A.weight: '45'
+                allowedActions:
+                - APPLY
+                - ROLLBACK
+                - CLEAR
+                versions:
+                - version: v1
+                  effectiveAt: 1790000000000
+        default: { $ref: '#/components/responses/PublicError' }
+  /api/experiment/versions/{version}:
+    get:
+      tags: [I6]
+      operationId: readExperimentVersion
+      summary: 读取单个不可变版本
+      description: 仅 ADMIN。版本标识固定指向同一份配置。
+      x-console-feature: experiment-versions
+      parameters:
+        - $ref: '#/components/parameters/version'
+      responses:
+        '200':
+          description: 已授权的查询结果或命令回执
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Version' }
+              example:
+                version: v1
+                snapshot:
+                  staticEnabled: true
+                  enabled: true
+                  staticLayers:
+                    rank:
+                      enabled: true
+                      variants:
+                        A: 15
+                        B: 50
+                      salt: rank-01
+                    recall:
+                      enabled: false
+                      variants:
+                        base: 75
+                        hot: 25
+                  overrides:
+                    rank.A.weight: '15'
+        default: { $ref: '#/components/responses/PublicError' }
+  /api/experiment/commands:
+    post:
+      tags: [I6]
+      operationId: submitExperimentCommand
+      summary: 按版本原子应用、清除覆盖或回滚
+      description: 仅 ADMIN。验证 allowedActions、版本、层和变体。整批原子提交，包括回滚都生成新版本。
+      x-console-feature: experiment-commands
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ExperimentCommand' }
+            example:
+              action: ROLLBACK
+              targetVersion: v1
+              expectedVersion: v2
+              commandId: caac57f5-305e-4db1-98d1-30551a50731a
+      responses:
+        '200':
+          description: 已授权的查询结果或命令回执
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Receipt' }
+              example:
+                commandId: caac57f5-305e-4db1-98d1-30551a50731a
+                state: COMPLETED
+                version: v3
+        default: { $ref: '#/components/responses/PublicError' }
+  /api/experiment/commands/{commandId}:
+    get:
+      tags: [I6]
+      operationId: readExperimentCommand
+      summary: 核对实验命令原号
+      description: 仅 ADMIN，校验命令归属。终态不可回退。未找到不能直接重发。
+      x-console-feature: experiment-versions
+      parameters:
+        - $ref: '#/components/parameters/commandId'
+      responses:
+        '200':
+          description: 已授权的查询结果或命令回执
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Receipt' }
+              example:
+                commandId: caac57f5-305e-4db1-98d1-30551a50731a
+                state: COMPLETED
+                version: v3
+        default: { $ref: '#/components/responses/PublicError' }
+components:
+  securitySchemes:
+    bearer: { type: http, scheme: bearer, bearerFormat: JWT }
+  responses:
+    PublicError:
+      description: |
+        400 参数错误，401 身份失效，403 未授权，404 当前范围未找到，
+        409 版本、游标或意图冲突，429 限流，503 依赖不可用。使用项目公开错误目录。
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [code]
+            properties:
+              code: { type: string, minLength: 1 }
+              traceId: { type: string, maxLength: 128 }
+  parameters:
+    traceId: { in: path, name: traceId, required: true, schema: { $ref: '#/components/schemas/TraceId' }, example: "abababababababababababababababab" }
+    traceFilter: { in: query, name: traceId, schema: { $ref: '#/components/schemas/TraceId' } }
+    id: { in: path, name: id, required: true, schema: { $ref: '#/components/schemas/Identifier' }, example: "inc-1" }
+    version: { in: path, name: version, required: true, schema: { $ref: '#/components/schemas/Identifier' }, example: "v1" }
+    incidentCommandId: { in: path, name: commandId, required: true, schema: { $ref: '#/components/schemas/CommandId' }, example: "75e4a3fc-c3a8-4947-ba57-5d7ef540d791" }
+    commandId: { in: path, name: commandId, required: true, schema: { $ref: '#/components/schemas/CommandId' }, example: "caac57f5-305e-4db1-98d1-30551a50731a" }
+    advertiserId: { in: path, name: advertiserId, required: true, schema: { $ref: '#/components/schemas/LongId' }, example: "1306381397547552769" }
+    service: { in: query, name: service, required: true, schema: { $ref: '#/components/schemas/Service' }, example: "recommendation" }
+    metric: { in: query, name: metric, required: true, schema: { $ref: '#/components/schemas/Metric' }, example: "p99" }
+    fromMs: { in: query, name: fromMs, required: true, schema: { $ref: '#/components/schemas/Instant' }, example: 1699996400000 }
+    toMs: { in: query, name: toMs, required: true, schema: { $ref: '#/components/schemas/Instant' }, example: 1700000000000 }
+    fromOptional: { in: query, name: fromMs, schema: { $ref: '#/components/schemas/Instant' } }
+    toOptional: { in: query, name: toMs, schema: { $ref: '#/components/schemas/Instant' } }
+    window: { in: query, name: window, required: true, schema: { type: string, enum: [15m, 1h, 24h] }, example: "1h" }
+    source: { in: query, name: source, schema: { $ref: '#/components/schemas/Source' } }
+    state: { in: query, name: state, schema: { $ref: '#/components/schemas/IncidentState' } }
+    cursor: { in: query, name: cursor, schema: { type: string, minLength: 1, maxLength: 512 } }
+    incidentLimit: { in: query, name: limit, required: true, schema: { type: integer, const: 20 }, example: 20 }
+    catalogLimit: { in: query, name: limit, required: true, schema: { type: integer, const: 10 }, example: 10 }
+    q: { in: query, name: q, description: 完整 ID 或名称片段, schema: { type: string } }
+    status: { in: query, name: status, schema: { type: string, enum: [active, paused] } }
+    review: { in: query, name: review, schema: { type: string, enum: [approved, pending_review, rejected, unknown] } }
+    name: { in: query, name: name, required: true, schema: { $ref: '#/components/schemas/ReportName' }, example: "ab-report-20261229.csv" }
+  schemas:
+    Identifier: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,119}$' }
+    Label: { type: string, minLength: 1, maxLength: 120 }
+    Instant: { type: integer, minimum: 0, maximum: 8640000000000000, description: UTC 毫秒 }
+    Count: { type: integer, minimum: 0, maximum: 9007199254740991 }
+    Ratio: { type: number, minimum: 0, maximum: 1 }
+    NextCursor: { type: [string, 'null'], minLength: 1, maxLength: 512 }
+    CommandId: { type: string, format: uuid }
+    TraceId: { type: string, pattern: '^(?!0{32}$)[0-9a-fA-F]{32}$' }
+    SpanId: { type: string, pattern: '^(?!0{16}$)[0-9a-fA-F]{16}$' }
+    Trace:
+      type: object
+      required: [traceId, rootStartMs, durationUs, truncated, spans]
+      properties:
+        traceId: { $ref: '#/components/schemas/TraceId' }
+        rootStartMs: { $ref: '#/components/schemas/Instant' }
+        durationUs: { $ref: '#/components/schemas/Count' }
+        truncated: { type: boolean }
+        spans: { type: array, maxItems: 300, items: { $ref: '#/components/schemas/Span' } }
+    Span:
+      type: object
+      additionalProperties: false
+      required: [spanId, parentId, service, operation, startOffsetUs, durationUs, status]
+      properties:
+        spanId: { $ref: '#/components/schemas/SpanId' }
+        parentId: { oneOf: [{ $ref: '#/components/schemas/SpanId' }, { type: 'null' }] }
+        service: { $ref: '#/components/schemas/Identifier' }
+        operation: { type: string, maxLength: 160, pattern: '^(?:(?:GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS) )?[A-Za-z0-9_./:{}-]+$' }
+        startOffsetUs: { type: integer, minimum: -9007199254740991, maximum: 9007199254740991 }
+        durationUs: { $ref: '#/components/schemas/Count' }
+        status: { type: string, enum: [OK, ERROR, UNSET] }
+    Service: { type: string, enum: [recommendation, ads] }
+    Metric: { type: string, enum: [qps, errorRate, p95, p99, saturation] }
+    Series:
+      type: object
+      required: [service, metric, fromMs, toMs, stepSec, unit, source, coverage, points, releases, slo]
+      properties:
+        service: { $ref: '#/components/schemas/Service' }
+        metric: { $ref: '#/components/schemas/Metric' }
+        fromMs: { $ref: '#/components/schemas/Instant' }
+        toMs: { $ref: '#/components/schemas/Instant' }
+        stepSec: { type: integer, minimum: 1, maximum: 86400 }
+        unit: { type: string, enum: [qps, ratio, ms] }
+        source: { $ref: '#/components/schemas/Identifier' }
+        coverage: { oneOf: [{ $ref: '#/components/schemas/Ratio' }, { type: 'null' }] }
+        points:
+          type: array
+          maxItems: 360
+          items:
+            type: object
+            required: [atMs, value]
+            properties:
+              atMs: { $ref: '#/components/schemas/Instant' }
+              value: { type: [number, 'null'], minimum: 0, description: 缺测为 null，比例上限为 1 }
+        releases:
+          type: array
+          maxItems: 100
+          items:
+            type: object
+            required: [atMs, version]
+            properties:
+              atMs: { $ref: '#/components/schemas/Instant' }
+              version: { $ref: '#/components/schemas/Identifier' }
+        slo:
+          type: [object, 'null']
+          required: [target, eligible, good, fromMs, toMs]
+          properties:
+            target: { $ref: '#/components/schemas/Ratio' }
+            eligible: { $ref: '#/components/schemas/Count' }
+            good: { $ref: '#/components/schemas/Count' }
+            fromMs: { $ref: '#/components/schemas/Instant' }
+            toMs: { $ref: '#/components/schemas/Instant' }
+# I3 只允许下列模板和桶，指标与结果的组合约束另见 INTERFACES.md。
+    SampleDimensions:
+      type: object
+      required: [build, routeTemplate, metric, valueBucket, resultClass, deviceClass]
+      properties:
+        build: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9_.-]{0,47}$' }
+        routeTemplate:
+          type: string
+          enum: [/recommend, /search, /search-ads, /feed, /query, /recall-lab, /strategy-lab, /user-interests, /experiment, /bucket-board, /advertiser, /reports, /overview, /user360, /diagnosis, /alerts, /ops, '/advertiser/ad/:adId', '/advertiser/:id', '/advertiser/:id/report', '/advertiser/:advId/ads', '/reports/:category']
+        metric: { type: string, enum: [LCP, INP, CLS, navigation, firstRead, http, renderError] }
+        resultClass: { type: string, enum: [ok, client, server, network, render] }
+        deviceClass: { type: string, enum: [mobile, desktop] }
+        valueBucket: { type: string, enum: [lt100, lt500, lt1000, lt2500, lt4000, ge4000, clsLow, clsMid, clsHigh, error] }
+      oneOf:
+        - properties:
+            metric: { enum: [http, firstRead] }
+            resultClass: { enum: [ok, client, server, network] }
+            valueBucket: { $ref: '#/components/schemas/MsBucket' }
+        - properties:
+            metric: { enum: [navigation, LCP, INP] }
+            resultClass: { const: ok }
+            valueBucket: { $ref: '#/components/schemas/MsBucket' }
+        - properties:
+            metric: { const: CLS }
+            resultClass: { const: ok }
+            valueBucket: { enum: [clsLow, clsMid, clsHigh] }
+        - properties:
+            metric: { const: renderError }
+            resultClass: { const: render }
+            valueBucket: { const: error }
+    MsBucket: { type: string, enum: [lt100, lt500, lt1000, lt2500, lt4000, ge4000] }
+    Sample:
+      allOf: [{ $ref: '#/components/schemas/SampleDimensions' }]
+      type: object
+      unevaluatedProperties: false
+      required: [sampleRate]
+      properties:
+        sampleRate: { type: number, exclusiveMinimum: 0, maximum: 1 }
+    Batch:
+      type: object
+      additionalProperties: false
+      required: [events]
+      properties:
+        events: { type: array, minItems: 1, maxItems: 20, items: { $ref: '#/components/schemas/Sample' } }
+    Summary:
+      type: object
+      required: [fromMs, toMs, rows]
+      properties:
+        fromMs: { $ref: '#/components/schemas/Instant' }
+        toMs: { $ref: '#/components/schemas/Instant' }
+        rows:
+          type: array
+          maxItems: 500
+          items:
+            allOf: [{ $ref: '#/components/schemas/SampleDimensions' }]
+            type: object
+            unevaluatedProperties: false
+            required: [count]
+            properties:
+              count: { type: integer, minimum: 1, maximum: 9007199254740991 }
+    Source: { type: string, enum: [service, latency, data-quality] }
+    Severity: { type: string, enum: [ERROR, WARN, INFO] }
+    IncidentState: { type: string, enum: [OPEN, ACKNOWLEDGED, RESOLVED] }
+    Incident:
+      type: object
+      required: [incidentId, source, severity, openedAt, lastSeenAt, state, version, assigneeLabel]
+      properties:
+        incidentId: { $ref: '#/components/schemas/Identifier' }
+        source: { $ref: '#/components/schemas/Source' }
+        severity: { $ref: '#/components/schemas/Severity' }
+        openedAt: { $ref: '#/components/schemas/Instant' }
+        lastSeenAt: { $ref: '#/components/schemas/Instant' }
+        state: { $ref: '#/components/schemas/IncidentState' }
+        version: { $ref: '#/components/schemas/Identifier' }
+        assigneeLabel: { oneOf: [{ $ref: '#/components/schemas/Label' }, { type: 'null' }] }
+    IncidentPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, maxItems: 20, items: { $ref: '#/components/schemas/Incident' } }
+        nextCursor: { $ref: '#/components/schemas/NextCursor' }
+    IncidentDetail:
+      allOf: [{ $ref: '#/components/schemas/Incident' }]
+      type: object
+      required: [summary, canReadLogs, allowedActions, assignees, timeline]
+      properties:
+        summary: { type: string, minLength: 1, maxLength: 1000 }
+        canReadLogs: { type: boolean }
+        allowedActions: { type: array, uniqueItems: true, maxItems: 3, items: { type: string, enum: [CLAIM, TRANSFER, RESOLVE] } }
+        assignees:
+          type: array
+          maxItems: 100
+          items:
+            type: object
+            required: [id, label]
+            properties:
+              id: { $ref: '#/components/schemas/Identifier' }
+              label: { $ref: '#/components/schemas/Label' }
+        timeline:
+          type: array
+          maxItems: 200
+          items:
+            type: object
+            required: [atMs, action, actorLabel]
+            properties:
+              atMs: { $ref: '#/components/schemas/Instant' }
+              action: { type: string, enum: [OPEN, CLAIM, TRANSFER, RESOLVE] }
+              actorLabel: { $ref: '#/components/schemas/Label' }
+    LogPage:
+      type: object
+      required: [incidentId, items, truncated]
+      properties:
+        incidentId: { $ref: '#/components/schemas/Identifier' }
+        truncated: { type: boolean }
+        items:
+          type: array
+          maxItems: 100
+          items:
+            type: object
+            additionalProperties: false
+            required: [atMs, service, level, summary, traceId]
+            properties:
+              atMs: { $ref: '#/components/schemas/Instant' }
+              service: { $ref: '#/components/schemas/Identifier' }
+              level: { $ref: '#/components/schemas/Severity' }
+              summary: { type: string, minLength: 1, maxLength: 600 }
+              traceId: { oneOf: [{ $ref: '#/components/schemas/TraceId' }, { type: 'null' }] }
+    IncidentAction:
+      type: object
+      additionalProperties: false
+      required: [commandId, expectedVersion, action]
+      properties:
+        commandId: { $ref: '#/components/schemas/CommandId' }
+        expectedVersion: { $ref: '#/components/schemas/Identifier' }
+        action: { type: string, enum: [CLAIM, TRANSFER, RESOLVE] }
+        assigneeId: { $ref: '#/components/schemas/Identifier' }
+      if: { properties: { action: { const: TRANSFER } } }
+      then: { required: [assigneeId] }
+      else: { not: { required: [assigneeId] } }
+    Receipt:
+      type: object
+      required: [commandId, state, version]
+      properties:
+        commandId: { $ref: '#/components/schemas/CommandId' }
+        state: { type: string, enum: [PENDING, COMPLETED, REJECTED] }
+        version: { $ref: '#/components/schemas/Identifier' }
+    IncidentReceipt:
+      allOf: [{ $ref: '#/components/schemas/Receipt' }]
+      type: object
+      required: [incidentId]
+      properties:
+        incidentId: { $ref: '#/components/schemas/Identifier' }
+# I5 原有目录命令查询和写入路径不重复定义。
+    Capabilities:
+      type: object
+      required: [reliable, admission, strictHeaders]
+      properties:
+        reliable: { type: boolean }
+        admission: { type: boolean }
+        strictHeaders: { type: boolean }
+    LongId:
+      type: string
+      pattern: '^[1-9][0-9]{0,18}$'
+      description: 正十进制 long 文本，上限 9223372036854775807
+    AdvertiserPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        nextCursor: { $ref: '#/components/schemas/NextCursor' }
+        items:
+          type: array
+          maxItems: 10
+          items:
+            type: object
+            description: 沿用 AdvertiserWire，ID 必须提供精确文本。
+            required: [advertiserIdText, name, dailyBudget, status, spentToday, remainingBudget]
+            properties:
+              advertiserIdText: { $ref: '#/components/schemas/LongId' }
+              name: { type: string, maxLength: 1024 }
+              dailyBudget: { type: number, minimum: 0 }
+              status: { type: string }
+              spentToday: { type: [number, 'null'] }
+              remainingBudget: { type: [number, 'null'] }
+    AdPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        nextCursor: { $ref: '#/components/schemas/NextCursor' }
+        items:
+          type: array
+          maxItems: 10
+          items:
+            type: object
+            description: 沿用 AdWire，嵌套创意与竞价词沿用原 DTO。所有超出 JS 安全范围的 ID 必须有精确文本。
+            required: [adIdText, advertiserIdText, title, status, optimizationType, qualityScore, hasEmbedding, creatives, bidwords]
+            anyOf: [{ required: [itemIdText] }, { required: [itemId] }]
+            properties:
+              adIdText: { $ref: '#/components/schemas/LongId' }
+              advertiserIdText: { $ref: '#/components/schemas/LongId' }
+              itemIdText: { type: string, pattern: '^(0|[1-9][0-9]{0,18})$' }
+              itemId: { type: [integer, string], minimum: 0, pattern: '^(0|[1-9][0-9]{0,18})$' }
+              title: { type: string, maxLength: 1024 }
+              status: { type: string }
+              optimizationType: { type: string }
+              qualityScore: { type: number, minimum: 0 }
+              reviewStatus: { type: [string, 'null'] }
+              hasEmbedding: { type: boolean }
+              creatives: { type: array, items: { type: object, description: CreativeWire } }
+              bidwords: { type: array, items: { type: object, description: BidwordWire } }
+    ReportName: { type: string, pattern: '^ab-report-[^/\\]+\.csv$' }
+    ReportContext:
+      type: object
+      required: [fileName, runId, fromMs, toMs, segments]
+      properties:
+        fileName: { $ref: '#/components/schemas/ReportName' }
+        runId: { $ref: '#/components/schemas/Identifier' }
+        fromMs: { $ref: '#/components/schemas/Instant' }
+        toMs: { $ref: '#/components/schemas/Instant' }
+        segments:
+          type: array
+          maxItems: 100
+          items:
+            type: object
+            allOf: [{ $ref: '#/components/schemas/Version' }]
+            required: [fromMs, toMs]
+            properties:
+              fromMs: { $ref: '#/components/schemas/Instant' }
+              toMs: { $ref: '#/components/schemas/Instant' }
+    Weight: { type: integer, minimum: 0, maximum: 100 }
+    Snapshot:
+      type: object
+      description: staticLayers 是合入覆盖后的生效配置。覆盖项必须指向唯一字段并与生效值相符。
+      required: [staticEnabled, enabled, staticLayers, overrides]
+      properties:
+        staticEnabled: { type: boolean }
+        enabled: { type: boolean }
+        staticLayers:
+          type: object
+          maxProperties: 64
+          propertyNames: { $ref: '#/components/schemas/Identifier' }
+          additionalProperties:
+            type: object
+            required: [enabled, variants]
+            properties:
+              enabled: { type: boolean }
+              salt: { type: [string, 'null'], maxLength: 128 }
+              variants:
+                type: object
+                maxProperties: 128
+                propertyNames: { $ref: '#/components/schemas/Identifier' }
+                additionalProperties: { $ref: '#/components/schemas/Weight' }
+        overrides:
+          type: object
+          maxProperties: 1024
+          propertyNames: { $ref: '#/components/schemas/Identifier' }
+          additionalProperties:
+            oneOf:
+              - { type: boolean }
+              - { $ref: '#/components/schemas/Weight' }
+              - { type: string, pattern: '^(true|false|0|[1-9][0-9]?|100)$' }
+    Version:
+      type: object
+      required: [version, snapshot]
+      properties:
+        version: { $ref: '#/components/schemas/Identifier' }
+        snapshot: { $ref: '#/components/schemas/Snapshot' }
+    Versions:
+      allOf: [{ $ref: '#/components/schemas/Version' }]
+      type: object
+      required: [allowedActions, versions]
+      properties:
+        allowedActions: { type: array, uniqueItems: true, maxItems: 3, items: { type: string, enum: [APPLY, CLEAR, ROLLBACK] } }
+        versions:
+          type: array
+          maxItems: 200
+          items:
+            type: object
+            required: [version, effectiveAt]
+            properties:
+              version: { $ref: '#/components/schemas/Identifier' }
+              effectiveAt: { $ref: '#/components/schemas/Instant' }
+    ExperimentCommand:
+      type: object
+      additionalProperties: false
+      required: [commandId, expectedVersion, action]
+      properties:
+        commandId: { $ref: '#/components/schemas/CommandId' }
+        expectedVersion: { $ref: '#/components/schemas/Identifier' }
+        action: { type: string, enum: [APPLY, CLEAR, ROLLBACK] }
+        changes: { $ref: '#/components/schemas/Changes' }
+        targetVersion: { $ref: '#/components/schemas/Identifier' }
+      oneOf:
+        - properties: { action: { const: APPLY } }
+          required: [changes]
+          not: { required: [targetVersion] }
+        - properties: { action: { const: CLEAR } }
+          not: { anyOf: [{ required: [changes] }, { required: [targetVersion] }] }
+        - properties: { action: { const: ROLLBACK } }
+          required: [targetVersion]
+          not: { required: [changes] }
+    Changes:
+      type: object
+      additionalProperties: false
+      required: [layers]
+      anyOf: [{ required: [enabled] }, { properties: { layers: { minItems: 1 } } }]
+      properties:
+        enabled: { type: boolean }
+        layers:
+          type: array
+          maxItems: 64
+          items:
+            type: object
+            additionalProperties: false
+            required: [layer, weights]
+            anyOf: [{ required: [enabled] }, { properties: { weights: { minItems: 1 } } }]
+            properties:
+              layer: { $ref: '#/components/schemas/Identifier' }
+              enabled: { type: boolean }
+              weights:
+                type: array
+                maxItems: 128
+                items:
+                  type: object
+                  additionalProperties: false
+                  required: [variant, value]
+                  properties:
+                    variant: { $ref: '#/components/schemas/Identifier' }
+                    value: { $ref: '#/components/schemas/Weight' }
