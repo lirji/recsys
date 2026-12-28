@@ -19,14 +19,14 @@ test('完整追踪需主动查询，未留存可重试，服务端截断和并�
       operation: id === '1' ? 'GET /api/recommend' : 'fetchItems',
       service: id === '1' ? 'gateway' : 'engine',
       status: id === '2' ? 'ERROR' : 'OK',
-      extras: { sql: 'internal-secret' },
+      ...(reads === 2 ? { extras: { sql: 'internal-secret' } } : {}),
     });
     return route.fulfill({
       json: {
         traceId,
         rootStartMs: 1700000000000,
         durationUs: 50000,
-        truncated: true,
+        truncated: reads === 2,
         spans: [
           span('1', null, 0, 50000),
           span('2', '1', 2000, 45000),
@@ -55,6 +55,12 @@ test('完整追踪需主动查询，未留存可重试，服务端截断和并�
   expect(reads).toBe(2);
   await expect(drawer.getByRole('button', { name: '收起调用树' })).toBeFocused();
   await screens(page, 'trace');
+  await drawer.getByRole('button', { name: '收起调用树' }).click();
+  await expect(drawer).not.toContainText('服务端已截断');
+  await drawer.getByRole('button', { name: '查询调用树' }).click();
+  await expect(drawer).toContainText('3 个调用段 · 总时长 50 ms');
+  await expect(drawer).not.toContainText('服务端已截断');
+  expect(reads).toBe(3);
   await page.keyboard.press('Escape');
   await expect(drawer).toHaveCount(0);
 });

@@ -120,6 +120,40 @@ test('试点构建只发分桶数据，401 不清业务登录，隐藏与离开�
   expect(sent).toHaveLength(1);
 });
 
+test('无正文的接收回执可读，重复隐藏不再发同一批', async ({ page }) => {
+  await liveSystem(page);
+  let batches = 0;
+  await page.route('**/api/recommend?*', (r) =>
+    r.fulfill({ json: { userId: 1, scene: 'feed', items: [] } }),
+  );
+  await page.route('**/api/console/experience/batches', (r) => {
+    batches++;
+    const { events } = r.request().postDataJSON();
+    expect(events).toContainEqual(
+      expect.objectContaining({ routeTemplate: '/recommend', metric: 'http', resultClass: 'ok' }),
+    );
+    return r.fulfill({ status: 204 });
+  });
+  await page.route('**/api/console/experience/summary?*', (r) =>
+    r.fulfill({ json: { fromMs: 1700000000000, toMs: 1700003600000, rows: [] } }),
+  );
+  await page.goto('/recommend');
+  await page
+    .getByText(/调试信息/)
+    .first()
+    .click();
+  await page.getByRole('link', { name: '查看请求记录' }).click();
+  await page.getByRole('dialog').waitFor();
+  await page.keyboard.press('Escape');
+  await page.getByRole('tab', { name: '前端体验' }).click();
+  await expect(page.getByText('隐藏页面时尝试发送')).toBeVisible();
+  await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
+  await expect(page.getByText('上次批次已接收')).toBeVisible();
+  await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
+  await expect(page.getByLabel(/^当前身份/)).toBeVisible();
+  expect(batches).toBe(1);
+});
+
 test.describe('普通用户不参与', () => {
   test.use({ role: 'USER' });
   test('不载入指标库、无传输、无聚合访问', async ({ page }) => {
