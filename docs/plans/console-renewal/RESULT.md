@@ -98,18 +98,24 @@ CI=1 npm run test:e2e -- --workers=2
 
 ### 验收与复跑
 
-[前端命令](../../../console/README.md#复验和性能预算) 覆盖默认配置和隔离提案配置。前端代码版本为 62ff9eb6，依赖在两版 Node 下从锁文件安装。未复用旧 node_modules 或旧类型缓存。
+[前端命令](../../../console/README.md#复验和性能预算) 覆盖默认配置和隔离提案配置。页面和交互代码以 62ff9eb6 为准。启动端口修复见 9d9d9caf，容器与前端工作流见 6034b58e。复验在三版 Node 下从锁文件重新安装，另强制重建 TypeScript，校验 Vite 配置生成物一致。
 
 |对象|结果|如何解读|
 |---|---|---|
-|Node 20.19.6、22.24.0|两次 npm ci、完整依赖树、npm audit、令牌、ESLint、严格类型检查、51 份测试文件共 362 个单测及生产构建通过。目录逐文件相同|两次均无 ESLint 警告。另用本机 Node 24.12.0 复用依赖，依赖树、类型和令牌检查通过，Vite 产物一致。未调高 1500 kB 警告线|
+|Node 20.19.6、22.24.0、24.12.0|三次 npm ci、完整依赖树、npm audit、令牌、ESLint、严格类型检查、52 份测试文件共 365 个单测及生产构建通过。目录逐文件相同|三次均无 ESLint 警告。未调高 1500 kB 警告线|
 |TypeScript|同机 Node 20 独立空缓存检查 2393 个文件，5.00 秒。复用同一份增量缓存 1.27 秒|使用 `tsc -p tsconfig.json --incremental --tsBuildInfoFile <新临时文件> --extendedDiagnostics`，对照的是编译器 Total time，不包含 npm 启动时间|
 |Playwright|Chromium、Firefox、WebKit 各通过默认 68 例和全开关隔离 25 例，共 279 次|各引擎使用相同的断言、两个工作进程、零重试。默认 CI 使用 Chromium|
 |断点巡查|33 个入口和报表组合 × 6 种宽度，共 198 组。每页一个一级标题。未捕获异常、页面横向溢出与身份控件越界均为零。新旧包访问相同的 26 种 API 路径。大盘切换到层汇总时才读取当前配置|23 种业务路由模式、8 个额外报表分类、登录与回调。每个场景分别检查 390、767、768、991、992、1440。另有 29 组交互、失败和容器入口截图|
 |接口与生成物|17 个拟议操作的 OpenAPI 结构、全体必填参数示例、19 份正文、两组命令号和 4 个反例通过。每项至少一条浏览器隔离样例符合草案|在仓库根目录运行 `uv run --script console/scripts/check-proposals.py`。另将模拟流量与草案对照。草案校验器拒绝了两份故意加入额外字段的响应。只验证了契约与前端，未验证新服务|
 |服务专项|上方 [隔离服务专项](#隔离服务专项) 的六组共 32 个浏览器用例通过，覆盖进程内与 gRPC|使用隔离 HTTP 宿主、临时 PostgreSQL 和适用的 Kafka。自然行为与混排只验证到 Outbox。未向真实用户写入或采样|
 |项目检查|本地 Maven 全量 clean verify 24 个模块成功，汇总 1691 项，跳过 9 项。补充断库前预检后单独重跑 PostgreSQL 停启与同号恢复，成功|全量结果在补充预检之前。额外执行 Python golden 10 例、持久化边界 6 例和静态检查、错误码 10 例、生成一致性与公开错误检查。未发现随包 ONNX 文件，模型检查按脚本跳过|
-|容器|默认 OIDC 镜像构建通过。取出镜像资源测试租户拒绝、无效回调和六档布局。实际启动回环 Nginx 检查登录页、深链接、静态资源、缺失脚本 404 和故意不可达的上游 502|VITE_AUTH_MODE 用于选择 oidc 或 legacy，Docker 静态扫描因参数名产生两处提示，未传入密钥。未执行部署|
+|容器|默认 OIDC 镜像经 Node 20 与 24 Alpine 分别构建，Nginx 静态目录逐文件相同。取出镜像资源测试租户拒绝、无效回调和六档布局。实际启动回环 Nginx 检查登录页、深链接、静态资源、缺失脚本 404 和故意不可达的上游 502|VITE_AUTH_MODE 用于选择 oidc 或 legacy，Docker 静态扫描因参数名产生两处提示，未传入密钥。未执行部署|
+
+另在合并后的默认包逐一验证 23 个路由与未登录、普通用户、广告主和管理员四种身份状态。全开关包复验禁止进入的组合。共 136 次直达，48 次正常呈现、42 次提示无访问权限、46 次返回登录。后两类均无业务请求。主目录用 Node 24 启动本地 Vite，使用隔离响应复核登录、推荐、观测、广告列表、A/B 报表和六档布局。
+
+在旧配置中传入 `RECSYS_UI_PORT=4197`，Vite 仍解析为 5173。新增的 [三项端口回归](../../../console/src/test/devPort.test.ts) 在修复前均失败，修复后通过。实际启动时用 `4198` 校验五个入口与六档宽度。另用测试进程自有套接字占住注册端口，直接启动 Vite 会失败，显式指定另一空闲端口可访问登录页。共享脚本按端口终止进程的逻辑未改动，未执行该命令。单开 `console` 时 Compose 报缺失网关，改为 [同时启用 apps 与 console](../../../console/README.md#构建--部署-prod) 后，`docker compose config --quiet` 校验通过。未启停整栈服务。
+
+[首次前端 CI](https://github.com/lirji/recsys/actions/runs/52374832254) 通过后，根据 [GitHub 运行时迁移通知](https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/) 更新前端工作流。按版本固定 [checkout](https://github.com/actions/checkout/releases/tag/v7.0.1) 和 [setup-node](https://github.com/actions/setup-node/releases/tag/v7.2.0) 的完整提交哈希，核对签名、声明的输入和 Node 24 运行时。仅授权仓库内容读取，检出后不保留凭据。兼容性测试的 Node 20、缓存键、触发条件和测试步骤保持不变。容器构建器独立切换到 Node 24。发布与后端工作流未变。
 
 ### 冷加载与交互对照
 

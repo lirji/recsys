@@ -9,7 +9,7 @@
 前端用相对路径 `/api` 调后端,页面/静态资源/接口全部同源,**零 CORS**。
 
 ```
-浏览器 → nginx(prod) 或 Vite(dev)，两者都使用中央注册的 `RECSYS_UI_PORT`
+浏览器 → Nginx（容器）或 Vite（本地开发）
   ├─ / , /assets/*                → 本工程静态资源
   └─ /api/**  ──反代──▶ 网关 :8080 (recsys-gateway)
         ├─ /api/recommend|search|search-ads|feed|query|user|ad|experiment/** → rec-engine:8081
@@ -20,25 +20,22 @@
 
 ## 本地开发 (dev)
 
-使用 Node.js 20.19+（20.x）、22.13+（22.x）或 24 及以上。推荐使用 22.x。以 `package-lock.json` 为准，在首次运行或拉取依赖升级后先执行 `cd console && npm ci`。整栈脚本会复用已有的 node_modules，不会自动替换旧版。Vite 保留原产物的语法目标。可靠目录和版本提交还要求浏览器支持结构化克隆及安全上下文中的随机 UUID。
+使用 Node.js 20.19+（20.x）、22.13+（22.x）或 24 及以上。新环境推荐使用 22.x 或 24.x。20.x 仅保留兼容性验证。首次运行或依赖升级后在 `console/` 执行 `npm ci`。Vite 保留原产物的语法目标。可靠目录和版本提交还要求浏览器支持结构化克隆及安全上下文中的随机 UUID。
 
-**推荐:整栈一键起**(脚本会把后端 8 个 app + 前端 Vite 都拉起,并把 `/api` 指到本机网关端口,免手敲 env):
+**整栈开发**。在仓库根目录运行 `scripts/dev-local.sh up`，由脚本启动 dev_infra 依赖、应用服务和控制台 Nginx 容器。按脚本输出访问前端。入口优先使用中央注册表的 `RECSYS_UI_PORT`，独立检出默认 9095。运行前核对本机配置及 Compose 项目，该命令会清理同项目的孤立容器。环境准备见 [本地运行](../docs/08-本地运行.md)。
 
-```bash
-scripts/dev-local.sh up          # 起后端(仓库根执行;端口/连接见 scripts/dev-local.env)
-scripts/dev-local.sh frontend    # 起 Vite:RECSYS_UI_PORT,/api → 本机网关端口
-# 当前注册表默认打开 http://localhost:9095
-```
-
-只跑前端(后端已在别处起好):
+**单独启动热开发**。以下示例假设网关已按默认 OIDC 模式运行，前端端口空闲。Vite 只代理 `/api`。直接启动时按实际环境传入端口和网关地址，它不会读取仓库外的注册表脚本。
 
 ```bash
-cd console && npm ci && cd ..
-# RECSYS_GATEWAY 指向你的网关地址；统一脚本会固定 Vite 入口端口。
-RECSYS_GATEWAY=http://localhost:9080 scripts/dev-local.sh frontend
+cd console
+npm ci
+VITE_AUTH_MODE=oidc RECSYS_UI_PORT="${RECSYS_UI_PORT:-9095}" \
+  RECSYS_GATEWAY="${RECSYS_GATEWAY:-http://localhost:8080}" npm run dev
 ```
 
-dev 阶段浏览器只与中央注册端口通信，Vite 把 `/api` 反代到网关。某后端未起时对应页面显示错误提示(优雅降级),不影响其它页面。详见 `docs/08-本地运行.md`。
+- 如果容器已占用端口，选择空闲且已登记的入口。OIDC 需要放行该源的 `/callback` 和 `/login`。使用演示网关时须切换为 `VITE_AUTH_MODE=legacy`。
+- `RECSYS_UI_PORT` 接受 1 至 65535 的十进制整数。指定后遇到占用会报错退出，显式 `--port` 可覆盖有效的环境值。单独执行 `npm run dev` 且未传端口时保留 Vite 的 5173 起始端口，以终端输出为准。构建和预览不使用此开发端口。
+- 共享脚本 `scripts/dev-local.sh frontend` 会尝试停止容器并按监听端口终止进程，还会根据 `GATEWAY_PORT` 重设网关地址。它会复用已有依赖目录。在共用机器上建议直接使用上面的 Vite 命令。
 
 ## 认证模式(VITE_AUTH_MODE,构建期烘焙)
 
@@ -48,8 +45,8 @@ dev 阶段浏览器只与中央注册端口通信，Vite 把 `/api` 反代到网
 | `legacy`(回滚) | 演示账号(admin/advertiser/user,密码=用户名)   | `RECSYS_EDGE_CASDOOR=false` |
 
 ```bash
-# Vite dev 显式起 oidc 模式(需 Casdoor :8000 + casdoor 模式网关;dev 账号 radmin/Radmin@12345、rowner1/Rowner1@12345)
-VITE_AUTH_MODE=oidc RECSYS_GATEWAY=http://localhost:8080 npm run dev
+# 本机 Casdoor 与 OIDC 网关可用时，使用已登记的前端端口
+VITE_AUTH_MODE=oidc RECSYS_UI_PORT=9095 RECSYS_GATEWAY=http://localhost:8080 npm run dev
 ```
 
 oidc 会话由 oidc-client-ts 自管(sessionStorage,关标签即清、refresh_token 静默续期);角色从
@@ -71,31 +68,38 @@ https://recsys.example.com/login?returnTo=%2Foverview
 
 ## 构建 / 部署 (prod)
 
-构建产物输出到 `dist/`,由 **nginx 同源托管 + 反代 /api 到网关**(不再打进任何 jar)。
+构建产物输出到 `dist/`，由 **Nginx 同源托管并反代 /api 到网关**。容器构建阶段使用 [Node 24 Alpine](https://hub.docker.com/_/node)，最终镜像只带 Nginx 和静态产物。`console-ci` 中的 [checkout](https://github.com/actions/checkout/releases/tag/v7.0.1) 与 [setup-node](https://github.com/actions/setup-node/releases/tag/v7.2.0) 使用 Node 24 运行，项目的前端兼容性测试保留 Node 20，沙箱使用 Node 22。参见 [Node.js 支持周期](https://github.com/nodejs/Release/blob/main/schedule.json)。
+
+以下构建和单容器命令在 `console/` 下执行。若热开发占用同一端口，需先为其中之一指定空闲端口。
 
 ```bash
 npm run build          # → dist/
 
 # 方式一:容器化(推荐)
 docker build -t recsys/console .
-docker run -p 8095:80 -e RECSYS_GATEWAY=http://host.docker.internal:8080 recsys/console
-# 打开 http://localhost:8095
+docker run -p "127.0.0.1:${RECSYS_UI_PORT:-9095}:80" \
+  -e "RECSYS_GATEWAY=http://host.docker.internal:${GATEWAY_PORT:-8080}" recsys/console
+# 默认打开 http://localhost:9095
+```
 
-# 方式二:docker compose(编排在 docker/;从仓库根 -f 指向,或 cd docker 后直接跑)
-docker compose -f docker/docker-compose.yml --profile console up -d --build   # 前端 :8095,反代到网关
+也可在仓库根目录用 Compose 启动应用和控制台。先确认已有 `dev_infra` 服务与外部网络（默认 `dev-infra`），并核对端口映射。`console` 依赖 `apps` 中的 `gateway`，须同时启用两个配置。可以只校验配置，再按需启动。
+
+```bash
+docker compose -f docker/docker-compose.yml --profile apps --profile console config --quiet
+docker compose -f docker/docker-compose.yml --profile apps --profile console up -d --build
 ```
 
 `RECSYS_GATEWAY` 决定 nginx 把 `/api` 反代到哪:宿主机网关用 `http://host.docker.internal:8080`,同容器网络用 `http://gateway:8080`。见 nginx 模板 `default.conf.template` 与 `Dockerfile`。
 
 ## 页面
 
-- **平台运维**:`/overview` 系统总览 · `/user360` 用户 360 · `/diagnosis` 一键诊断 · `/alerts` 告警 · `/ops` 热配置/作业状态
+- **平台运维**:`/overview` 系统总览 · `/user360` 用户 360 · `/observability` 链路观测 · `/diagnosis` 一键诊断 · `/alerts` 告警 · `/ops` 热配置/作业状态
 - **在线调试台**:`/recommend` `/search` `/search-ads` `/feed` `/query` `/recall-lab` `/strategy-lab` `/user-interests`
 - **实验与增长**:`/experiment` 分层 A/B(含广告层) · `/bucket-board` 桶对比大盘
 - **广告主后台**:`/advertiser`(列表/建)→ 广告主详情 / 广告列表 / 广告详情(审核 + 计费/定向 + 创意 + 竞价词)/ 投放报表
 - **离线报表**:`/reports` 总览 → `/reports/:category`(eval / ab-report / ad-report / data-quality / ad-quality / attribution / delay / bandit)
 
-菜单与 ⌘K 按角色过滤:USER 只看在线调试与总览;ADVERTISER 另见广告主/报表;ADMIN 全开。深链命令含「当前 userId 的用户 360」「最新 A/B 报表」。
+所有已登录角色可进入总览、用户 360 和除冷启动兴趣外的在线调试页。ADVERTISER 另可进入广告主和报表。ADMIN 还可进入运维、冷启动兴趣和实验页。菜单、⌘K 和深链按角色限制入口，服务端须独立校验资源权限。
 
 前端 DTO 与 Java record 手工对齐,见 `src/api/types.ts`(实验/广告枚举以服务端为准)。E2E 烟雾:`npm run test:e2e`(Playwright,登录页可独立于后端)。
 
@@ -152,7 +156,7 @@ console/
 
 ## 第二阶段能力开关与联调
 
-先核对 [服务端现状、缺口和逐字段协议](../docs/plans/console-renewal/INTERFACES.md) 与 [17 个拟议操作的 OpenAPI 草案](../docs/plans/console-renewal/PROPOSED.openapi.yaml)。Vite 只在构建时读取设置。`VITE_CONSOLE_FEATURES` 默认空，多个键以英文逗号分开。未知值不会开启任何同名之外的功能。只有部署方完成对应的授权、数据和开关验证后才能启用。`docker build` 可用相同名称的 `--build-arg`，修改后须重建，不向镜像传凭据。
+先核对 [服务端现状、缺口和逐字段协议](../docs/plans/console-renewal/INTERFACES.md) 与 [17 个拟议操作的 OpenAPI 草案](../docs/plans/console-renewal/PROPOSED.openapi.yaml)。Vite 只在构建时读取设置。`VITE_CONSOLE_FEATURES` 默认空，多个键以英文逗号分开。未知值不会开启任何同名之外的功能。只有部署方完成对应的授权、数据和开关验证后才能启用。`docker build` 可用相同名称的 `--build-arg`，修改后须重建，不向镜像传凭据。仓库默认 Compose 只传部分身份参数，未转发新增能力键、版本与采样率。要联调扩展请显式使用独立测试构建。
 
 |键|入口和前提|
 |---|---|
