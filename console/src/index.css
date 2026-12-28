@@ -354,3 +354,34 @@ body {
 @media (max-width: 767.98px) {
   .span-row { grid-template-columns: minmax(0, 1fr); padding-bottom: var(--gap-group); }
 }
+.report-funnel {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--gap-wide);
+}
+.report-stages { flex: 1 1 22em; min-width: 0; }
+.report-gauges {
+  display: grid;
+  flex: 1 1 28em;
+  min-width: 0;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12em), 1fr));
+  gap: var(--gap-control);
+}
+.chart-frame { position: relative; min-width: 0; width: 100%; }
+/* 隐藏的提示框仍保留缩放前的位置。仅限制画布层，导出按钮的焦点环留在外层。 */
+.chart-frame .echarts-for-react { overflow: clip; }
+.chart-frame .chart-tooltip { max-width: 100%; white-space: normal !important; overflow-wrap: anywhere; }
+.chart-frame .chart-download {
+  position: absolute;
+  inset-inline-end: 0;
+  top: 0;
+  z-index: 1;
+  color: var(--secondary);
+}
+@media (max-width: 767.98px) {
+  .chart-frame .chart-download.ant-btn {
+    width: var(--control-touch);
+    height: var(--control-touch);
+  }
+}

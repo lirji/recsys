@@ -1,4 +1,4 @@
-import { PALETTE, barGradient } from './echartsTheme';
+import { PALETTE, barGradient, escapeLabel } from './echartsTheme';
 import { rgba } from '../../theme/tokens';
 import ChartFrame from './ChartFrame';
 
@@ -40,8 +40,6 @@ export default function EErrorBar({
   highlightIndex?: number;
   highlightColor?: string;
 }) {
-  const escape = (s: string) =>
-    s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
   const base = PALETTE[colorIndex % PALETTE.length];
   const fmt = (n: number) => (Number.isFinite(n) ? +n.toFixed(4) : 0);
 
@@ -54,8 +52,8 @@ export default function EErrorBar({
       formatter: (params: { dataIndex: number }[]) => {
         if (!params?.length) return '';
         const i = params[0].dataIndex;
-        const mk = markers?.[i] ? `<br/><b>${escape(markers[i])}</b>` : '';
-        return `<b>${escape(categories[i])}</b><br/>${barName}: <b>${fmt(values[i])}</b><br/>CI: [${fmt(low[i])}, ${fmt(high[i])}]${mk}`;
+        const mk = markers?.[i] ? `<br/><b>${escapeLabel(markers[i])}</b>` : '';
+        return `<b>${escapeLabel(categories[i])}</b><br/>${escapeLabel(barName)}: <b>${fmt(values[i])}</b><br/>CI: [${fmt(low[i])}, ${fmt(high[i])}]${mk}`;
       },
     },
     xAxis: {

@@ -1,4 +1,5 @@
-import { Fragment, useEffect, useState, type CSSProperties, type ReactNode } from 'react';
+import { usePrefersReducedMotion } from '../../hooks/usePrefersReducedMotion';
+import { Fragment, useState, type CSSProperties, type ReactNode } from 'react';
 import { DownOutlined } from '@ant-design/icons';
 import { rgba } from '../../theme/tokens';
 import { FUNNEL_CSS } from './funnelStyles';
@@ -28,20 +29,6 @@ export interface FunnelBandProps {
   /** 调试台默认收起,把结果表顶上折页;系统总览 hero 不传。 */
   collapsible?: boolean;
   defaultOpen?: boolean;
-}
-
-// 监听 prefers-reduced-motion —— 流点在 JS 侧也关掉(CSS 已隐藏,这里进一步免去无谓 DOM)。
-function usePrefersReducedMotion(): boolean {
-  const [reduce, setReduce] = useState(false);
-  useEffect(() => {
-    if (typeof window === 'undefined' || !window.matchMedia) return;
-    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
-    const on = () => setReduce(mq.matches);
-    on();
-    mq.addEventListener?.('change', on);
-    return () => mq.removeEventListener?.('change', on);
-  }, []);
-  return reduce;
 }
 
 function fmtCount(v: number): string {

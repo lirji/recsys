@@ -1,3 +1,4 @@
+import ErrorBoundary from '../../components/ErrorBoundary';
 import { formatError } from '../../api/errors';
 import SandboxSearchAdsConsole from './SandboxSearchAdsConsole';
 import SandboxActionAdsConsole from './SandboxActionAdsConsole';
@@ -5,6 +6,7 @@ import { SANDBOX_CLICK_ENABLED, SANDBOX_CONVERSION_ENABLED } from '../../config/
 import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
+  Alert,
   Button,
   Card,
   Grid,
@@ -330,9 +332,19 @@ function LegacySearchAdsConsole() {
             accent={ACCENTS.ad}
             defaultOpen={false}
           >
-            <Suspense fallback={<ChartSkeleton height={340} />}>
-              <AdBiddingChart ads={ads} />
-            </Suspense>
+            <ErrorBoundary
+              fallback={
+                <Alert
+                  type="warning"
+                  showIcon
+                  message="报价图未能加载，仍可在上方广告列表查阅报价。"
+                />
+              }
+            >
+              <Suspense fallback={<ChartSkeleton height={340} />}>
+                <AdBiddingChart ads={ads} />
+              </Suspense>
+            </ErrorBoundary>
           </CollapsibleCard>
           <CollapsibleCard
             title="竞价链路逐步重放"

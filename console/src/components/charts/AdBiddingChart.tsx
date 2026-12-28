@@ -1,7 +1,7 @@
-import ReactECharts from 'echarts-for-react';
+import ChartFrame from './ChartFrame';
 import type { SponsoredAd } from '../../api/types';
 import { ACCENTS } from '../../theme/tokens';
-import { ECHARTS_THEME, barGradient } from './echartsTheme';
+import { barGradient } from './echartsTheme';
 import { adPriceUnit } from '../../utils/adPricing';
 
 // 排序分和各计费单位的报价不可直接比较；图中只展示逐广告报价，明确其单位。
@@ -61,13 +61,5 @@ export default function AdBiddingChart({ ads }: { ads: SponsoredAd[] }) {
     ],
   };
 
-  return (
-    <ReactECharts
-      option={option}
-      theme={ECHARTS_THEME}
-      style={{ height: 340 }}
-      notMerge
-      lazyUpdate
-    />
-  );
+  return <ChartFrame option={option} height={340} fileName="ad-bidding.png" />;
 }

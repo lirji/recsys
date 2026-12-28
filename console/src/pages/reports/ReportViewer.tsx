@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { lazy, Suspense, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Alert, Button, Breadcrumb, Card, Select, Space } from 'antd';
 import { FileSearchOutlined, LineChartOutlined } from '@ant-design/icons';
@@ -10,19 +10,21 @@ import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { getReportFile, getReportIndex, vizCategoryOf, type VizCategory } from '../../api/report';
 import { toApiError } from '../../api/client';
 import type { ReportTable } from '../../api/types';
-import EvalViz from '../../components/reports/viz/EvalViz';
-import AbViz from '../../components/reports/viz/AbViz';
-import AdReportViz from '../../components/reports/viz/AdReportViz';
-import DataQualityViz from '../../components/reports/viz/DataQualityViz';
-import AdQualityViz from '../../components/reports/viz/AdQualityViz';
-import AttributionViz from '../../components/reports/viz/AttributionViz';
-import DelayViz from '../../components/reports/viz/DelayViz';
-import BanditViz from '../../components/reports/viz/BanditViz';
-import ReportCompare from '../../components/reports/ReportCompare';
+import ErrorBoundary from '../../components/ErrorBoundary';
 import CsvTable from '../../components/reports/CsvTable';
 import PageHeader from '../../components/PageHeader';
 import { useAuth } from '../../hooks/useAuth';
 import { queryKeys } from '../../api/queryKeys';
+
+const EvalViz = lazy(() => import('../../components/reports/viz/EvalViz'));
+const AbViz = lazy(() => import('../../components/reports/viz/AbViz'));
+const AdReportViz = lazy(() => import('../../components/reports/viz/AdReportViz'));
+const DataQualityViz = lazy(() => import('../../components/reports/viz/DataQualityViz'));
+const AdQualityViz = lazy(() => import('../../components/reports/viz/AdQualityViz'));
+const AttributionViz = lazy(() => import('../../components/reports/viz/AttributionViz'));
+const DelayViz = lazy(() => import('../../components/reports/viz/DelayViz'));
+const BanditViz = lazy(() => import('../../components/reports/viz/BanditViz'));
+const ReportCompare = lazy(() => import('../../components/reports/ReportCompare'));
 
 function renderViz(category: string, table: ReportTable) {
   switch (category) {
@@ -149,6 +151,7 @@ function CategoryReports({ category }: { category: string }) {
           icon={<LineChartOutlined />}
           accent={ACCENTS.recall}
           defaultOpen={false}
+          deferMount
         >
           <Space direction="vertical" size={12} style={{ width: '100%' }}>
             <Select
@@ -163,7 +166,20 @@ function CategoryReports({ category }: { category: string }) {
               options={filesOfCat.map((f) => ({ value: f.fileName, label: f.timestamp }))}
             />
             {compareInfos.length >= 2 ? (
-              <ReportCompare category={category as VizCategory} files={compareInfos} />
+              <ErrorBoundary
+                resetKey={category}
+                fallback={
+                  <Alert
+                    type="warning"
+                    showIcon
+                    message="对比视图未能加载，请在下方分别查看单份报表。"
+                  />
+                }
+              >
+                <Suspense fallback={<ChartSkeleton height={280} />}>
+                  <ReportCompare category={category as VizCategory} files={compareInfos} />
+                </Suspense>
+              </ErrorBoundary>
             ) : (
               <Alert type="info" showIcon message="至少选择 2 份报表以查看趋势折线" />
             )}
@@ -188,7 +204,21 @@ function CategoryReports({ category }: { category: string }) {
           action={<Button onClick={() => void fileQuery.refetch()}>重试文件</Button>}
         />
       ) : fileQuery.data ? (
-        renderViz(category, fileQuery.data)
+        <ErrorBoundary
+          key={selected}
+          fallback={
+            <Card title="报表原表" size="small">
+              <div className="obs-page">
+                <Alert showIcon type="warning" message="可视化未能加载，仍可查阅或导出原表。" />
+                <CsvTable table={fileQuery.data} />
+              </div>
+            </Card>
+          }
+        >
+          <Suspense fallback={<ChartSkeleton height={360} />}>
+            {renderViz(category, fileQuery.data)}
+          </Suspense>
+        </ErrorBoundary>
       ) : null}
     </Space>
   );

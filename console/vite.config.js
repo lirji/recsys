@@ -19,10 +19,10 @@ export default defineConfig({
         chunkSizeWarningLimit: 1500,
         rollupOptions: {
             output: {
-                // 拆分厂商包改善缓存;ECharts 页面(桶对比/报表/竞价图)均走路由 lazy,不进首屏。
+                // 仅把布局共用的组件单独缓存。整库入口会将表格等按页使用的依赖也拉入首屏。
                 manualChunks: {
                     'react-vendor': ['react', 'react-dom', 'react-router-dom'],
-                    antd: ['antd', '@ant-design/icons'],
+                    antd: ['antd/es/app', 'antd/es/menu', 'antd/es/select', 'antd/es/drawer'],
                 },
             },
         },

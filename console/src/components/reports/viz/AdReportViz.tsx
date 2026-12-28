@@ -70,8 +70,8 @@ export default function AdReportViz({ table }: { table: ReportTable }) {
           icon={<FilterOutlined />}
           accent={ACCENTS.ad}
         >
-          <div style={{ display: 'flex', gap: 24, flexWrap: 'wrap', alignItems: 'center' }}>
-            <div style={{ flex: '1 1 360px', minWidth: 300 }}>
+          <div className="report-funnel">
+            <div className="report-stages">
               <EFunnel
                 stages={[
                   { name: '曝光', value: impr },
@@ -81,7 +81,7 @@ export default function AdReportViz({ table }: { table: ReportTable }) {
                 fileName="ad-funnel.png"
               />
             </div>
-            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', flex: '1 1 300px' }}>
+            <div className="report-gauges">
               <EGauge
                 value={+(ctr * 100).toFixed(2)}
                 max={ctrMax}

@@ -66,7 +66,7 @@ export default function AdQualityViz({ table }: { table: ReportTable }) {
               </div>
             ) : null}
             {radarSeries.length > 0 ? (
-              <div style={{ flex: '1 1 340px', minWidth: 300 }}>
+              <div style={{ flex: '1 1 340px', minWidth: 0 }}>
                 <ERadar indicators={radarIndicators} series={radarSeries} height={340} fileName="ad-quality-radar.png" />
               </div>
             ) : null}

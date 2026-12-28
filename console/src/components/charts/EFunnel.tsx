@@ -1,4 +1,4 @@
-import { PALETTE, barGradient } from './echartsTheme';
+import { PALETTE, barGradient, escapeLabel } from './echartsTheme';
 import ChartFrame from './ChartFrame';
 
 export interface FunnelStage {
@@ -26,9 +26,12 @@ export default function EFunnel({
       formatter: (p: { dataIndex: number; marker: string; name: string; value: number }) => {
         const i = p.dataIndex;
         const prev = i > 0 ? stages[i - 1].value : p.value;
-        const overall = `整体(相对 ${stages[0]?.name}): <b>${pct(p.value, first)}</b>`;
-        const step = i > 0 ? `<br/>逐级(相对 ${stages[i - 1].name}): <b>${pct(p.value, prev)}</b>` : '';
-        return `${p.marker}<b>${p.name}</b>: ${p.value}<br/>${overall}${step}`;
+        const overall = `整体(相对 ${escapeLabel(stages[0]?.name ?? '')}): <b>${pct(p.value, first)}</b>`;
+        const step =
+          i > 0
+            ? `<br/>逐级(相对 ${escapeLabel(stages[i - 1].name)}): <b>${pct(p.value, prev)}</b>`
+            : '';
+        return `${p.marker}<b>${escapeLabel(p.name)}</b>: ${p.value}<br/>${overall}${step}`;
       },
     },
     legend: { top: 0, data: stages.map((s) => s.name) },

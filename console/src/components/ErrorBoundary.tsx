@@ -11,6 +11,7 @@ interface Props {
    * 某页崩了 → 用户从侧栏导航到别的页 → resetKey 变化 → 边界自恢复,渲染新页面。
    */
   resetKey?: unknown;
+  fallback?: ReactNode;
 }
 
 interface State {
@@ -46,6 +47,7 @@ export default class ErrorBoundary extends Component<Props, State> {
   render() {
     const { error } = this.state;
     if (!error) return this.props.children;
+    if (this.props.fallback !== undefined) return this.props.fallback;
 
     return (
       <div role="alert" style={{ padding: 24 }}>
