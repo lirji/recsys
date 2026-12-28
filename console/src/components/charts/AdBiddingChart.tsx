@@ -12,24 +12,28 @@ export default function AdBiddingChart({ ads }: { ads: SponsoredAd[] }) {
   const cats = ads.map((a) => `位${a.position}\n${adPriceUnit(a.bidType)}`);
 
   const option = {
-    grid: { left: 52, right: 52, top: 40, bottom: 40 },
+    grid: { left: 52, right: 52, top: 64, bottom: cats.length > 6 ? 60 : 44 },
     legend: { top: 4, data: ['计价单价', 'pCTR(校准)'] },
     tooltip: {
       trigger: 'axis',
       axisPointer: { type: 'shadow' },
       // params: 该 x 位置上各系列的数据点;用 dataIndex 回查广告补充标题/通道/计费类型。
-      formatter: (params: any[]) => {
+      renderMode: 'richText',
+      formatter: (params: { dataIndex: number; seriesName: string; value: number | null }[]) => {
         if (!params?.length) return '';
         const a = ads[params[0].dataIndex];
-        const head = `<b>位${a.position} · ${a.title || '#' + a.itemId}</b><br/>通道 ${a.channel} · 计费 ${a.bidType}`;
-        const rows = params.map((p) => `${p.marker}${p.seriesName}: <b>${p.value ?? '—'}</b>${p.seriesName === '计价单价' ? ` ${adPriceUnit(a.bidType)}` : ''}`).join('<br/>');
-        return `${head}<br/>${rows}`;
+        const head = `位${a.position} · ${a.title || '#' + a.itemId}\n通道 ${a.channel} · 计费 ${a.bidType}`;
+        const rows = params.map(
+          (p) =>
+            `${p.seriesName}  ${p.value ?? '—'}${p.seriesName === '计价单价' ? ` ${adPriceUnit(a.bidType)}` : ''}`,
+        );
+        return [head, ...rows].join('\n');
       },
     },
     xAxis: {
       type: 'category',
       data: cats,
-      axisLabel: { interval: 0, rotate: cats.length > 8 ? 30 : 0 },
+      axisLabel: { interval: 'auto', hideOverlap: true, rotate: cats.length > 6 ? 30 : 0 },
     },
     yAxis: [
       { type: 'value', name: '报价（各自单位）', splitLine: { show: true } },
@@ -57,5 +61,13 @@ export default function AdBiddingChart({ ads }: { ads: SponsoredAd[] }) {
     ],
   };
 
-  return <ReactECharts option={option} theme={ECHARTS_THEME} style={{ height: 340 }} notMerge lazyUpdate />;
+  return (
+    <ReactECharts
+      option={option}
+      theme={ECHARTS_THEME}
+      style={{ height: 340 }}
+      notMerge
+      lazyUpdate
+    />
+  );
 }

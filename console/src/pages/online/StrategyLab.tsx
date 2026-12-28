@@ -39,9 +39,9 @@ const sideLabel = (rank: string, rerank: string) => `rank=${rank} · rerank=${re
 // 依赖 /api/recommend 的策略覆盖参数(rankStrategy/rerankStrategy),绕过实验分桶、跳过冷启动,使对比确定可复现。
 export default function StrategyLab() {
   const { initial, applied, setApplied, key, userId, scene } = useDebugParams<Params>({
-    userId:1,
+    userId: 1,
     size: 10,
-    scene:'feed',
+    scene: 'feed',
     q: '',
     aRank: 'onnx',
     aRerank: 'diversity',
@@ -54,10 +54,27 @@ export default function StrategyLab() {
   const [aRerank, setARerank] = useState(initial.aRerank);
   const [bRank, setBRank] = useState(initial.bRank);
   const [bRerank, setBRerank] = useState(initial.bRerank);
-  const dirty=userId!==applied.userId || q!==applied.q || scene!==applied.scene || size!==applied.size || aRank!==applied.aRank || bRank!==applied.bRank || aRerank!==applied.aRerank || bRerank!==applied.bRerank;
+  const dirty =
+    userId !== applied.userId ||
+    q !== applied.q ||
+    scene !== applied.scene ||
+    size !== applied.size ||
+    aRank !== applied.aRank ||
+    bRank !== applied.bRank ||
+    aRerank !== applied.aRerank ||
+    bRerank !== applied.bRerank;
   const queryA = useQuery({
     ...executionOptions,
-    queryKey: key(['strategy-lab', 'A', applied.userId, applied.size, applied.scene, applied.q, applied.aRank, applied.aRerank]),
+    queryKey: key([
+      'strategy-lab',
+      'A',
+      applied.userId,
+      applied.size,
+      applied.scene,
+      applied.q,
+      applied.aRank,
+      applied.aRerank,
+    ]),
     queryFn: () =>
       getRecommend({
         userId: applied.userId,
@@ -71,7 +88,16 @@ export default function StrategyLab() {
   });
   const queryB = useQuery({
     ...executionOptions,
-    queryKey: key(['strategy-lab', 'B', applied.userId, applied.size, applied.scene, applied.q, applied.bRank, applied.bRerank]),
+    queryKey: key([
+      'strategy-lab',
+      'B',
+      applied.userId,
+      applied.size,
+      applied.scene,
+      applied.q,
+      applied.bRank,
+      applied.bRerank,
+    ]),
     queryFn: () =>
       getRecommend({
         userId: applied.userId,
@@ -86,10 +112,16 @@ export default function StrategyLab() {
 
   const run = () => setApplied({ userId, size, scene, q, aRank, aRerank, bRank, bRerank });
 
-  const aItems = queryA.data?.items ?? [];
-  const bItems = queryB.data?.items ?? [];
-  const stagesA = useMemo(() => deriveRecStages(aItems, queryA.data?.explain), [aItems, queryA.data]);
-  const stagesB = useMemo(() => deriveRecStages(bItems, queryB.data?.explain), [bItems, queryB.data]);
+  const aItems = useMemo(() => queryA.data?.items ?? [], [queryA.data]);
+  const bItems = useMemo(() => queryB.data?.items ?? [], [queryB.data]);
+  const stagesA = useMemo(
+    () => deriveRecStages(aItems, queryA.data?.explain),
+    [aItems, queryA.data],
+  );
+  const stagesB = useMemo(
+    () => deriveRecStages(bItems, queryB.data?.explain),
+    [bItems, queryB.data],
+  );
   const meta = useItemMeta([...aItems, ...bItems].map((it) => it.itemId));
 
   const fetching = queryA.isFetching || queryB.isFetching;
@@ -110,8 +142,19 @@ export default function StrategyLab() {
     items: RecommendItem[];
     isFetching: boolean;
   }) => {
-    const { side, accent, rank, setRank, rerank, setRerank, appliedRank, appliedRerank, stages, items, isFetching } =
-      opts;
+    const {
+      side,
+      accent,
+      rank,
+      setRank,
+      rerank,
+      setRerank,
+      appliedRank,
+      appliedRerank,
+      stages,
+      items,
+      isFetching,
+    } = opts;
     const online = items.length > 0 && !isFetching;
     // 选择器已改但尚未点「对比」→ 漏斗仍是旧数据,给出「待对比」提示。
     const dirty = rank !== appliedRank || rerank !== appliedRerank;
@@ -183,7 +226,6 @@ export default function StrategyLab() {
           />
         </Space>
       </Card>
-
     );
   };
 
@@ -198,7 +240,13 @@ export default function StrategyLab() {
       <Card size="small" bordered={false}>
         <Space wrap size={[16, 8]}>
           <DebugField label="条数">
-            <InputNumber precision={0} min={1} max={100} value={size} onChange={(v) => v && setSize(v)} />
+            <InputNumber
+              precision={0}
+              min={1}
+              max={100}
+              value={size}
+              onChange={(v) => v && setSize(v)}
+            />
           </DebugField>
           <DebugField label="查询词">
             <Input
@@ -207,7 +255,9 @@ export default function StrategyLab() {
               value={q}
               onChange={(e) => setQ(e.target.value)}
               style={{ width: 220 }}
-              onPressEnter={e=>{if(!e.nativeEvent.isComposing)run()}}
+              onPressEnter={(e) => {
+                if (!e.nativeEvent.isComposing) run();
+              }}
             />
           </DebugField>
           <Button type="primary" icon={<DiffOutlined />} loading={fetching} onClick={run}>
@@ -216,8 +266,8 @@ export default function StrategyLab() {
         </Space>
       </Card>
 
-      <DebugSnapshot applied={applied} dirty={dirty}/>
-      <ItemMetaNotice meta={meta}/>
+      <DebugSnapshot applied={applied} dirty={dirty} />
+      <ItemMetaNotice meta={meta} />
       <Row gutter={[16, 16]} align="stretch">
         <Col xs={24} lg={12}>
           {sideCard({

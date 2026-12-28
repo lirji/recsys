@@ -44,7 +44,12 @@ export default function RecallLab() {
   const [channels, setChannels] = useState<string[]>(decodeRecallChannels(initial.recallChannels));
   const [selectedChannel, setSelectedChannel] = useState<string | null>(null);
 
-  const dirty=userId!==applied.userId || q!==applied.q || scene!==applied.scene || size!==applied.size || encodeRecallChannels(channels)!==applied.recallChannels;
+  const dirty =
+    userId !== applied.userId ||
+    q !== applied.q ||
+    scene !== applied.scene ||
+    size !== applied.size ||
+    encodeRecallChannels(channels) !== applied.recallChannels;
   const query = useQuery({
     ...executionOptions,
     queryKey: key(queryKeys.recallLab(applied)),
@@ -64,7 +69,7 @@ export default function RecallLab() {
     setApplied({ userId, size, scene, q, recallChannels: encodeRecallChannels(channels) });
   };
 
-  const items = query.data?.items ?? [];
+  const items = useMemo(() => query.data?.items ?? [], [query.data]);
   const explain = query.data?.explain ?? null;
   const stats = useMemo(() => deriveChannelStats(explain, items), [explain, items]);
   const maxScore = items.reduce((m, it) => Math.max(m, it.score), 0);
@@ -74,7 +79,9 @@ export default function RecallLab() {
   const multiHit = items.filter((it) => new Set(it.recallFrom).size >= 2).length;
   const rawTotal = stats.reduce((s, c) => s + c.rawCount, 0);
 
-  const shownItems = selectedChannel ? items.filter((it) => it.recallFrom.includes(selectedChannel)) : items;
+  const shownItems = selectedChannel
+    ? items.filter((it) => it.recallFrom.includes(selectedChannel))
+    : items;
 
   return (
     <Space direction="vertical" size={16} style={{ width: '100%' }}>
@@ -88,7 +95,13 @@ export default function RecallLab() {
       <Card size="small" bordered={false}>
         <Space wrap size={[16, 8]}>
           <DebugField label="条数">
-            <InputNumber precision={0} min={1} max={200} value={size} onChange={(v) => v && setSize(v)} />
+            <InputNumber
+              precision={0}
+              min={1}
+              max={200}
+              value={size}
+              onChange={(v) => v && setSize(v)}
+            />
           </DebugField>
           <DebugField label="查询词">
             <Input
@@ -97,7 +110,9 @@ export default function RecallLab() {
               value={q}
               onChange={(e) => setQ(e.target.value)}
               style={{ width: 240 }}
-              onPressEnter={e=>{if(!e.nativeEvent.isComposing)run()}}
+              onPressEnter={(e) => {
+                if (!e.nativeEvent.isComposing) run();
+              }}
             />
           </DebugField>
           <DebugField label="召回通道">
@@ -111,13 +126,18 @@ export default function RecallLab() {
               options={RECALL_CHANNELS.map((c) => ({ value: c, label: c }))}
             />
           </DebugField>
-          <Button type="primary" icon={<PartitionOutlined />} loading={query.isFetching} onClick={run}>
+          <Button
+            type="primary"
+            icon={<PartitionOutlined />}
+            loading={query.isFetching}
+            onClick={run}
+          >
             分解召回
           </Button>
         </Space>
       </Card>
-      <DebugSnapshot applied={applied} dirty={dirty}/>
-      <ItemMetaNotice meta={meta}/>
+      <DebugSnapshot applied={applied} dirty={dirty} />
+      <ItemMetaNotice meta={meta} />
 
       {query.isError ? (
         <DebugError error={query.error} />
@@ -139,21 +159,49 @@ export default function RecallLab() {
         <>
           <Row gutter={[16, 16]}>
             <Col xs={12} sm={12} lg={6}>
-              <StatCard title="命中通道" value={liveChannels} icon={<ApartmentOutlined />} accent={ACCENTS.recall} suffix="路" />
+              <StatCard
+                title="命中通道"
+                value={liveChannels}
+                icon={<ApartmentOutlined />}
+                accent={ACCENTS.recall}
+                suffix="路"
+              />
             </Col>
             <Col xs={12} sm={12} lg={6}>
-              <StatCard title="去重前原始召回" value={rawTotal} icon={<DatabaseOutlined />} accent={ACCENTS.rank} suffix="条" />
+              <StatCard
+                title="去重前原始召回"
+                value={rawTotal}
+                icon={<DatabaseOutlined />}
+                accent={ACCENTS.rank}
+                suffix="条"
+              />
             </Col>
             <Col xs={12} sm={12} lg={6}>
-              <StatCard title="最终结果" value={items.length} icon={<CheckCircleOutlined />} accent={ACCENTS.rerank} suffix="条" />
+              <StatCard
+                title="最终结果"
+                value={items.length}
+                icon={<CheckCircleOutlined />}
+                accent={ACCENTS.rerank}
+                suffix="条"
+              />
             </Col>
             <Col xs={12} sm={12} lg={6}>
-              <StatCard title="多路协同命中" value={multiHit} icon={<NodeIndexOutlined />} accent={ACCENTS.gsp} suffix="条" />
+              <StatCard
+                title="多路协同命中"
+                value={multiHit}
+                icon={<NodeIndexOutlined />}
+                accent={ACCENTS.gsp}
+                suffix="条"
+              />
             </Col>
           </Row>
 
           <Card title="逐通道分解">
-            <ChannelBreakdown stats={stats} selectedChannel={selectedChannel} onSelectChannel={setSelectedChannel} />
+            <ChannelBreakdown
+              stats={stats}
+              selectedChannel={selectedChannel}
+              onSelectChannel={setSelectedChannel}
+            />
           </Card>
 
           <Card
@@ -167,7 +215,11 @@ export default function RecallLab() {
             }
           >
             <Space direction="vertical" size={14} style={{ width: '100%' }}>
-              <ChannelFilterBar stats={stats} selectedChannel={selectedChannel} onSelectChannel={setSelectedChannel} />
+              <ChannelFilterBar
+                stats={stats}
+                selectedChannel={selectedChannel}
+                onSelectChannel={setSelectedChannel}
+              />
               {shownItems.length === 0 ? (
                 <EmptyState
                   icon={<PartitionOutlined />}

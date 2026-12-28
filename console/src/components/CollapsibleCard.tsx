@@ -10,6 +10,7 @@ export default function CollapsibleCard({
   accent,
   extra,
   defaultOpen = true,
+  deferMount = false,
   children,
 }: {
   title: ReactNode;
@@ -17,10 +18,16 @@ export default function CollapsibleCard({
   accent?: string;
   extra?: ReactNode;
   defaultOpen?: boolean;
+  /** 首次展开再挂载，之后折叠保留内部状态。仅用于不需要预取数据的重组件。 */
+  deferMount?: boolean;
   children?: ReactNode;
 }) {
   const [open, setOpen] = useState(defaultOpen);
-  const toggle = () => setOpen((o) => !o);
+  const [visited, setVisited] = useState(defaultOpen);
+  const toggle = () => {
+    setVisited(true);
+    setOpen((o) => !o);
+  };
   return (
     <Card
       style={accent ? { borderLeft: `3px solid ${accent}` } : undefined}
@@ -37,7 +44,13 @@ export default function CollapsibleCard({
               toggle();
             }
           }}
-          style={{ display: 'inline-flex', alignItems: 'center', gap: 8, cursor: 'pointer', userSelect: 'none' }}
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 8,
+            cursor: 'pointer',
+            userSelect: 'none',
+          }}
         >
           {icon ? <span style={{ color: accent, display: 'inline-flex' }}>{icon}</span> : null}
           {title}
@@ -54,7 +67,7 @@ export default function CollapsibleCard({
       }
       extra={extra}
     >
-      {children}
+      {!deferMount || visited ? children : null}
     </Card>
   );
 }

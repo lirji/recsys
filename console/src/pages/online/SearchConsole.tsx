@@ -35,10 +35,11 @@ type SearchParams = {
 const label = (p: SearchParams) => `u${p.userId} · size ${p.size} · q="${p.q}"`;
 
 function LegacySearchConsole() {
-  const { initial, applied, setApplied, key, userId, setUserId, message, shareLink } = useDebugParams<SearchParams>({ userId:1, size: 10, q: 'action' });
+  const { initial, applied, setApplied, key, userId, setUserId, message, shareLink } =
+    useDebugParams<SearchParams>({ userId: 1, size: 10, q: 'action' });
   const [size, setSize] = useState(initial.size);
   const [q, setQ] = useState(initial.q);
-  const dirty=userId!==applied.userId || q!==applied.q || size!==applied.size;
+  const dirty = userId !== applied.userId || q !== applied.q || size !== applied.size;
   const query = useQuery({
     ...executionOptions,
     queryKey: key(queryKeys.search(applied)),
@@ -66,7 +67,7 @@ function LegacySearchConsole() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [query.dataUpdatedAt]);
 
-  const items = query.data?.items ?? [];
+  const items = useMemo(() => query.data?.items ?? [], [query.data]);
   const maxScore = items.reduce((m, it) => Math.max(m, it.score), 0);
   const meta = useItemMeta(items.map((it) => it.itemId));
   const explain = query.data?.explain ?? null;
@@ -129,19 +130,27 @@ function LegacySearchConsole() {
               onChange={(e) => setQ(e.target.value)}
               style={{ width: 260 }}
               placeholder="搜索词"
-              onPressEnter={e=>{if(!e.nativeEvent.isComposing)run()}}
+              onPressEnter={(e) => {
+                if (!e.nativeEvent.isComposing) run();
+              }}
             />
           </DebugField>
           <DebugField label="条数">
-            <InputNumber precision={0} min={1} max={200} value={size} onChange={(v) => v && setSize(v)} />
+            <InputNumber
+              precision={0}
+              min={1}
+              max={200}
+              value={size}
+              onChange={(v) => v && setSize(v)}
+            />
           </DebugField>
           <Button type="primary" loading={query.isFetching} onClick={run}>
             搜索
           </Button>
         </Space>
       </Card>
-      <DebugSnapshot applied={applied} dirty={dirty}/>
-      <ItemMetaNotice meta={meta}/>
+      <DebugSnapshot applied={applied} dirty={dirty} />
+      <ItemMetaNotice meta={meta} />
 
       <Card
         title={`搜索结果 (${items.length})`}
@@ -174,7 +183,13 @@ function LegacySearchConsole() {
                 meta={meta.lookup(it.itemId)}
                 breakdown={explain?.scores?.[it.itemId]}
                 actions={
-                  <Button size="small" type="primary" ghost disabled={dirty} onClick={() => report(it)}>
+                  <Button
+                    size="small"
+                    type="primary"
+                    ghost
+                    disabled={dirty}
+                    onClick={() => report(it)}
+                  >
                     👍 点击
                   </Button>
                 }
@@ -199,7 +214,8 @@ function LegacySearchConsole() {
         entries={history.entries}
         selected={history.selected}
         onToggleSelect={history.toggleSelect}
-        onRerun={rerun} rerunDisabled={query.isFetching}
+        onRerun={rerun}
+        rerunDisabled={query.isFetching}
         onClear={history.clear}
         onCompare={() => {
           setCompareOpen(true);

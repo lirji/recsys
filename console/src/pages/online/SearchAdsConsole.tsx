@@ -62,10 +62,25 @@ const AdBiddingChart = lazy(() => import('../../components/charts/AdBiddingChart
 const fmt = (n: number, d = 4) => (Number.isFinite(n) ? n.toFixed(d) : '—');
 
 function LegacySearchAdsConsole() {
-  const { initial, applied, setApplied, key, userId, scene, setUserId, message, shareLink, setScene } = useDebugParams<AdParams>({ userId:1, scene:'feed', q: 'action', slots: 3 });
+  const {
+    initial,
+    applied,
+    setApplied,
+    key,
+    userId,
+    scene,
+    setUserId,
+    message,
+    shareLink,
+    setScene,
+  } = useDebugParams<AdParams>({ userId: 1, scene: 'feed', q: 'action', slots: 3 });
   const [q, setQ] = useState(initial.q);
   const [slots, setSlots] = useState(initial.slots);
-  const dirty=userId!==applied.userId || q!==applied.q || scene!==applied.scene || slots!==applied.slots;
+  const dirty =
+    userId !== applied.userId ||
+    q !== applied.q ||
+    scene !== applied.scene ||
+    slots !== applied.slots;
   const query = useQuery({
     ...executionOptions,
     queryKey: key(queryKeys.searchAds(applied)),
@@ -93,7 +108,7 @@ function LegacySearchAdsConsole() {
   }, [query.dataUpdatedAt]);
 
   const requestId = query.data?.requestId ?? '';
-  const ads = query.data?.ads ?? [];
+  const ads = useMemo(() => query.data?.ads ?? [], [query.data]);
   const stages = useMemo(() => deriveAdStages(ads), [ads]);
   const flowing = !!query.data && !query.isFetching;
   const selectedEntries = history.entries.filter((e) => history.selected.includes(e.id));
@@ -179,8 +194,12 @@ function LegacySearchAdsConsole() {
       key: 'act',
       width: 200,
       render: (_, r) => (
-        <AdActions ad={r} userId={applied.userId} requestId={requestId}
-          disabled={dirty || query.isFetching || query.data?.userId!==applied.userId}/>
+        <AdActions
+          ad={r}
+          userId={applied.userId}
+          requestId={requestId}
+          disabled={dirty || query.isFetching || query.data?.userId !== applied.userId}
+        />
       ),
     },
   ];
@@ -209,19 +228,29 @@ function LegacySearchAdsConsole() {
               value={q}
               onChange={(e) => setQ(e.target.value)}
               style={{ width: 240 }}
-              onPressEnter={e=>{if(!e.nativeEvent.isComposing)run()}}
+              onPressEnter={(e) => {
+                if (!e.nativeEvent.isComposing) run();
+              }}
             />
           </DebugField>
           <DebugField label="广告位数">
-            <InputNumber precision={0} min={1} max={10} value={slots} onChange={(v) => v && setSlots(v)} />
+            <InputNumber
+              precision={0}
+              min={1}
+              max={10}
+              value={slots}
+              onChange={(v) => v && setSlots(v)}
+            />
           </DebugField>
           <Button type="primary" loading={query.isFetching} onClick={run}>
             检索广告
           </Button>
         </Space>
       </Card>
-      <DebugSnapshot applied={applied} dirty={dirty}/>
-      {query.data && query.data.userId!==applied.userId && <Typography.Text type="warning">返回用户与请求不符，禁止回传。</Typography.Text>}
+      <DebugSnapshot applied={applied} dirty={dirty} />
+      {query.data && query.data.userId !== applied.userId && (
+        <Typography.Text type="warning">返回用户与请求不符，禁止回传。</Typography.Text>
+      )}
 
       <Card
         title={`赞助广告 (${ads.length})`}
@@ -236,7 +265,7 @@ function LegacySearchAdsConsole() {
         ) : (
           <Table<SponsoredAd>
             size="small"
-            rowKey={r=>r.position}
+            rowKey={(r) => r.position}
             columns={columns}
             dataSource={ads}
             loading={query.isFetching}
@@ -268,6 +297,7 @@ function LegacySearchAdsConsole() {
       {ads.length > 0 ? (
         <>
           <CollapsibleCard
+            deferMount
             title="竞价报价 · 按各广告计费单位"
             icon={<ThunderboltOutlined />}
             accent={ACCENTS.ad}
@@ -294,7 +324,8 @@ function LegacySearchAdsConsole() {
         entries={history.entries}
         selected={history.selected}
         onToggleSelect={history.toggleSelect}
-        onRerun={rerun} rerunDisabled={query.isFetching}
+        onRerun={rerun}
+        rerunDisabled={query.isFetching}
         onClear={history.clear}
         onCompare={() => {
           setCompareOpen(true);
@@ -314,7 +345,9 @@ function LegacySearchAdsConsole() {
         footer={null}
         width={920}
       >
-        {selectedEntries.some(e=>e.data.ads.some(a=>!a.adId)) ? <span>缺少精确广告标识，无法可靠对比。</span> : selectedEntries.length === 2 ? (
+        {selectedEntries.some((e) => e.data.ads.some((a) => !a.adId)) ? (
+          <span>缺少精确广告标识，无法可靠对比。</span>
+        ) : selectedEntries.length === 2 ? (
           <ResultDiff<SponsoredAd>
             aLabel={adLabel(selectedEntries[1].params)}
             bLabel={adLabel(selectedEntries[0].params)}

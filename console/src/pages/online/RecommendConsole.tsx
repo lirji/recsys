@@ -37,10 +37,25 @@ const label = (p: RecParams) =>
   `u${p.userId} · size ${p.size} · ${p.scene}${p.q ? ` · q="${p.q}"` : ''}`;
 
 function LegacyRecommendConsole() {
-  const { initial, applied, setApplied, key, userId, scene, setUserId, message, shareLink, setScene } = useDebugParams<RecParams>({ userId:1, size: 10, scene:'feed', q: '' });
+  const {
+    initial,
+    applied,
+    setApplied,
+    key,
+    userId,
+    scene,
+    setUserId,
+    message,
+    shareLink,
+    setScene,
+  } = useDebugParams<RecParams>({ userId: 1, size: 10, scene: 'feed', q: '' });
   const [size, setSize] = useState(initial.size);
   const [q, setQ] = useState(initial.q);
-  const dirty=userId!==applied.userId || q!==applied.q || scene!==applied.scene || size!==applied.size;
+  const dirty =
+    userId !== applied.userId ||
+    q !== applied.q ||
+    scene !== applied.scene ||
+    size !== applied.size;
   const query = useQuery({
     ...executionOptions,
     queryKey: key(queryKeys.recommend(applied)),
@@ -79,7 +94,7 @@ function LegacyRecommendConsole() {
     setDrawerOpen(false);
   };
 
-  const items = query.data?.items ?? [];
+  const items = useMemo(() => query.data?.items ?? [], [query.data]);
   const maxScore = items.reduce((m, it) => Math.max(m, it.score), 0);
   const meta = useItemMeta(items.map((it) => it.itemId));
   const explain = query.data?.explain ?? null;
@@ -122,7 +137,13 @@ function LegacyRecommendConsole() {
       <Card size="small" bordered={false}>
         <Space wrap>
           <DebugField label="条数">
-            <InputNumber precision={0} min={1} max={200} value={size} onChange={(v) => v && setSize(v)} />
+            <InputNumber
+              precision={0}
+              min={1}
+              max={200}
+              value={size}
+              onChange={(v) => v && setSize(v)}
+            />
           </DebugField>
           <DebugField label="查询词">
             <Input
@@ -131,7 +152,9 @@ function LegacyRecommendConsole() {
               value={q}
               onChange={(e) => setQ(e.target.value)}
               style={{ width: 240 }}
-              onPressEnter={e=>{if(!e.nativeEvent.isComposing)run()}}
+              onPressEnter={(e) => {
+                if (!e.nativeEvent.isComposing) run();
+              }}
             />
           </DebugField>
           <Button type="primary" loading={query.isFetching} onClick={run}>
@@ -139,8 +162,8 @@ function LegacyRecommendConsole() {
           </Button>
         </Space>
       </Card>
-      <DebugSnapshot applied={applied} dirty={dirty}/>
-      <ItemMetaNotice meta={meta}/>
+      <DebugSnapshot applied={applied} dirty={dirty} />
+      <ItemMetaNotice meta={meta} />
 
       <Card
         title={`推荐结果 (${items.length})`}
@@ -177,7 +200,13 @@ function LegacyRecommendConsole() {
                     <Button size="small" disabled={dirty} onClick={() => report(it, 'IMPRESSION')}>
                       曝光
                     </Button>
-                    <Button size="small" type="primary" ghost disabled={dirty} onClick={() => report(it, 'CLICK')}>
+                    <Button
+                      size="small"
+                      type="primary"
+                      ghost
+                      disabled={dirty}
+                      onClick={() => report(it, 'CLICK')}
+                    >
                       👍 点击
                     </Button>
                   </>
@@ -203,7 +232,8 @@ function LegacyRecommendConsole() {
         entries={history.entries}
         selected={history.selected}
         onToggleSelect={history.toggleSelect}
-        onRerun={rerun} rerunDisabled={query.isFetching}
+        onRerun={rerun}
+        rerunDisabled={query.isFetching}
         onClear={history.clear}
         onCompare={() => {
           setCompareOpen(true);

@@ -40,14 +40,18 @@ function LegacyFeedConsole() {
   const [size, setSize] = useState(applied.size);
   const [q, setQ] = useState(applied.q);
 
-  const dirty=userId!==applied.userId || q!==applied.q || scene!==applied.scene || size!==applied.size;
+  const dirty =
+    userId !== applied.userId ||
+    q !== applied.q ||
+    scene !== applied.scene ||
+    size !== applied.size;
   const query = useQuery({
     ...executionOptions,
     queryKey: key(queryKeys.feed(applied)),
     queryFn: () => getFeed(applied),
   });
 
-  const entries = query.data?.entries ?? [];
+  const entries = useMemo(() => query.data?.entries ?? [], [query.data]);
   const adCount = entries.filter((e) => e.ad).length;
   // 只给自然结果查元数据(广告标题走广告侧,feed entry 未携带);裸 #itemId 显示成真实标题。
   const meta = useItemMeta(entries.filter((e) => !e.ad).map((e) => e.itemId));
@@ -68,33 +72,58 @@ function LegacyFeedConsole() {
       <Card size="small" bordered={false}>
         <Space wrap>
           <DebugField label="条数">
-            <InputNumber precision={0} min={1} max={100} value={size} onChange={(v) => v && setSize(v)} />
+            <InputNumber
+              precision={0}
+              min={1}
+              max={100}
+              value={size}
+              onChange={(v) => v && setSize(v)}
+            />
           </DebugField>
           <DebugField label="查询词">
-            <Input allowClear placeholder="可选" value={q} onChange={(e) => setQ(e.target.value)} style={{ width: 200 }} onPressEnter={e=>{if(!e.nativeEvent.isComposing)run()}} />
+            <Input
+              allowClear
+              placeholder="可选"
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              style={{ width: 200 }}
+              onPressEnter={(e) => {
+                if (!e.nativeEvent.isComposing) run();
+              }}
+            />
           </DebugField>
           <Button type="primary" loading={query.isFetching} onClick={run}>
             拉取混排 Feed
           </Button>
         </Space>
       </Card>
-      <DebugSnapshot applied={applied} dirty={dirty}/>
-      <ItemMetaNotice meta={meta}/>
+      <DebugSnapshot applied={applied} dirty={dirty} />
+      <ItemMetaNotice meta={meta} />
 
-      <Space size={24} wrap>
-        <Statistic title="总条数" value={entries.length} />
-        <Statistic title="广告条数" value={adCount} valueStyle={{ color: '#d48806' }} />
-        <Statistic
-          title="Ad Load"
-          value={entries.length ? (adCount / entries.length) * 100 : 0}
-          precision={1}
-          suffix="%"
-        />
-      </Space>
+      {query.isSuccess && (
+        <Space size={24} wrap>
+          <Statistic title="总条数" value={entries.length} />
+          <Statistic title="广告条数" value={adCount} valueStyle={{ color: '#d48806' }} />
+          <Statistic
+            title="Ad Load"
+            value={entries.length ? (adCount / entries.length) * 100 : 0}
+            precision={1}
+            suffix="%"
+          />
+        </Space>
+      )}
 
       <Card
-        title={`Feed (${entries.length})`}
-        extra={query.data ? <TracePanel traceId={query.data.traceId} requestId={query.data.requestId} raw={query.data} /> : null}
+        title={query.isSuccess ? `Feed (${entries.length})` : 'Feed'}
+        extra={
+          query.data ? (
+            <TracePanel
+              traceId={query.data.traceId}
+              requestId={query.data.requestId}
+              raw={query.data}
+            />
+          ) : null
+        }
       >
         {query.isError ? (
           <DebugError error={query.error} />
@@ -121,7 +150,11 @@ function LegacyFeedConsole() {
                 style={{
                   background: e.ad ? '#fffbe6' : '#fff',
                   borderLeft: `3px solid ${
-                    e.ad ? hexOfPreset('gold') : e.recallFrom.length ? hexOfPreset(channelColor(e.recallFrom[0])) : BRAND
+                    e.ad
+                      ? hexOfPreset('gold')
+                      : e.recallFrom.length
+                        ? hexOfPreset(channelColor(e.recallFrom[0]))
+                        : BRAND
                   }`,
                 }}
               >
@@ -147,9 +180,13 @@ function LegacyFeedConsole() {
                     )}
                     <RecallTags channels={e.recallFrom} />
                   </Space>
-                  {e.reason ? <div style={{ color: '#666', fontSize: 13, marginTop: 2 }}>{e.reason}</div> : null}
+                  {e.reason ? (
+                    <div style={{ color: '#666', fontSize: 13, marginTop: 2 }}>{e.reason}</div>
+                  ) : null}
                 </div>
-                <span className="mono" style={{ fontSize: 12, color: '#666' }}>score {e.score.toFixed(4)}</span>
+                <span className="mono" style={{ fontSize: 12, color: '#666' }}>
+                  score {e.score.toFixed(4)}
+                </span>
               </div>
             ))}
           </Space>

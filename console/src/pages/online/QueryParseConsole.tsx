@@ -15,10 +15,13 @@ import TracePanel from '../../components/explain/TracePanel';
 type QueryParams = { userId: number; q: string };
 
 export default function QueryParseConsole() {
-  const { applied, setApplied, key, userId } = useDebugParams<QueryParams>({ userId: 1, q: 'action comedy' });
+  const { applied, setApplied, key, userId } = useDebugParams<QueryParams>({
+    userId: 1,
+    q: 'action comedy',
+  });
   const [q, setQ] = useState(applied.q);
 
-  const dirty=userId!==applied.userId || q!==applied.q;
+  const dirty = userId !== applied.userId || q !== applied.q;
   const query = useQuery({
     ...executionOptions,
     queryKey: key(queryKeys.queryParse(applied)),
@@ -44,15 +47,21 @@ export default function QueryParseConsole() {
               value={q}
               onChange={(e) => setQ(e.target.value)}
               style={{ width: 'min(320px, 58vw)' }}
-              onPressEnter={e => !e.nativeEvent.isComposing && q.trim() && setApplied({ userId, q })}
+              onPressEnter={(e) =>
+                !e.nativeEvent.isComposing && q.trim() && setApplied({ userId, q })
+              }
             />
           </DebugField>
-          <Button type="primary" loading={query.isFetching} onClick={() => q.trim() && setApplied({ userId, q })}>
+          <Button
+            type="primary"
+            loading={query.isFetching}
+            onClick={() => q.trim() && setApplied({ userId, q })}
+          >
             解析
           </Button>
         </Space>
       </Card>
-      <DebugSnapshot applied={applied} dirty={dirty}/>
+      <DebugSnapshot applied={applied} dirty={dirty} />
 
       {query.isError ? <DebugError error={query.error} /> : null}
 
@@ -62,11 +71,22 @@ export default function QueryParseConsole() {
             <Descriptions.Item label="raw">{sq.raw}</Descriptions.Item>
             <Descriptions.Item label="normalized">{sq.normalized}</Descriptions.Item>
             <Descriptions.Item label="rewrites">
-              {sq.rewrites?.length ? sq.rewrites.map((r) => <Tag key={r}>{r}</Tag>) : <Typography.Text type="secondary">无</Typography.Text>}
+              {sq.rewrites?.length ? (
+                sq.rewrites.map((r) => <Tag key={r}>{r}</Tag>)
+              ) : (
+                <Typography.Text type="secondary">无</Typography.Text>
+              )}
             </Descriptions.Item>
             <Descriptions.Item label="embedding">
               {embDim > 0 ? (
-                <span className="mono">{embDim} 维 · 前几维 [{sq.embedding!.slice(0, 5).map((x) => x.toFixed(3)).join(', ')} …]</span>
+                <span className="mono">
+                  {embDim} 维 · 前几维 [
+                  {sq
+                    .embedding!.slice(0, 5)
+                    .map((x) => x.toFixed(3))
+                    .join(', ')}{' '}
+                  …]
+                </span>
               ) : (
                 <Typography.Text type="secondary">无(LLM/BGE 未就绪 → 词法兜底)</Typography.Text>
               )}
@@ -83,7 +103,11 @@ export default function QueryParseConsole() {
                 dataSource={sq.terms ?? []}
                 columns={[
                   { title: 'term', dataIndex: 'term' },
-                  { title: 'weight', dataIndex: 'weight', render: (w: number) => <span className="mono">{w.toFixed(4)}</span> },
+                  {
+                    title: 'weight',
+                    dataIndex: 'weight',
+                    render: (w: number) => <span className="mono">{w.toFixed(4)}</span>,
+                  },
                 ]}
               />
             </div>
@@ -96,7 +120,11 @@ export default function QueryParseConsole() {
                 dataSource={sq.intents ?? []}
                 columns={[
                   { title: 'category', dataIndex: 'category' },
-                  { title: 'score', dataIndex: 'score', render: (s: number) => <span className="mono">{s.toFixed(4)}</span> },
+                  {
+                    title: 'score',
+                    dataIndex: 'score',
+                    render: (s: number) => <span className="mono">{s.toFixed(4)}</span>,
+                  },
                 ]}
               />
             </div>
