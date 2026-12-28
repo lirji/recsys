@@ -93,6 +93,43 @@ test('预检冲突与 409 都保留草稿，恢复后原子提交，响应丢失
   expect(lookups).toBe(2);
 });
 
+test('命令已完成但仍读到旧配置时只许刷新，不能再次提交原草稿', async ({ page }) => {
+  let state = current();
+  let writes = 0;
+  let reads = 0;
+  await page.route('**/api/experiment/versions', (route) => {
+    reads++;
+    return route.fulfill({ json: state });
+  });
+  await page.route('**/api/experiment/commands', (route) => {
+    const { commandId, expectedVersion } = route.request().postDataJSON();
+    expect(expectedVersion).toBe('v2');
+    writes++;
+    return route.fulfill({ json: { commandId, state: 'COMPLETED', version: 'v3' } });
+  });
+  await page.goto('/experiment');
+  await edit(page).fill('60');
+  await review(page).click();
+  await confirm(page).click();
+  await expect(page.getByText('命令已完成 · 版本 v3')).toBeVisible();
+  await expect.poll(() => reads).toBe(3);
+  const refresh = page.getByRole('button', { name: '刷新当前版本' });
+  await expect(refresh).toBeEnabled();
+  await expect(edit(page)).toBeDisabled();
+  await expect(review(page)).toBeDisabled();
+  await expect(page.getByRole('button', { name: '清除全部覆盖' })).toBeDisabled();
+  await expect(page.getByText(/仍是提交前的版本/)).toBeVisible();
+  await expect(page.getByText(/草稿差异|原草稿未提交/)).toHaveCount(0);
+  await screens(page, 'version-lag');
+  state = current('v3', 60);
+  await refresh.click();
+  await expect(page.getByText('当前版本 v3', { exact: true })).toBeVisible();
+  await expect(edit(page)).toBeEnabled();
+  await expect(edit(page)).toHaveValue('60');
+  await expect(page.getByText(/仍是提交前的版本|原草稿未提交/)).toHaveCount(0);
+  expect(writes).toBe(1);
+});
+
 test('历史版本比对、取消和回滚，核对后清空覆盖各只提交一条命令', async ({ page }) => {
   let state = current();
   const actions: string[] = [];

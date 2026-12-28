@@ -101,7 +101,10 @@ function Workspace({ identity }: { identity: ExposureIdentity }) {
   const selected = targetAvailable && history.isSuccess ? history.data : undefined;
   const stale = conflict || !!(draft && draft.version !== data?.version);
   const plan = data ? draftPlan(data.snapshot, draft?.fields) : undefined;
-  const locked = busy || query.isFetching || pending || !!proposal;
+  // 完成回执先于读副本可见时，旧版本只能刷新。仍须允许以后出现的新版本正常编辑。
+  const lagging = recent?.state === 'COMPLETED' && data?.version === recent.expectedVersion;
+  const reading = busy || query.isFetching || pending || !!proposal;
+  const locked = reading || lagging;
   const can = (action: ChangeCommand['action']) =>
     features.experimentCommands && data?.allowedActions.includes(action) === true;
   const change = (key: string, next: FieldValue) => {
@@ -140,19 +143,17 @@ function Workspace({ identity }: { identity: ExposureIdentity }) {
       setBusy(false);
     }
   };
-  const checked = async (result: VersionReceipt, own: boolean) => {
+  const checked = async (result: VersionReceipt) => {
+    if (isOutstanding(result)) return;
     if (result.state === 'CONFLICT') setConflict(true);
-    if (result.state === 'PENDING' || result.state === 'UNCERTAIN') return;
-    const latest = await query.refetch();
-    if (!latest.isSuccess || identity.epoch !== exposureEpoch()) return;
-    if (result.state === 'COMPLETED' && result.version !== latest.data.version) {
-      setIssue('当前读取版本与命令结果不同，请核对生效时间和后续变更。');
-    } else if (result.state === 'COMPLETED' && own) {
+    if (result.state === 'COMPLETED') {
+      // 只消费刚提交的意图，不能等读副本更新后再清空，避免把已成功的命令误报为未提交。
       setDraft(undefined);
       setConflict(false);
       setIssue('');
       setTarget('');
     }
+    await query.refetch();
   };
   const submit = async () => {
     if (
@@ -171,7 +172,7 @@ function Workspace({ identity }: { identity: ExposureIdentity }) {
       const result = await applyExperimentCommand(identity, data, proposal.intent);
       if (identity.epoch === exposureEpoch()) {
         setProposal(undefined);
-        await checked(result, true);
+        await checked(result);
       }
     } catch (error) {
       if (identity.epoch === exposureEpoch()) {
@@ -196,7 +197,10 @@ function Workspace({ identity }: { identity: ExposureIdentity }) {
         key={recent?.id ?? 'manual'}
         identity={identity}
         resource={experimentResource}
-        onChecked={(r, own) => void checked(r, own && pending)}
+        onChecked={(result, own) => {
+          // 手工查历史编号仅显示该条回执，不能消耗新草稿。
+          if (own && pending) void checked(result);
+        }}
       />
     </Card>
   );
@@ -207,7 +211,7 @@ function Workspace({ identity }: { identity: ExposureIdentity }) {
         accent={ACCENTS.rank}
         description="按版本核对变更。提交后需复读当前配置，各实例生效时间可能不同。"
         extra={
-          <Button disabled={locked} onClick={() => void query.refetch()}>
+          <Button disabled={reading} onClick={() => void query.refetch()}>
             刷新当前版本
           </Button>
         }
@@ -218,6 +222,17 @@ function Workspace({ identity }: { identity: ExposureIdentity }) {
       {issue && !restricted && <Alert type="warning" showIcon message={issue} />}
       {data && plan && (
         <>
+          {recent?.state === 'COMPLETED' && recent.version !== data.version && (
+            <Alert
+              type="warning"
+              showIcon
+              message={
+                lagging
+                  ? '当前配置仍是提交前的版本。请刷新当前版本后再修改。'
+                  : '当前读取版本与命令结果不同，请核对生效时间和后续变更。'
+              }
+            />
+          )}
           {stale && (
             <Alert
               type="warning"
