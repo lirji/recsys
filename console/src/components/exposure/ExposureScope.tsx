@@ -1,19 +1,12 @@
-import {
-  createContext,
-  useContext,
-  useEffect,
-  useState,
-  useSyncExternalStore,
-  type ReactNode,
-} from 'react';
+import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { Alert } from 'antd';
 import { useAuth } from '../../hooks/useAuth';
 import { resolveToken } from '../../auth/oidc';
 import type { ExposureIdentity } from '../../api/exposure';
 import { exposureAuthScope, exposureEpoch, onExposureRevoked } from '../../exposure/identity';
 import { receiptQueue } from '../../exposure/receiptQueue';
+import { ExposureScopeContext } from './useExposureScope';
 
-const Context = createContext<ExposureIdentity | null>(null);
 /** 页面显式选择采集；身份尚未恢复、切换或退出时没有可发送的 scope。 */
 interface ScopeQueue {
   subscribe: (listener: () => void) => () => void;
@@ -58,7 +51,7 @@ export default function ExposureScope({
     };
   }, [user, ready, switching, queue]);
   return (
-    <Context.Provider value={identity}>
+    <ExposureScopeContext.Provider value={identity}>
       {!storageAvailable && (
         <Alert
           type="warning"
@@ -68,7 +61,6 @@ export default function ExposureScope({
         />
       )}
       {children}
-    </Context.Provider>
+    </ExposureScopeContext.Provider>
   );
 }
-export const useExposureScope = () => useContext(Context);

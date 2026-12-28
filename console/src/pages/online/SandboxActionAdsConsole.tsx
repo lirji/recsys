@@ -28,7 +28,8 @@ import {
 } from '../../api/sandboxActions';
 import type { SandboxDeliveryInput } from '../../api/exposure';
 import { toApiError, formatError } from '../../api/errors';
-import ExposureScope, { useExposureScope } from '../../components/exposure/ExposureScope';
+import ExposureScope from '../../components/exposure/ExposureScope';
+import { useExposureScope } from '../../components/exposure/useExposureScope';
 import ActionAdCreative from '../../components/exposure/ActionAdCreative';
 import ActionReceiptStatus from '../../components/exposure/ActionReceiptStatus';
 import SettlementStatus from '../../components/exposure/SettlementStatus';

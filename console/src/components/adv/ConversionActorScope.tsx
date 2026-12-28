@@ -1,19 +1,12 @@
-import {
-  createContext,
-  useContext,
-  useEffect,
-  useState,
-  useSyncExternalStore,
-  type ReactNode,
-} from 'react';
+import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { Alert } from 'antd';
 import { useAuth } from '../../hooks/useAuth';
 import { resolveToken } from '../../auth/oidc';
 import type { ExposureIdentity } from '../../api/exposure';
 import { exposureAuthScope, exposureEpoch, onExposureRevoked } from '../../exposure/identity';
 import { actionQueue } from '../../exposure/actionReceiptQueue';
+import { ConversionActorScopeContext } from './useConversionActor';
 
-const Context = createContext<ExposureIdentity | null>(null);
 /** CPA 业务主体作用域；角色只是 UI 入口资格，每次请求仍由服务端严格判权。 */
 interface ScopeQueue {
   subscribe: (listener: () => void) => () => void;
@@ -62,7 +55,7 @@ export default function ConversionActorScope({
     };
   }, [user, ready, switching, queue]);
   return (
-    <Context.Provider value={identity}>
+    <ConversionActorScopeContext.Provider value={identity}>
       {!storageAvailable && (
         <Alert
           type="warning"
@@ -72,7 +65,6 @@ export default function ConversionActorScope({
         />
       )}
       {children}
-    </Context.Provider>
+    </ConversionActorScopeContext.Provider>
   );
 }
-export const useConversionActor = () => useContext(Context);

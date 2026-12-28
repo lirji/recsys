@@ -1,27 +1,6 @@
+import type { GaugeBand } from './gaugeBands';
 import { ACCENTS } from '../../theme/tokens';
 import ChartFrame from './ChartFrame';
-
-// axisLine.color 的分段:[结束分位(0..1), 颜色][]。最后一段的分位必须为 1(覆盖满量程)。
-export type GaugeBand = [number, string];
-
-// 语义化配色助手 —— 越低越好(如 ECE/PSI):绿→金→红。warnAt/badAt 为「值」,内部换算成分位。
-export function lowerBetterBands(min: number, max: number, warnAt: number, badAt: number): GaugeBand[] {
-  const f = (v: number) => Math.min(1, Math.max(0, (v - min) / (max - min || 1)));
-  return [
-    [f(warnAt), ACCENTS.gsp],
-    [f(badAt), ACCENTS.ad],
-    [1, ACCENTS.warn],
-  ];
-}
-// 越高越好(如覆盖率):红→金→绿。
-export function higherBetterBands(min: number, max: number, warnAt: number, goodAt: number): GaugeBand[] {
-  const f = (v: number) => Math.min(1, Math.max(0, (v - min) / (max - min || 1)));
-  return [
-    [f(warnAt), ACCENTS.warn],
-    [f(goodAt), ACCENTS.ad],
-    [1, ACCENTS.gsp],
-  ];
-}
 
 // 通用单值仪表盘:健康度直观量表。用于 ECE / PSI / 覆盖率 / 预算消耗 / pacing / 质量度乘子等单值。
 // bands 给定分段配色(默认单段中性色);当前值落在哪一段就用该段色描指针/进度/读数,一眼看出健康态。

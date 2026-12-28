@@ -1,14 +1,6 @@
-import { createContext, useContext, useMemo, useState, type ReactNode } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 
-// 全局 userId / scene:多数在线调试台共享同一个「当前用户」,顶栏改一次全站生效。持久化到 localStorage。
-interface GlobalUserCtx {
-  userId: number;
-  scene: string;
-  setUserId: (v: number) => void;
-  setScene: (v: string) => void;
-}
-
-const Ctx = createContext<GlobalUserCtx | null>(null);
+import { GlobalUserContext, type GlobalUserCtx } from './useGlobalUser';
 
 const LS_USER = 'recsys.console.userId';
 const LS_SCENE = 'recsys.console.scene';
@@ -37,11 +29,5 @@ export function GlobalUserProvider({ children }: { children: ReactNode }) {
     [userId, scene],
   );
 
-  return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
-}
-
-export function useGlobalUser(): GlobalUserCtx {
-  const v = useContext(Ctx);
-  if (!v) throw new Error('useGlobalUser must be used within GlobalUserProvider');
-  return v;
+  return <GlobalUserContext.Provider value={value}>{children}</GlobalUserContext.Provider>;
 }

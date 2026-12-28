@@ -52,6 +52,18 @@ function httpErrorStatus(value: unknown): number | undefined {
     : undefined;
 }
 
+// 把目录查找与上面的联合类型收窄分开，避免 TS 在索引和回调间重复推导全部错误码。
+function publicVariantMessage(
+  code: KnownErrorCode,
+  status: number,
+  text: string,
+): string | undefined {
+  for (const candidate of httpErrorVariants[code] ?? []) {
+    const entry = errorCodes[candidate];
+    if (entry.httpStatus === status && entry.message === text) return entry.message;
+  }
+}
+
 /** 兼容旧后端和未知新code；响应中的message/detail/HTML/SQL永远不是可信展示来源。 */
 export function toApiError(error: unknown): ApiErrorInfo {
   if (error instanceof ClientError) {
@@ -102,12 +114,7 @@ export function toApiError(error: unknown): ApiErrorInfo {
     status === errorCodes[code].httpStatus &&
     typeof body?.message === 'string'
   ) {
-    const variant = httpErrorVariants[code]?.find(
-      (candidate) =>
-        errorCodes[candidate].httpStatus === status &&
-        errorCodes[candidate].message === body.message,
-    );
-    if (variant) message = errorCodes[variant].message;
+    message = publicVariantMessage(code, status, body.message) ?? message;
   }
   const rawTraceId = body?.traceId;
   const traceId =

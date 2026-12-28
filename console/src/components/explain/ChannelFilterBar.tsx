@@ -1,6 +1,6 @@
 import type { KeyboardEvent } from 'react';
 import { Typography } from 'antd';
-import type { ChannelStat } from './ChannelBreakdown';
+import type { ChannelStat } from './channelStats';
 import { channelColor } from './channelColors';
 import { BRAND, hexOfPreset, rgba } from '../../theme/tokens';
 

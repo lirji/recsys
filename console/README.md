@@ -147,3 +147,17 @@ console/
 管理员可从平台运维或调试信息进入 /observability。记录仅覆盖当前标签页内白名单 GET，最多 100 条，不持久化、不上传。健康与服务端指标每 15 秒独立刷新，最近 40 个采样只在本页有效。浏览器往返不代表服务端处理时长。清空、暂停和换人后，旧请求不能补写此前记录。
 
 可选构建参数 VITE_GRAFANA_URL 指向受信任的 Grafana HTTPS 基址（本机允许 HTTP），不含凭据、参数或片段，默认无外链。Docker 使用同名 build-arg。管理员点击后才发送候选 traceId 到配置的 Grafana，仍须 Grafana 自身授权。跳转采用 [Grafana Explore URL 结构](https://grafana.com/docs/grafana-cloud/learn-and-build/visualizations/explore/get-started-with-explore/) 和仓库预配置的 tempo 数据源。服务端默认 TRACING_SAMPLE 为 0.0，完整 ID 不保证有可查 span，8 位短号仅辅助本地排查，requestId 用于业务归因。接口、授权与实测范围见 [改进计划](../docs/plans/console-renewal/PLAN.md)。
+## 第二阶段能力开关与联调
+
+先核对 [服务端现状、缺口和逐字段协议](../docs/plans/console-renewal/INTERFACES.md)。Vite 只在构建时读取设置。`VITE_CONSOLE_FEATURES` 默认空，多个键以英文逗号分开。未知值不会开启任何同名之外的功能。只有部署方完成对应的授权、数据和开关验证后才能启用。`docker build` 可用相同名称的 `--build-arg`，修改后须重建，不向镜像传凭据。
+
+|键|入口和前提|
+|---|---|
+|traces、series|管理员链路观测中的调用树、历史指标。网关须给拟议的敏感 GET 单独配置资源授权|
+|vitals|仅在已获准采集的管理端文档按需计算浏览器体验。无发送权限时数据仅限本标签页|
+|experience-read、experience-send|统计读取、批量发送分离。发送另需 VITE_CONSOLE_BUILD（稳定版本，最长 48 位）和 VITE_EXPERIENCE_SAMPLE_RATE（0 至 1，默认 0），需先批准目的、采样率和保留期|
+|incidents、incident-actions|事件与日志读取。动作另需第二个键和服务端 allowedActions|
+|catalog-commands、catalog-writes、catalog-pages|目录原号回查、可靠写、授权分页。可靠写须有回查、服务端就绪声明及强制拒绝旧模式的保护|
+|experiment-history、experiment-versions、experiment-commands|按报告读取生效版本、版本编辑器与回查、条件提交。开启版本模式即停用原逐项写，停写可仅保留版本读取|
+
+本地默认构建执行 `npm run build`、`npm run test:e2e -- --workers=2`。`npm run test:e2e:extensions -- --workers=2` 使用独立目录和 4179 端口，开启契约测试配置，业务请求由浏览器测试拦截。切勿把测试构建部署为真实服务。回退先关闭上传和新提交，保留未决命令的只读核对渠道。

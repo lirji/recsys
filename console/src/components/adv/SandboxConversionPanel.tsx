@@ -2,7 +2,8 @@ import { useState, useSyncExternalStore } from 'react';
 import { Alert, Button, Card, Divider, Input, Space, Typography } from 'antd';
 import { UUID_PATTERN, validLongId } from '../../api/sandboxActions';
 import { actionQueue } from '../../exposure/actionReceiptQueue';
-import ConversionActorScope, { useConversionActor } from './ConversionActorScope';
+import ConversionActorScope from './ConversionActorScope';
+import { useConversionActor } from './useConversionActor';
 import SandboxConversionForm from './SandboxConversionForm';
 import ConversionOutcome from './ConversionOutcome';
 function Panel({ advertiserId }: { advertiserId: string }) {

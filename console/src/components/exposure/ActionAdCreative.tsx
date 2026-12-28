@@ -4,7 +4,7 @@ import { Button, Space, Typography } from 'antd';
 import type { ActionAdItem, ActionMode } from '../../api/sandboxActions';
 import { actionKey, actionQueue } from '../../exposure/actionReceiptQueue';
 import { useVisibleExposure } from '../../hooks/useVisibleExposure';
-import { useExposureScope } from './ExposureScope';
+import { useExposureScope } from './useExposureScope';
 
 const phases: Record<string, string> = {
   waiting: '等待真实可见',

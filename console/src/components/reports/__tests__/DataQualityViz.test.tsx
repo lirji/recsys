@@ -6,8 +6,6 @@ import DataQualityViz from '../viz/DataQualityViz';
 
 vi.mock('../../charts/EGauge', () => ({
   default: ({ title }: { title: string }) => <div data-testid="gauge">{title}</div>,
-  higherBetterBands: () => [],
-  lowerBetterBands: () => [],
 }));
 vi.mock('../CliCommandCard', () => ({ default: () => null }));
 

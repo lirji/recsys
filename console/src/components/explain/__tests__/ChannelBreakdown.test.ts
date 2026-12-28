@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { deriveChannelStats } from '../ChannelBreakdown';
+import { deriveChannelStats } from '../channelStats';
 import type { RecommendExplain, RecommendItem } from '../../../api/types';
 
 // deriveChannelStats 把 explain 的逐路计数(channelRecall/channelContribution)+ final items 的

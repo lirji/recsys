@@ -7,7 +7,7 @@ import {
   type ConversionInput,
 } from '../../api/sandboxActions';
 import { actionQueue, outcomeKey } from '../../exposure/actionReceiptQueue';
-import { useConversionActor } from './ConversionActorScope';
+import { useConversionActor } from './useConversionActor';
 import ConversionOutcome from './ConversionOutcome';
 
 interface Values {

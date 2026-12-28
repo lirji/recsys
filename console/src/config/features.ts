@@ -1,0 +1,30 @@
+/** 只接受逐项启用。构建开关决定入口，不能替代服务端的资源授权。 */
+export function consoleFeatures(keys = '', build = '', rate = '') {
+  const enabled = new Set(keys.split(',').map((key) => key.trim()));
+  const has = (key: string) => enabled.has(key);
+  const sampleRate = /^(0(\.\d+)?|1(\.0+)?)$/.test(rate) ? Number(rate) : 0;
+  const buildId = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,47}$/.test(build) ? build : '';
+  return {
+    traces: has('traces'),
+    series: has('series'),
+    vitals: has('vitals'),
+    experienceRead: has('experience-read'),
+    experienceSend: has('experience-send') && !!buildId && sampleRate > 0,
+    sampleRate,
+    buildId,
+    incidents: has('incidents'),
+    incidentActions: has('incidents') && has('incident-actions'),
+    catalogCommands: has('catalog-commands'),
+    catalogWrites: has('catalog-commands') && has('catalog-writes'),
+    catalogPages: has('catalog-pages'),
+    experimentHistory: has('experiment-history'),
+    experimentVersions: has('experiment-versions'),
+    experimentCommands: has('experiment-versions') && has('experiment-commands'),
+  } as const;
+}
+
+export const features = consoleFeatures(
+  import.meta.env.VITE_CONSOLE_FEATURES,
+  import.meta.env.VITE_CONSOLE_BUILD,
+  import.meta.env.VITE_EXPERIENCE_SAMPLE_RATE,
+);

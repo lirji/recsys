@@ -64,3 +64,20 @@ it('旧身份迟到的401不会触发新身份续期或登出', async () => {
   expect(auth.purge).not.toHaveBeenCalled();
   expect(auth.redirect).not.toHaveBeenCalled();
 });
+it.each(['post', 'put', 'patch', 'delete'])(
+  '401 续期成功不自动再发 %s，也不清除新会话',
+  async (method) => {
+    auth.renew.mockResolvedValue({ access_token: 'renewed' });
+    const adapter = vi.fn<AxiosAdapter>(async (config) => {
+      throw new AxiosError('denied', undefined, config, undefined, { status: 401 } as never);
+    });
+    http.defaults.adapter = adapter;
+    await expect(http.request({ method, url: '/api/behavior' })).rejects.toMatchObject({
+      response: { status: 401 },
+    });
+    expect(adapter).toHaveBeenCalledTimes(1);
+    expect(auth.renew).toHaveBeenCalledOnce();
+    expect(auth.purge).not.toHaveBeenCalled();
+    expect(auth.redirect).not.toHaveBeenCalled();
+  },
+);

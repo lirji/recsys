@@ -40,6 +40,8 @@ export function exposureAuthScope(token: string | null): string | null {
       new TextDecoder().decode(Uint8Array.from(bytes, (c) => c.charCodeAt(0))),
     ) as Record<string, unknown>;
     const issuer = claims.iss ?? '';
+    // Casdoor 的组织由 owner 确定。同一 subject 也不能共用不同组织的回执。
+    const owner = AUTH_MODE === 'oidc' ? (claims.owner ?? '') : '';
     const tenant = claims.tenant_id ?? claims.tenantId ?? '';
     if (
       typeof claims.sub !== 'string' ||
@@ -47,11 +49,15 @@ export function exposureAuthScope(token: string | null): string | null {
       claims.sub.length > 512 ||
       typeof issuer !== 'string' ||
       issuer.length > 2048 ||
+      typeof owner !== 'string' ||
+      owner.length > 512 ||
       typeof tenant !== 'string' ||
       tenant.length > 512
     )
       return null;
-    return JSON.stringify([window.location.origin, AUTH_MODE, issuer, claims.sub, tenant]);
+    const scope = [window.location.origin, AUTH_MODE, issuer, claims.sub, tenant];
+    if (owner) scope.push(owner);
+    return JSON.stringify(scope);
   } catch {
     return null;
   }

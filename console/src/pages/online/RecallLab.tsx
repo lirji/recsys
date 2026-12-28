@@ -22,7 +22,8 @@ import StatCard from '../../components/StatCard';
 import { ResultRowsSkeleton } from '../../components/Skeletons';
 import ItemCard from '../../components/explain/ItemCard';
 import TracePanel from '../../components/explain/TracePanel';
-import ChannelBreakdown, { deriveChannelStats } from '../../components/explain/ChannelBreakdown';
+import ChannelBreakdown from '../../components/explain/ChannelBreakdown';
+import { deriveChannelStats } from '../../components/explain/channelStats';
 import ChannelFilterBar from '../../components/explain/ChannelFilterBar';
 import { ACCENTS } from '../../theme/tokens';
 

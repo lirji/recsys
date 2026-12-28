@@ -6,8 +6,8 @@ import { App as AntdApp, ConfigProvider } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
 import App from './App';
 import { antdTheme } from './theme/antdTheme';
-import { AuthProvider } from './hooks/useAuth';
-import { GlobalUserProvider } from './hooks/useGlobalUser';
+import { AuthProvider } from './hooks/AuthProvider';
+import { GlobalUserProvider } from './hooks/GlobalUserProvider';
 import 'antd/dist/reset.css';
 import './index.css';
 

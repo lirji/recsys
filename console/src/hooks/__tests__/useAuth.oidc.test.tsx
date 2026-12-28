@@ -43,7 +43,8 @@ vi.mock('../../api/nav', () => ({
   setRedirectToLogin: vi.fn(),
 }));
 
-import { AuthProvider, useAuth } from '../useAuth';
+import { AuthProvider } from '../AuthProvider';
+import { useAuth } from '../useAuth';
 
 function fakeJwt(payload: Record<string, unknown>): string {
   const b64 = btoa(JSON.stringify(payload))
@@ -183,4 +184,18 @@ it('OIDC 硬刷新保留回执；同主体续期保留、不同主体在事件�
   );
   expect(exposureEpoch()).toBe(before + 1);
   expect(sessionStorage.getItem('recsys.sandbox.delivery.v1')).toBeNull();
+});
+it('同一账号跨 Casdoor 组织时也要撤销原身份并清空暂存', async () => {
+  const { exposureEpoch } = await import('../../exposure/identity');
+  const token = (owner: string) =>
+    fakeJwt({ sub: 'operator', owner, name: 'operator', groups: ['recsys/admins'] });
+  mocks.um.getUser.mockResolvedValue({ expired: false, access_token: token('a') });
+  const { result } = renderHook(() => useAuth(), { wrapper });
+  await waitFor(() => expect(result.current.ready).toBe(true));
+  const before = exposureEpoch();
+  const loaded = mocks.um.events.addUserLoaded.mock.calls.at(-1)![0];
+  act(() => loaded({ access_token: token('a') }));
+  expect(exposureEpoch()).toBe(before);
+  act(() => loaded({ access_token: token('b') }));
+  expect(exposureEpoch()).toBe(before + 1);
 });

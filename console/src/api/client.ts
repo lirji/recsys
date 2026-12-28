@@ -58,7 +58,7 @@ http.interceptors.response.use(
     const status = error.response?.status;
     if (status === errorCodes.UNAUTHORIZED.httpStatus) {
       if (AUTH_MODE === 'oidc') {
-        // oidc:先单飞静默续期(refresh_token)重试一次;仍失败才清会话跳登录。
+        // 仅重试读取和带身份及固定编号的 Sandbox 回执。普通写可能已执行，不能二次发送。
         const original = error.config as
           (InternalAxiosRequestConfig & { _retried?: boolean }) | undefined;
         if (original && !original._retried) {
@@ -66,6 +66,14 @@ http.interceptors.response.use(
           try {
             const user = await silentRenew();
             if (!obsolete() && user?.access_token) {
+              const receipt =
+                original.method === 'put' &&
+                original.expectedExposureScope &&
+                original.expectedExposureEpoch !== undefined &&
+                /^\/api\/(?:sandbox\/|advertiser\/\d+\/sandbox-conversions\/)/.test(
+                  original.url ?? '',
+                );
+              if (original.method !== 'get' && !receipt) return Promise.reject(error);
               original.headers.Authorization = `Bearer ${user.access_token}`;
               return http(original);
             }
