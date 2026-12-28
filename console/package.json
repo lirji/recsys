@@ -16,6 +16,7 @@
     "test:run": "vitest run",
     "test:e2e": "playwright test",
     "test:e2e:extensions": "playwright test -c playwright.extensions.config.ts",
+    "test:performance": "node scripts/measure-console.mjs",
     "check:tokens": "node scripts/check-tokens.mjs"
   },
   "dependencies": {

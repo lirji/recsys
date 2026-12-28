@@ -30,8 +30,9 @@ ENV VITE_GRAFANA_URL=$VITE_GRAFANA_URL \
     VITE_SANDBOX_CLICK_ENABLED=$VITE_SANDBOX_CLICK_ENABLED \
     VITE_SANDBOX_CONVERSION_ENABLED=$VITE_SANDBOX_CONVERSION_ENABLED \
     VITE_SANDBOX_RECONCILIATION_ENABLED=$VITE_SANDBOX_RECONCILIATION_ENABLED
-COPY package.json package-lock.json* ./
-RUN npm ci || npm install
+# 与 console-ci 保持相同的依赖解析。锁文件缺失或不一致时让构建明确失败。
+COPY package.json package-lock.json ./
+RUN npm ci
 COPY . .
 RUN npm run build
 

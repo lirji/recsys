@@ -61,3 +61,9 @@ jobs:
 
       - name: Browser regression
         run: npm run test:e2e -- --workers=2
+
+      - name: Browser regression for opt-in contracts
+        run: npm run test:e2e:extensions -- --workers=2
+
+      - name: Browser interactions and compressed JS budgets
+        run: npm run test:performance
