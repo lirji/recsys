@@ -254,3 +254,135 @@ test('切换开关保留两层草稿，只保存当前层的差异', async ({ pa
   expect(writes).toEqual(['/api/experiment/rank/A/weight?value=42']);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
 });
+
+test('管理员切换普通账号期间卸载受保护视图，完成后不再发起指标请求', async ({ page }) => {
+  await fixture(page);
+  let release!: () => void;
+  const ready = new Promise<void>((r) => {
+    release = r;
+  });
+  let reads = 0;
+  await page.route('**/api/console/system/metrics', (r) => {
+    reads++;
+    return r.fulfill({ json: { available: true, recommendP99Ms: 10, checkedAt: 1700000000000 } });
+  });
+  await page.route('**/api/auth/login', async (r) => {
+    await ready;
+    return r.fulfill({ json: { roles: ['USER'], token: 'isolated-new' } });
+  });
+  await page.goto('/observability');
+  await expect(page.getByRole('heading', { name: '服务端指标' })).toBeVisible();
+  await expect.poll(() => reads).toBeGreaterThan(0);
+  await page.getByLabel(/^当前身份/).click();
+  await page.getByLabel(/^切换为 user/).click();
+  await expect(page.getByRole('heading', { name: '服务端指标' })).toBeHidden();
+  const oldReads = reads;
+  release();
+  await expect(page.getByText('没有访问权限')).toBeVisible();
+  await expect(page.getByLabel(/^当前身份 user/)).toBeVisible();
+  expect(reads).toBe(oldReads);
+});
+
+test('切换账户失败不恢复旧身份或草稿', async ({ page }) => {
+  await fixture(page);
+  await page.route('**/api/auth/login', (r) =>
+    r.fulfill({ status: 503, json: { code: 'SERVICE_UNAVAILABLE' } }),
+  );
+  await page.goto('/recommend');
+  await page.getByLabel('调试用户', { exact: true }).fill('22');
+  await page.getByLabel(/^当前身份/).click();
+  await page.getByLabel(/^切换为 user/).click();
+  await expect(page).toHaveURL(/\/login$/);
+  await expect(page.getByLabel(/^当前身份/)).toHaveCount(0);
+  expect(
+    await page.evaluate(() =>
+      ['recsys_username', 'recsys_token', 'recsys_roles'].map((k) => localStorage.getItem(k)),
+    ),
+  ).toEqual([null, null, null]);
+});
+
+test('用户画像的晚到标题补齐原表，查询后更新链接与全局对象', async ({ page }) => {
+  await fixture(page);
+  let release!: () => void;
+  const ready = new Promise<void>((r) => {
+    release = r;
+  });
+  await page.route('**/api/console/user/*', (r) =>
+    r.fulfill({
+      json: {
+        userId: Number(r.request().url().split('/').pop()),
+        exists: true,
+        stats: {
+          actionCounts: { CLICK: 1 },
+          totalInteractions: 1,
+          bucketsSeen: [],
+          distinctCategories: 1,
+        },
+        recentBehavior: [{ itemId: 1, action: 'CLICK', ts: 1782800000000 }],
+        realtime: { available: true, rtCategoryPrefs: {}, recentSeqItems: [1] },
+      },
+    }),
+  );
+  await page.route('**/api/user/*/interests', (r) => r.fulfill({ json: { categories: [] } }));
+  await page.route('**/api/console/items?*', async (r) => {
+    await ready;
+    return r.fulfill({ json: [{ itemId: 1, title: '延迟标题' }] });
+  });
+  await page.goto('/user360?userId=1');
+  const body = page.locator('.ant-table-tbody').first();
+  await expect(body).toContainText('#1');
+  release();
+  await expect(body).toContainText('延迟标题');
+  await page.getByLabel('查询用户').fill('3');
+  await page.getByRole('button', { name: /查\s*询/ }).click();
+  await expect(page).toHaveURL(/user360\?userId=3$/);
+  await expect(page.getByText(/当前查询 · 用户 3/)).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem('recsys.console.userId'))).toBe('3');
+});
+
+test('竞价图展开后才挂载，键盘收起再开不会重复下载或重查广告', async ({ page }) => {
+  await fixture(page);
+  let calls = 0;
+  const chunks: string[] = [];
+  page.on('request', (r) => {
+    if (r.resourceType() === 'script' && r.url().includes('AdBiddingChart')) chunks.push(r.url());
+  });
+  await page.route('**/api/search-ads?*', (r) => {
+    calls++;
+    return r.fulfill({
+      json: {
+        requestId: 'price',
+        userId: 1,
+        ads: [
+          {
+            adId: 1,
+            advertiserId: 2,
+            itemId: 4,
+            title: '演示广告',
+            position: 1,
+            bidType: 'CPC',
+            channel: 'KW_EXACT',
+            ecpm: 6,
+            chargedPrice: 0.7,
+            pctrCalibrated: 0.05,
+          },
+        ],
+      },
+    });
+  });
+  await page.goto('/search-ads');
+  const toggle = page.getByRole('button', { name: /竞价报价 · 按各广告计费单位/ });
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  expect(chunks).toHaveLength(0);
+  const chart = page.locator('main canvas');
+  await expect(chart).toHaveCount(0);
+  await toggle.press('Enter');
+  await expect(chart.first()).toBeVisible();
+  const downloaded = chunks.length;
+  await toggle.press('Space');
+  await expect(chart.first()).not.toBeVisible();
+  await toggle.press('Enter');
+  await expect(chart.first()).toBeVisible();
+  expect(chunks).toHaveLength(downloaded);
+  expect(calls).toBe(1);
+});

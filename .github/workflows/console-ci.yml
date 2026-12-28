@@ -1,6 +1,6 @@
 name: console-ci
 
-# 前端(console/)工程底座 CI:lint → typecheck → 单测 → 构建。
+# 前端(console/)工程底座 CI:lint → typecheck → 单测 → 构建 → 浏览器回归。
 # 仅当 console/ 或本 workflow 变更时触发,不与后端 ci.yml(Maven)相互干扰。
 
 on:
@@ -54,3 +54,10 @@ jobs:
       # 生产构建(tsc -b && vite build),确保产物可出。
       - name: Build
         run: npm run build
+
+      # 默认构建只使用隔离的浏览器样例。真实服务与各 Sandbox 构建仍在 ci.yml 分开验证。
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Browser regression
+        run: npm run test:e2e -- --workers=2

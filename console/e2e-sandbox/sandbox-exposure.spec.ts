@@ -109,11 +109,13 @@ test('真实可见回执、丢 ACK 恢复、刷新和历史脱敏只产生一笔
   expect(oldCalls).toBe(0);
   await page.getByRole('button', { name: '收起菜单' }).click();
   await page.setViewportSize({ width: 390, height: 844 });
-  await expect
-    .poll(() =>
-      page.locator('.shell-sider').evaluate((element) => element.getBoundingClientRect().width),
-    )
-    .toBeLessThanOrEqual(1); // 折叠后保留 1px 分隔线。
+  // 手机使用抽屉导航。关闭时不占布局宽度，展开时菜单可达。
+  await expect(page.locator('.shell-sider')).toHaveCount(0);
+  await page.getByRole('button', { name: '展开菜单' }).click();
+  const navigation = page.getByRole('dialog').getByRole('navigation', { name: '主导航' });
+  await expect(navigation).toBeInViewport();
+  await page.keyboard.press('Escape');
+  await expect(navigation).toBeHidden();
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
   await page.screenshot({
     path: testInfo.outputPath('sandbox-narrow.png'),
