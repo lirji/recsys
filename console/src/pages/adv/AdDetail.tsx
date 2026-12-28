@@ -1,3 +1,4 @@
+import { exposureEpoch } from '../../exposure/identity';
 import { showApiError, toApiError } from '../../api/errors';
 import { useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -88,11 +89,14 @@ export default function AdDetail() {
 
   const submitEdit = async () => {
     try {
+      const epoch = exposureEpoch();
       const values = await form.validateFields();
+      if (epoch !== exposureEpoch()) return;
       if (
         await act(
           'editAds',
-          () => updateAd(adId, { ...values, audienceId: values.audienceId || '0' }),
+          () =>
+            updateAd(adId, { ...values, audienceId: values.audienceId || '0' }, ad?.advertiserId),
           '已更新广告',
         )
       ) {
@@ -162,7 +166,9 @@ export default function AdDetail() {
               title={`删除广告「${ad.title}」 #${ad.adId}？`}
               description={`广告主 #${ad.advertiserId} · 删除后将无法从列表继续管理。`}
               disabled={!canEdit || busy}
-              onConfirm={() => act('editAds', () => deleteAd(adId), '已删除', true)}
+              onConfirm={() =>
+                act('editAds', () => deleteAd(adId, ad.advertiserId), '已删除', true)
+              }
             >
               <Button danger disabled={!canEdit || busy}>
                 删除
@@ -210,14 +216,20 @@ export default function AdDetail() {
         <Space wrap>
           <Button
             disabled={!canEdit || busy}
-            onClick={() => act('editAds', () => submitReview(adId), '已重新送审')}
+            onClick={() => act('editAds', () => submitReview(adId, ad.advertiserId), '已重新送审')}
           >
             重新送审
           </Button>
           <Button
             type="primary"
             disabled={!canReview || busy || !reviewKnown || ad.reviewStatus === 'approved'}
-            onClick={() => act('reviewAds', () => reviewAd(adId, 'approve'), '审核已通过')}
+            onClick={() =>
+              act(
+                'reviewAds',
+                () => reviewAd(adId, 'approve', undefined, ad.advertiserId),
+                '审核已通过',
+              )
+            }
           >
             审核通过
           </Button>
@@ -236,7 +248,7 @@ export default function AdDetail() {
             onClick={() =>
               act(
                 'editAds',
-                () => setAdStatus(adId, paused ? 'active' : 'paused'),
+                () => setAdStatus(adId, paused ? 'active' : 'paused', ad.advertiserId),
                 paused ? '广告已启用' : '广告已暂停',
               )
             }
@@ -296,7 +308,13 @@ export default function AdDetail() {
         closable={!busy}
         maskClosable={!busy}
         onOk={async () => {
-          if (await act('reviewAds', () => reviewAd(adId, 'reject', reason), '已驳回'))
+          if (
+            await act(
+              'reviewAds',
+              () => reviewAd(adId, 'reject', reason, ad.advertiserId),
+              '已驳回',
+            )
+          )
             setRejectOpen(false);
         }}
         onCancel={() => !busy && setRejectOpen(false)}

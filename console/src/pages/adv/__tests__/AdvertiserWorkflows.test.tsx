@@ -120,6 +120,7 @@ it('无定向广告的编辑发送0；失败保留输入，成功后才关闭', 
     expect(api.updateAd).toHaveBeenCalledWith(
       id,
       expect.objectContaining({ title: '保留新标题', audienceId: '0' }),
+      '1',
     ),
   );
   expect(within(dialog).getByLabelText('标题')).toHaveValue('保留新标题');
@@ -158,7 +159,7 @@ it('驳回失败保留原因，成功后读取实际审核状态，不显示示�
   fireEvent.click(within(dialog).getByRole('button', { name: /确\s*定|OK/ }));
   await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
   expect(screen.getByText('审核说明').closest('tr')).toHaveTextContent('补充落地页');
-  expect(api.reviewAd).toHaveBeenLastCalledWith(id, 'reject', '补充落地页');
+  expect(api.reviewAd).toHaveBeenLastCalledWith(id, 'reject', '补充落地页', '1');
 });
 
 it('写入进行中阻止重复审核请求', async () => {

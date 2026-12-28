@@ -1,15 +1,16 @@
+import { exposureEpoch } from '../../exposure/identity';
 import { useCatalogList } from '../../components/adv/useCatalogList';
 import { showApiError } from '../../api/errors';
 import { useAdvertiserPermissions } from '../../hooks/useAdvertiserPermissions';
 import PermissionNotice from '../../components/adv/PermissionNotice';
 import { useRef, useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { App, Alert, Button, Card, Form, Input, InputNumber, Modal, Space, Table, Tag } from 'antd';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { App, Button, Card, Form, Input, InputNumber, Modal, Space, Table, Tag } from 'antd';
 import CatalogParent from '../../components/adv/CatalogParent';
 import { Link, useParams } from 'react-router-dom';
 import { createAd, listAds } from '../../api/advertiser';
 import { queryKeys } from '../../api/queryKeys';
-import { toApiError } from '../../api/client';
+import { searchAds } from '../../api/catalogPages';
 import type { AdUpsert, AdView } from '../../api/types';
 import { StatusTag, ReviewStatusTag } from '../../components/adv/statusTags';
 import AdBillingFields from '../../components/adv/AdBillingFields';
@@ -24,11 +25,12 @@ export default function AdList() {
   const access = useAdvertiserPermissions(advertiserId);
   const queryClient = useQueryClient();
   const inFlight = useRef(false);
-  const query = useQuery({
-    queryKey: queryKeys.ads(advertiserId),
-    queryFn: () => listAds(advertiserId),
-  });
-  const list = useCatalogList(query.data, true);
+  const list = useCatalogList(
+    queryKeys.ads(advertiserId),
+    () => listAds(advertiserId),
+    searchAds(advertiserId),
+    access,
+  );
   const [open, setOpen] = useState(false);
   const [form] = Form.useForm<AdUpsert>();
   const createMut = useMutation({
@@ -49,7 +51,9 @@ export default function AdList() {
     if (!access.can('editAds') || inFlight.current) return;
     inFlight.current = true;
     try {
-      await createMut.mutateAsync(await form.validateFields());
+      const epoch = exposureEpoch();
+      const values = await form.validateFields();
+      if (epoch === exposureEpoch()) await createMut.mutateAsync(values);
     } catch {
       /* 字段错误留在表单，接口错误由 mutation.onError 展示。 */
     } finally {
@@ -121,7 +125,7 @@ export default function AdList() {
       width: 90,
       render: (o: string) => <Tag>{o}</Tag>,
     },
-    ...(query.data?.some((a) => a.audienceId)
+    ...(list.rows.some((a) => a.audienceId)
       ? [
           {
             title: '人群',
@@ -149,7 +153,8 @@ export default function AdList() {
   return (
     <Space direction="vertical" size={16} style={{ width: '100%' }}>
       <PageHeader
-        title={`广告主 #${advertiserId} 的广告`}
+        title="广告列表"
+        description={`广告主 #${advertiserId}`}
         accent={ACCENTS.ad}
         extra={
           <Space wrap>
@@ -166,27 +171,23 @@ export default function AdList() {
       />
       <PermissionNotice access={access} />
       <Card>
-        {query.isError ? (
-          <Alert
-            type="error"
-            showIcon
-            message={toApiError(query.error).message}
-            action={<Button onClick={() => void query.refetch()}>重试</Button>}
-          />
-        ) : (
-          <div ref={list.root}>
-            {list.toolbar}
-            <Table<AdView>
-              rowKey="adId"
-              size="small"
-              loading={query.isLoading}
-              columns={list.compact ? compactColumns : columns}
-              dataSource={list.rows}
-              pagination={list.pagination}
-              scroll={list.compact ? undefined : { x: 880 }}
-            />
-          </div>
-        )}
+        <div ref={list.root}>
+          {list.toolbar}
+          {list.error ?? (
+            <>
+              <Table<AdView>
+                rowKey="adId"
+                size="small"
+                loading={list.loading}
+                columns={list.compact ? compactColumns : columns}
+                dataSource={list.rows}
+                pagination={list.pagination}
+                scroll={list.compact ? undefined : { x: 880 }}
+              />
+              {list.footer}
+            </>
+          )}
+        </div>
       </Card>
 
       <Modal

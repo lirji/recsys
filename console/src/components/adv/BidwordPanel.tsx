@@ -1,3 +1,4 @@
+import { exposureEpoch } from '../../exposure/identity';
 import { showApiError, toApiError } from '../../api/errors';
 import { queryKeys } from '../../api/queryKeys';
 import { useRef, useState } from 'react';
@@ -59,15 +60,20 @@ export default function BidwordPanel({
     inFlight.current = true;
     let values;
     try {
+      const epoch = exposureEpoch();
       values = await form.validateFields();
+      if (epoch !== exposureEpoch()) {
+        inFlight.current = false;
+        return;
+      }
     } catch {
       inFlight.current = false;
       return;
     }
     setSaving(true);
     try {
-      if (editing) await updateBidword(editing.id, values);
-      else await createBidword(adId, values);
+      if (editing) await updateBidword(editing.id, values, advertiserId, adId);
+      else await createBidword(adId, values, advertiserId);
       message.success('已保存竞价词');
       setOpen(false);
       await refresh();
@@ -84,7 +90,7 @@ export default function BidwordPanel({
     inFlight.current = true;
     setSaving(true);
     try {
-      await deleteBidword(id);
+      await deleteBidword(id, advertiserId);
       message.success('已删除');
       await refresh();
     } catch (e) {

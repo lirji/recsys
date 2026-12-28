@@ -327,3 +327,7 @@ body {
 .catalog-mobile > .mono { color: var(--secondary); font-size: var(--font-caption); }
 .catalog-mobile a, .catalog-mobile .ant-btn, .catalog-links a { display: inline-flex; align-items: center; min-height: var(--control-touch); }
 .catalog-mobile a { padding-inline-end: var(--gap-control); }
+.command-detail { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--gap-group); overflow-wrap: anywhere; }
+.command-detail section { border-block-start: 1px solid var(--divider); padding-block-start: var(--gap-group); }
+.command-detail h3 { margin: 0; color: var(--heading); font-size: var(--font-section); }
+.command-detail .ant-btn { height: auto; min-height: var(--control-touch); white-space: normal; }

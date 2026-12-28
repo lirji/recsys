@@ -1,10 +1,8 @@
-import { CanceledError } from 'axios';
+import { assertIdentity } from './scoped';
 import { http } from './client';
 import { ClientError } from './errors';
 import { advertiserId as exactId } from './advertiserIds';
 import { exposureRequestOptions, type ExposureIdentity } from './exposure';
-import { resolveToken } from '../auth/oidc';
-import { exposureAuthScope, exposureEpoch } from '../exposure/identity';
 
 export const BILLING_FAMILIES = ['IMPRESSION', 'CLICK', 'CONVERSION'] as const;
 export type BillingFamily = (typeof BILLING_FAMILIES)[number];
@@ -188,16 +186,6 @@ export function parseSandboxReconciliation(
   };
 }
 /** 返回后再核对实际token作用域，旧身份的迟到响应不能进入报表缓存。 */
-export async function assertReportIdentity(identity: ExposureIdentity, signal?: AbortSignal) {
-  const token = await resolveToken();
-  if (
-    signal?.aborted ||
-    exposureEpoch() !== identity.epoch ||
-    exposureAuthScope(token) !== identity.scope
-  ) {
-    throw new CanceledError('身份已变化，资金报表响应失效');
-  }
-}
 export async function sandboxReconciliation(
   advertiserId: string,
   budgetDate: string,
@@ -210,6 +198,6 @@ export async function sandboxReconciliation(
     `/api/advertiser/${id}/sandbox-reconciliation/${budgetDate}`,
     exposureRequestOptions(identity, signal),
   );
-  await assertReportIdentity(identity, signal);
+  await assertIdentity(identity, signal);
   return parseSandboxReconciliation(data, id, budgetDate);
 }

@@ -25,6 +25,7 @@ beforeEach(() => vi.clearAllMocks());
 it('真实 Snowflake 经响应、编辑和删除 URL 全程保真，原数值字段不能污染文本', async () => {
   vi.mocked(http.get).mockResolvedValue({ data: [creative] });
   vi.mocked(http.put).mockResolvedValue({ data: creative });
+  vi.mocked(http.delete).mockResolvedValue({ data: { ok: true } });
   const [row] = await listCreatives('1');
   expect(row.creativeId).toBe(exact);
   await updateCreative(row.creativeId, { title: '更新' });

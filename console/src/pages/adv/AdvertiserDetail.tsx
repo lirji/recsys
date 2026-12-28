@@ -1,3 +1,4 @@
+import { exposureEpoch } from '../../exposure/identity';
 import { SANDBOX_CONVERSION_ENABLED } from '../../config/sandboxActions';
 import SandboxConversionPanel from '../../components/adv/SandboxConversionPanel';
 import { showApiError } from '../../api/errors';
@@ -63,7 +64,12 @@ export default function AdvertiserDetail() {
     inFlight.current = true;
     let values;
     try {
+      const epoch = exposureEpoch();
       values = await form.validateFields();
+      if (epoch !== exposureEpoch()) {
+        inFlight.current = false;
+        return;
+      }
     } catch {
       inFlight.current = false;
       return;

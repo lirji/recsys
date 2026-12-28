@@ -14,14 +14,14 @@ import CollapsibleCard from '../../components/CollapsibleCard';
 import { ACCENTS } from '../../theme/tokens';
 import PageHeader from '../../components/PageHeader';
 import SandboxBillingReportPanel from '../../components/adv/SandboxBillingReportPanel';
-import { useAdvertiserReportIdentity } from '../../hooks/useAdvertiserReportIdentity';
+import { useScopedIdentity } from '../../hooks/useScopedIdentity';
 import { SANDBOX_RECONCILIATION_ENABLED } from '../../config/sandboxActions';
 import type { ExposureIdentity } from '../../api/exposure';
 
 export default function AdvertiserReport() {
   const { id } = useParams();
   const advertiserId = id ?? '';
-  const { identity, failed, retry } = useAdvertiserReportIdentity();
+  const { identity, failed, retry } = useScopedIdentity('ADVERTISER');
   const { source } = useCatalogOrigin(false);
   return (
     <Space direction="vertical" size={16} style={{ width: '100%', minWidth: 0 }}>

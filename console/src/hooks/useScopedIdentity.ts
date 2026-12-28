@@ -1,11 +1,11 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { useAuth } from './useAuth';
-import { resolveToken } from '../auth/oidc';
-import { exposureAuthScope, exposureEpoch, onExposureRevoked } from '../exposure/identity';
+import { resolveIdentity } from '../api/scoped';
+import { exposureEpoch, onExposureRevoked } from '../exposure/identity';
 import type { ExposureIdentity } from '../api/exposure';
 
-/** 报表仅借用纯身份作用域，不绑定曝光/转化队列或浏览器持久化业务意图。 */
-export function useAdvertiserReportIdentity() {
+// 管理功能只接受管理员；广告管理同时接受广告主，业务资源仍由服务端二次授权。
+export function useScopedIdentity(role: 'ADMIN' | 'ADVERTISER' = 'ADMIN', enabled = true) {
   const { user, ready, switching } = useAuth();
   const epoch = useSyncExternalStore(onExposureRevoked, exposureEpoch);
   const [resolved, setResolved] = useState<{
@@ -15,18 +15,16 @@ export function useAdvertiserReportIdentity() {
   } | null>(null);
   const [attempt, setAttempt] = useState(0);
   const allowed =
-    ready && !switching && !!user?.roles.some((role) => role === 'ADMIN' || role === 'ADVERTISER');
+    enabled && ready && !switching && !!user?.roles.some((r) => r === 'ADMIN' || r === role);
   useEffect(() => {
     let disposed = false;
     if (!allowed) {
       setResolved(null);
       return;
     }
-    void resolveToken()
-      .then((token) => {
-        if (disposed || epoch !== exposureEpoch()) return;
-        const scope = exposureAuthScope(token);
-        setResolved({ identity: scope ? { scope, epoch } : null, user, epoch });
+    void resolveIdentity(epoch)
+      .then((identity) => {
+        if (!disposed && epoch === exposureEpoch()) setResolved({ identity, user, epoch });
       })
       .catch(() => {
         if (!disposed && epoch === exposureEpoch()) setResolved({ identity: null, user, epoch });

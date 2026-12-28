@@ -1,3 +1,4 @@
+import { exposureEpoch } from '../../exposure/identity';
 import { showApiError, toApiError } from '../../api/errors';
 import { queryKeys } from '../../api/queryKeys';
 import { useRef, useState } from 'react';
@@ -51,15 +52,20 @@ export default function CreativePanel({
     inFlight.current = true;
     let values;
     try {
+      const epoch = exposureEpoch();
       values = await form.validateFields();
+      if (epoch !== exposureEpoch()) {
+        inFlight.current = false;
+        return;
+      }
     } catch {
       inFlight.current = false;
       return;
     }
     setSaving(true);
     try {
-      if (editing) await updateCreative(editing.creativeId, values);
-      else await createCreative(adId, values);
+      if (editing) await updateCreative(editing.creativeId, values, advertiserId, adId);
+      else await createCreative(adId, values, advertiserId);
       message.success('已保存创意');
       setOpen(false);
       await refresh();
@@ -76,7 +82,7 @@ export default function CreativePanel({
     inFlight.current = true;
     setSaving(true);
     try {
-      await deleteCreative(id);
+      await deleteCreative(id, advertiserId);
       message.success('已删除');
       await refresh();
     } catch (e) {

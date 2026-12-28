@@ -1,3 +1,6 @@
+import { useSyncExternalStore } from 'react';
+import { recentCatalogWrites, subscribeCatalogWrites } from '../api/catalogWrites';
+import { features } from '../config/features';
 import { useQuery } from '@tanstack/react-query';
 import { getAdvertiserPermissions } from '../api/advertiser';
 import type { AdvertiserPermissions } from '../api/types';
@@ -22,8 +25,20 @@ export function useAdvertiserPermissions(advertiserId?: string, enabled = true) 
     retry: false,
   });
   const settled = active && !query.isPending && !query.isFetching && !query.isError;
+  const receipts = useSyncExternalStore(subscribeCatalogWrites, recentCatalogWrites);
+  const locked =
+    features.catalogCommands &&
+    (!features.catalogWrites ||
+      receipts.some(
+        (row) => row.owner === advertiserId && (row.state === 'sending' || row.state === 'unknown'),
+      ));
   return {
     query,
-    can: (action: keyof AdvertiserPermissions) => settled && query.data?.[action] === true,
+    advertiserId,
+    canRead: active && query.isSuccess,
+    canCheckCommand:
+      active && query.isSuccess && (advertiserId !== undefined || query.data.createAdvertiser),
+    can: (action: keyof AdvertiserPermissions) =>
+      settled && !locked && query.data?.[action] === true,
   };
 }

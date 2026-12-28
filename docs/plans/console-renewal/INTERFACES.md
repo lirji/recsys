@@ -63,9 +63,9 @@ source 沿用 service、latency、data-quality，severity 为 ERROR/WARN/INFO。
 
 **已实现，需环境启用。** CatalogCommandController 与 CatalogWriteRouter 需要后端可靠模式。`GET /api/advertiser/catalog-commands/{commandId}` 用于当前主体开户，`GET /api/advertiser/{advertiserId}/catalog-commands/{commandId}` 用于归属范围，分别要求平台 administrate 且原 actor、一致 owner 且有 view。可传 afterStep、afterEvent 与 limit（1–100）。响应 `{commandId,advertiserId,state,phase,hasResult,errorType,summary:{steps:{items,nextCursor},events:{items,nextCursor},targets}}`。steps 含 shardId、stepKey、stepId、state、round、attempts、errorType。events 含 shardId、outboxId、aggregateVersion、state、round、attempts、brokerPartition、brokerOffset、errorType。targets 含 total、completed、conflicts、cancelled、paused、pending。两库两类独立游标，满页后可返回空页。超出安全整数范围的 long 建议补 Text 字段，当前显示未知。开户始终按原命令查，不能改走 owner。
 
-**缺可靠写能力声明。** 建议 `GET /api/advertiser/catalog-capabilities`，返回 `{reliable:true,admission:true,strictHeaders:true}`，服务端与网关保证未启用或滚动切换时拒绝命令头写，不能回退旧模式忽略。每次提交先校验。现有 14 个 CRUD 方法不改原 URL、正文或参数，均传 X-Catalog-Command-Id，非开户再传 X-Catalog-Advertiser-Id，响应校验命令头。只读查询不依赖准入。必须完成可靠分片迁移、初始化、源与 writer 绑定、授权验证，才可独立开启写入。核对同号重放、同号异参 409、停库、撤权、删除后、已完成但事件暂停。
+**缺可靠写能力声明。** 建议 `GET /api/advertiser/catalog-capabilities`，返回 `{reliable:true,admission:true,strictHeaders:true}`，服务端与网关保证未启用或滚动切换时拒绝命令头写，不能回退旧模式忽略。每次提交先校验。现有 14 个 CRUD 方法不改原 URL、正文或参数，均传 X-Catalog-Command-Id，非开户再传 X-Catalog-Advertiser-Id，响应校验命令头。只读查询不依赖准入。单开 catalog-commands 时保留回查并停用目录写入口。两项同时关闭时沿用原始 CRUD。删除回执现有 ok 和数值 ID，建议另补相应 ID 的 Text 精确字段。未决编号只留当前文档内存，离开前需复制以便后续回查。必须完成可靠分片迁移、初始化、源与 writer 绑定、授权验证，才可独立开启写入。核对同号重放、同号异参 409、停库、撤权、删除后、已完成但事件暂停。
 
-**缺授权分页。** 建议 `GET /api/advertiser/search` 和 `GET /api/advertiser/{advertiserId}/ad/search`，参数 q、status、review（仅广告）、cursor、limit=10。结果 `{items,nextCursor}`，沿用 AdvertiserWire 或 AdWire，长 ID 的 Text 字段必须精确。服务端先限授权集合再按 ID 升序筛选分页；q 匹配完整 ID 或名称片段。筛选变化游标作废。无总数不展示总页数。游标失效主动回首批，删除末条回前批，不能自动换成全量查询。
+**缺授权分页。** 建议 `GET /api/advertiser/search` 和 `GET /api/advertiser/{advertiserId}/ad/search`，参数 q、status、review（仅广告）、cursor、limit=10。结果 `{items,nextCursor}`，沿用 AdvertiserWire 或 AdWire，长 ID 的 Text 字段必须精确。服务端先限授权集合再按 ID 升序筛选分页；q 匹配完整 ID 或名称片段。筛选变化游标作废。每页严格按 ID 递增，游标长度不超过 512。无总数不展示总页数。游标失效主动回首批，删除末条回前批，不能自动换成全量查询。
 
 ## I6 报表和实验版本
 

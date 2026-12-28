@@ -1,7 +1,8 @@
+import { catalogWrite } from './catalogWrites';
 import { http } from './client';
 import { ClientError } from './errors';
 import { exposureRequestOptions, type ExposureIdentity } from './exposure';
-import { assertReportIdentity } from './sandboxReconciliation';
+import { assertIdentity } from './scoped';
 import {
   advertiserId as exactId,
   normalizeAdvertiser,
@@ -28,6 +29,18 @@ import type {
   CreativeView,
 } from './types';
 
+function match<T extends object>(row: T, expected: Partial<T>): T {
+  for (const key of Object.keys(expected) as (keyof T)[]) {
+    if (expected[key] !== undefined && row[key] !== expected[key])
+      throw new ClientError('ADVERTISER_RESPONSE_INVALID');
+  }
+  return row;
+}
+
+function adResult(adId?: string, advertiserId?: string) {
+  return (row: AdWire) => match(normalizeAd(row), { adId, advertiserId });
+}
+
 // ===== 广告主 =====
 export async function listAdvertisers(): Promise<AdvertiserView[]> {
   const { data } = await http.get<AdvertiserWire[]>('/api/advertiser');
@@ -40,12 +53,24 @@ export async function getAdvertiser(id: string): Promise<AdvertiserView> {
   return row;
 }
 export async function createAdvertiser(req: AdvertiserUpsert): Promise<AdvertiserView> {
-  const { data } = await http.post<AdvertiserWire>('/api/advertiser', req);
-  return normalizeAdvertiser(data);
+  return catalogWrite({
+    action: '新建广告主',
+    owner: null,
+    method: 'post',
+    path: '/api/advertiser',
+    body: req,
+    decode: normalizeAdvertiser,
+  });
 }
 export async function updateAdvertiser(id: string, req: AdvertiserUpsert): Promise<AdvertiserView> {
-  const { data } = await http.put<AdvertiserWire>(`/api/advertiser/${exactId(id)}`, req);
-  return normalizeAdvertiser(data);
+  return catalogWrite({
+    action: '更新广告主',
+    owner: id,
+    method: 'put',
+    path: `/api/advertiser/${exactId(id)}`,
+    body: req,
+    decode: (row: AdvertiserWire) => match(normalizeAdvertiser(row), { advertiserId: id }),
+  });
 }
 export async function advertiserReport(
   id: string,
@@ -56,7 +81,7 @@ export async function advertiserReport(
     `/api/advertiser/${exactId(id)}/report`,
     exposureRequestOptions(identity, signal),
   );
-  await assertReportIdentity(identity, signal);
+  await assertIdentity(identity, signal);
   return data.map(normalizeReport);
 }
 
@@ -75,15 +100,24 @@ export async function getAd(adId: string): Promise<AdView> {
   return ad;
 }
 export async function createAd(advertiserId: string, req: AdUpsert): Promise<AdView> {
-  const { data } = await http.post<AdWire>(
-    `/api/advertiser/${exactId(advertiserId)}/ad`,
-    adInput(req),
-  );
-  return normalizeAd(data);
+  return catalogWrite({
+    action: '新建广告',
+    owner: advertiserId,
+    method: 'post',
+    path: `/api/advertiser/${exactId(advertiserId)}/ad`,
+    body: adInput(req),
+    decode: adResult(undefined, advertiserId),
+  });
 }
-export async function updateAd(adId: string, req: AdUpsert): Promise<AdView> {
-  const { data } = await http.put<AdWire>(`/api/advertiser/ad/${exactId(adId)}`, adInput(req));
-  return normalizeAd(data);
+export async function updateAd(adId: string, req: AdUpsert, owner?: string): Promise<AdView> {
+  return catalogWrite({
+    action: '编辑广告',
+    owner,
+    method: 'put',
+    path: `/api/advertiser/ad/${exactId(adId)}`,
+    body: adInput(req),
+    decode: adResult(adId, owner),
+  });
 }
 
 /** 表单字符串在发送前再验证；省略/null 保持原语义，0 只允许清除定向。 */
@@ -98,28 +132,50 @@ function adInput(req: AdUpsert): AdUpsert {
         : {}),
   };
 }
-export async function setAdStatus(adId: string, status: string): Promise<AdView> {
-  const { data } = await http.put<AdWire>(`/api/advertiser/ad/${exactId(adId)}/status`, null, {
+export async function setAdStatus(adId: string, status: string, owner?: string): Promise<AdView> {
+  return catalogWrite({
+    action: '变更广告状态',
+    owner,
+    method: 'put',
+    path: `/api/advertiser/ad/${exactId(adId)}/status`,
+    body: null,
     params: { status },
+    decode: adResult(adId, owner),
   });
-  return normalizeAd(data);
 }
 export async function reviewAd(
   adId: string,
   decision: 'approve' | 'reject',
   reason?: string,
+  owner?: string,
 ): Promise<AdView> {
-  const { data } = await http.post<AdWire>(`/api/advertiser/ad/${exactId(adId)}/review`, null, {
+  return catalogWrite({
+    action: decision === 'approve' ? '审核通过' : '审核驳回',
+    owner,
+    method: 'post',
+    path: `/api/advertiser/ad/${exactId(adId)}/review`,
+    body: null,
     params: { decision, reason: reason || undefined },
+    decode: adResult(adId, owner),
   });
-  return normalizeAd(data);
 }
-export async function submitReview(adId: string): Promise<AdView> {
-  const { data } = await http.post<AdWire>(`/api/advertiser/ad/${exactId(adId)}/submit-review`);
-  return normalizeAd(data);
+export async function submitReview(adId: string, owner?: string): Promise<AdView> {
+  return catalogWrite({
+    action: '重新送审',
+    owner,
+    method: 'post',
+    path: `/api/advertiser/ad/${exactId(adId)}/submit-review`,
+    decode: adResult(adId, owner),
+  });
 }
-export async function deleteAd(adId: string): Promise<void> {
-  await http.delete(`/api/advertiser/ad/${exactId(adId)}`);
+export async function deleteAd(adId: string, owner?: string): Promise<void> {
+  return catalogWrite({
+    action: '删除广告',
+    owner,
+    method: 'delete',
+    path: `/api/advertiser/ad/${exactId(adId)}`,
+    decode: () => undefined,
+  });
 }
 
 // ===== 创意 =====
@@ -127,19 +183,44 @@ export async function listCreatives(adId: string): Promise<CreativeView[]> {
   const { data } = await http.get<CreativeWire[]>(`/api/advertiser/ad/${exactId(adId)}/creative`);
   return data.map(normalizeCreative);
 }
-export async function createCreative(adId: string, req: CreativeUpsert): Promise<CreativeView> {
-  const { data } = await http.post<CreativeWire>(
-    `/api/advertiser/ad/${exactId(adId)}/creative`,
-    req,
-  );
-  return normalizeCreative(data);
+
+export async function createCreative(
+  adId: string,
+  req: CreativeUpsert,
+  owner?: string,
+): Promise<CreativeView> {
+  return catalogWrite({
+    action: '新建创意',
+    owner,
+    method: 'post',
+    path: `/api/advertiser/ad/${exactId(adId)}/creative`,
+    body: req,
+    decode: (row: CreativeWire) => match(normalizeCreative(row), { adId }),
+  });
 }
-export async function updateCreative(id: string, req: CreativeUpsert): Promise<CreativeView> {
-  const { data } = await http.put<CreativeWire>(`/api/advertiser/creative/${exactId(id)}`, req);
-  return normalizeCreative(data);
+export async function updateCreative(
+  id: string,
+  req: CreativeUpsert,
+  owner?: string,
+  adId?: string,
+): Promise<CreativeView> {
+  return catalogWrite({
+    action: '编辑创意',
+    owner,
+    method: 'put',
+    path: `/api/advertiser/creative/${exactId(id)}`,
+    body: req,
+    decode: (row: CreativeWire) => match(normalizeCreative(row), { creativeId: id, adId }),
+  });
 }
-export async function deleteCreative(id: string): Promise<void> {
-  await http.delete(`/api/advertiser/creative/${exactId(id)}`);
+export async function deleteCreative(id: string, owner?: string): Promise<void> {
+  return catalogWrite({
+    action: '删除创意',
+    owner,
+    method: 'delete',
+    path: `/api/advertiser/creative/${exactId(id)}`,
+    decode: () => undefined,
+  });
 }
 
 // ===== 竞价词 =====
@@ -147,16 +228,44 @@ export async function listBidwords(adId: string): Promise<BidwordView[]> {
   const { data } = await http.get<BidwordWire[]>(`/api/advertiser/ad/${exactId(adId)}/bidword`);
   return data.map(normalizeBidword);
 }
-export async function createBidword(adId: string, req: BidwordUpsert): Promise<BidwordView> {
-  const { data } = await http.post<BidwordWire>(`/api/advertiser/ad/${exactId(adId)}/bidword`, req);
-  return normalizeBidword(data);
+
+export async function createBidword(
+  adId: string,
+  req: BidwordUpsert,
+  owner?: string,
+): Promise<BidwordView> {
+  return catalogWrite({
+    action: '新建竞价词',
+    owner,
+    method: 'post',
+    path: `/api/advertiser/ad/${exactId(adId)}/bidword`,
+    body: req,
+    decode: (row: BidwordWire) => match(normalizeBidword(row), { adId }),
+  });
 }
-export async function updateBidword(id: string, req: BidwordUpsert): Promise<BidwordView> {
-  const { data } = await http.put<BidwordWire>(`/api/advertiser/bidword/${exactId(id)}`, req);
-  return normalizeBidword(data);
+export async function updateBidword(
+  id: string,
+  req: BidwordUpsert,
+  owner?: string,
+  adId?: string,
+): Promise<BidwordView> {
+  return catalogWrite({
+    action: '编辑竞价词',
+    owner,
+    method: 'put',
+    path: `/api/advertiser/bidword/${exactId(id)}`,
+    body: req,
+    decode: (row: BidwordWire) => match(normalizeBidword(row), { id: id, adId }),
+  });
 }
-export async function deleteBidword(id: string): Promise<void> {
-  await http.delete(`/api/advertiser/bidword/${exactId(id)}`);
+export async function deleteBidword(id: string, owner?: string): Promise<void> {
+  return catalogWrite({
+    action: '删除竞价词',
+    owner,
+    method: 'delete',
+    path: `/api/advertiser/bidword/${exactId(id)}`,
+    decode: () => undefined,
+  });
 }
 
 /** 从后端读取当前作用域的有效权限，缺字段不能默认开放写入口。 */

@@ -157,7 +157,7 @@ console/
 |vitals|仅在已获准采集的管理端文档按需计算浏览器体验。无发送权限时数据仅限本标签页|
 |experience-read、experience-send|统计读取、批量发送分离。发送另需 VITE_CONSOLE_BUILD（稳定版本，最长 48 位）和 VITE_EXPERIENCE_SAMPLE_RATE（0 至 1，默认 0），需先批准目的、采样率和保留期|
 |incidents、incident-actions|事件与日志读取。动作另需第二个键和服务端 allowedActions|
-|catalog-commands、catalog-writes、catalog-pages|目录原号回查、可靠写、授权分页。可靠写须有回查、服务端就绪声明及强制拒绝旧模式的保护|
+|catalog-commands、catalog-writes、catalog-pages|目录原号回查、可靠写、授权分页。独立启用 catalog-commands 仅能回查并停用目录写入。可靠写须有回查、服务端就绪声明及强制拒绝旧模式的保护|
 |experiment-history、experiment-versions、experiment-commands|按报告读取生效版本、版本编辑器与回查、条件提交。开启版本模式即停用原逐项写，停写可仅保留版本读取|
 
 本地默认构建执行 `npm run build`、`npm run test:e2e -- --workers=2`。`npm run test:e2e:extensions -- --workers=2` 使用独立目录和 4179 端口，开启契约测试配置，业务请求由浏览器测试拦截。切勿把测试构建部署为真实服务。回退先关闭上传和新提交，保留未决命令的只读核对渠道。
