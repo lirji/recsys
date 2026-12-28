@@ -191,7 +191,7 @@ export default function BidwordPanel({
         closable={!saving}
         maskClosable={!saving}
         onCancel={() => !saving && setOpen(false)}
-        destroyOnClose
+        destroyOnHidden
       >
         <Form form={form} layout="vertical" disabled={!canEdit || saving}>
           <Form.Item

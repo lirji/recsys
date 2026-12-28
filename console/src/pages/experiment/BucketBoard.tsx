@@ -262,7 +262,7 @@ function Ready(props: ReadyProps) {
       <Card size="small">
         <Space direction="vertical" size={12} style={{ width: '100%' }}>
           <Space wrap size={[16, 8]}>
-            <Segmented<ViewKey>
+            <Segmented<ViewKey> aria-label="分桶视图"
               value={view}
               onChange={(v) => setView(v)}
               options={['完整分桶', '层×变体汇总']}
@@ -271,7 +271,7 @@ function Ready(props: ReadyProps) {
               <>
                 <Space size={8}>
                   <Typography.Text type="secondary">排序</Typography.Text>
-                  <Segmented<SortKey>
+                  <Segmented<SortKey> aria-label="分桶排序"
                     value={sortKey}
                     onChange={(v) => setSortKey(v)}
                     options={
@@ -280,7 +280,7 @@ function Ready(props: ReadyProps) {
                   />
                 </Space>
                 <Space size={8}>
-                  <Switch disabled={!hasSig} checked={onlySig} onChange={setOnlySig} />
+                  <Switch aria-label="仅显著" disabled={!hasSig} checked={onlySig} onChange={setOnlySig} />
                   <Typography.Text type="secondary">仅显著</Typography.Text>
                 </Space>
               </>

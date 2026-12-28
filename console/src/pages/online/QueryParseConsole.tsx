@@ -40,7 +40,7 @@ export default function QueryParseConsole() {
         accent={ACCENTS.gsp}
         description="分词、意图、改写、向量化。"
       />
-      <Card size="small" bordered={false}>
+      <Card size="small" variant="borderless">
         <Space wrap>
           <DebugField label="查询词">
             <Input

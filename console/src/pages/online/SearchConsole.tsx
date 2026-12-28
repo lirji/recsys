@@ -109,7 +109,7 @@ function LegacySearchConsole() {
           </Space>
         }
       />
-      <Card size="small" bordered={false}>
+      <Card size="small" variant="borderless">
         <Space wrap>
           <DebugField label="查询词">
             <Input

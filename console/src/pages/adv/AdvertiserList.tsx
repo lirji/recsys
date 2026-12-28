@@ -63,6 +63,55 @@ export default function AdvertiserList() {
     }
   };
 
+  const budget = (r: AdvertiserView) => {
+    const known =
+      r.spentToday != null &&
+      Number.isFinite(r.spentToday) &&
+      r.remainingBudget != null &&
+      Number.isFinite(r.remainingBudget);
+    const pct =
+      known && r.dailyBudget > 0 ? Math.min(100, (r.spentToday! / r.dailyBudget) * 100) : 0;
+    return (
+      <Space direction="vertical" size={0} className="catalog-budget">
+        {known ? <Progress percent={Math.round(pct)} size="small" /> : null}
+        <span className="mono">
+          {formatBudgetEstimate(r.spentToday)} / 剩 {formatBudgetEstimate(r.remainingBudget)}
+        </span>
+      </Space>
+    );
+  };
+  const actions = (r: AdvertiserView) => (
+    <Space>
+      <Link {...list.origin(r.advertiserId)} to={`/advertiser/${r.advertiserId}/ads`}>
+        广告
+      </Link>
+      <Link {...list.origin(r.advertiserId)} to={`/advertiser/${r.advertiserId}/report`}>
+        报表
+      </Link>
+    </Space>
+  );
+
+  const compactColumns = [
+    {
+      title: '广告主与今日预算',
+      key: 'summary',
+      render: (_: unknown, r: AdvertiserView) => (
+        <div className="catalog-mobile">
+          <div className="catalog-links">
+            <Link {...list.origin(r.advertiserId)} to={`/advertiser/${r.advertiserId}`}>
+              <strong>{r.name || '查看广告主'}</strong>
+            </Link>
+            <StatusTag status={r.status} />
+          </div>
+          <span className="mono">ID {r.advertiserId}</span>
+          <div>日预算 {formatBudgetEstimate(r.dailyBudget)} 元</div>
+          <div className="action-note">今日消费 / 剩余（计数估计·元）</div>
+          {budget(r)}
+          {actions(r)}
+        </div>
+      ),
+    },
+  ];
   const columns = [
     {
       title: 'ID',
@@ -94,38 +143,13 @@ export default function AdvertiserList() {
       title: '今日消费 / 剩余（计数估计·元）',
       key: 'budget',
       width: 220,
-      render: (_: unknown, r: AdvertiserView) => {
-        const known =
-          r.spentToday != null &&
-          Number.isFinite(r.spentToday) &&
-          r.remainingBudget != null &&
-          Number.isFinite(r.remainingBudget);
-        const pct =
-          known && r.dailyBudget > 0 ? Math.min(100, (r.spentToday! / r.dailyBudget) * 100) : 0;
-        return (
-          <Space direction="vertical" size={0} style={{ width: 200 }}>
-            {known ? <Progress percent={Math.round(pct)} size="small" /> : null}
-            <span className="mono" style={{ fontSize: 12, color: '#888' }}>
-              {formatBudgetEstimate(r.spentToday)} / 剩 {formatBudgetEstimate(r.remainingBudget)}
-            </span>
-          </Space>
-        );
-      },
+      render: (_: unknown, r: AdvertiserView) => budget(r),
     },
     {
       title: '操作',
       key: 'act',
       width: 160,
-      render: (_: unknown, r: AdvertiserView) => (
-        <Space>
-          <Link {...list.origin(r.advertiserId)} to={`/advertiser/${r.advertiserId}/ads`}>
-            广告
-          </Link>
-          <Link {...list.origin(r.advertiserId)} to={`/advertiser/${r.advertiserId}/report`}>
-            报表
-          </Link>
-        </Space>
-      ),
+      render: (_: unknown, r: AdvertiserView) => actions(r),
     },
   ];
 
@@ -161,10 +185,10 @@ export default function AdvertiserList() {
               rowKey="advertiserId"
               size="small"
               loading={query.isLoading}
-              columns={columns}
+              columns={list.compact ? compactColumns : columns}
               dataSource={list.rows}
               pagination={list.pagination}
-              scroll={{ x: 800 }}
+              scroll={list.compact ? undefined : { x: 800 }}
             />
           </div>
         )}
@@ -179,7 +203,7 @@ export default function AdvertiserList() {
           closable={!createMut.isPending}
           maskClosable={!createMut.isPending}
           onCancel={() => !createMut.isPending && setOpen(false)}
-          destroyOnClose
+          destroyOnHidden
         >
           <Form
             form={form}

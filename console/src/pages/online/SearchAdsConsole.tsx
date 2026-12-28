@@ -7,6 +7,7 @@ import { useQuery } from '@tanstack/react-query';
 import {
   Button,
   Card,
+  Grid,
   Input,
   InputNumber,
   Modal,
@@ -131,78 +132,104 @@ function LegacySearchAdsConsole() {
     setDrawerOpen(false);
   };
 
-  const columns: ColumnsType<SponsoredAd> = [
-    { title: '位次', dataIndex: 'position', width: 56, render: (p: number) => <b>{p}</b> },
-    {
-      title: '广告',
-      key: 'ad',
-      render: (_, r) => {
-        const ids = [
-          formatId(r.adId) && `ad ${formatId(r.adId)}`,
-          formatId(r.advertiserId) && `广告主 ${formatId(r.advertiserId)}`,
-          formatId(r.creativeId) && `创意 ${formatId(r.creativeId)}`,
-        ].filter(Boolean);
-        return (
+  const adInfo = (r: SponsoredAd) => {
+    const ids = [
+      formatId(r.adId) && `ad ${formatId(r.adId)}`,
+      formatId(r.advertiserId) && `广告主 ${formatId(r.advertiserId)}`,
+      formatId(r.creativeId) && `创意 ${formatId(r.creativeId)}`,
+    ].filter(Boolean);
+    return (
+      <div>
+        <Space size={6} wrap>
+          <Typography.Text strong>{r.title || `#${r.itemId}`}</Typography.Text>
+          {r.bidType ? <Tag>{r.bidType}</Tag> : null}
+        </Space>
+        {ids.length ? (
           <div>
-            <Space size={6} wrap>
-              <Typography.Text strong>{r.title || `#${r.itemId}`}</Typography.Text>
-              {r.bidType ? <Tag>{r.bidType}</Tag> : null}
-            </Space>
-            {ids.length ? (
+            <Typography.Text type="secondary" className="mono action-note">
+              {ids.join(' · ')}
+            </Typography.Text>
+          </div>
+        ) : null}
+      </div>
+    );
+  };
+  const actions = (r: SponsoredAd) => (
+    <AdActions
+      ad={r}
+      userId={applied.userId}
+      requestId={requestId}
+      disabled={dirty || query.isFetching || query.data?.userId !== applied.userId}
+    />
+  );
+
+  const compact = Grid.useBreakpoint().md === false;
+  const columns: ColumnsType<SponsoredAd> = compact
+    ? [
+        {
+          title: '广告与排序分',
+          key: 'money',
+          sorter: (a, b) => b.ecpm - a.ecpm,
+          render: (_, r) => (
+            <div className="catalog-mobile">
+              <Space wrap>
+                <b>第 {r.position} 位</b>
+                <Tag color={channelColor(r.channel)}>{r.channel}</Tag>
+              </Space>
+              {adInfo(r)}
+              <span className="mono">排序分 {fmt(r.ecpm)}</span>
+              <strong>
+                计价单价 {fmt(r.chargedPrice)} {adPriceUnit(r.bidType)}
+              </strong>
+              {actions(r)}
+            </div>
+          ),
+        },
+      ]
+    : [
+        { title: '位次', dataIndex: 'position', width: 56, render: (p: number) => <b>{p}</b> },
+        {
+          title: '广告',
+          key: 'ad',
+          render: (_, r) => adInfo(r),
+        },
+        {
+          title: '通道',
+          dataIndex: 'channel',
+          width: 110,
+          render: (c: string) => <Tag color={channelColor(c)}>{c}</Tag>,
+        },
+        {
+          title: (
+            <Tooltip title="eCPM 是排序分；计价单价是竞价报价，实际消费需查询账本">
+              排序分 / 计价单价
+            </Tooltip>
+          ),
+          key: 'money',
+          width: 130,
+          render: (_, r) => (
+            <div>
+              <span className="mono">{fmt(r.ecpm)}</span>
               <div>
-                <Typography.Text type="secondary" className="mono" style={{ fontSize: 12 }}>
-                  {ids.join(' · ')}
+                <Typography.Text strong style={{ color: BRAND }} className="mono">
+                  {fmt(r.chargedPrice)}
+                </Typography.Text>
+                <Typography.Text type="secondary" style={{ fontSize: 11 }}>
+                  {' '}
+                  {adPriceUnit(r.bidType)}
                 </Typography.Text>
               </div>
-            ) : null}
-          </div>
-        );
-      },
-    },
-    {
-      title: '通道',
-      dataIndex: 'channel',
-      width: 110,
-      render: (c: string) => <Tag color={channelColor(c)}>{c}</Tag>,
-    },
-    {
-      title: (
-        <Tooltip title="eCPM 是排序分；计价单价是竞价报价，实际消费需查询账本">
-          排序分 / 计价单价
-        </Tooltip>
-      ),
-      key: 'money',
-      width: 130,
-      render: (_, r) => (
-        <div>
-          <span className="mono">{fmt(r.ecpm)}</span>
-          <div>
-            <Typography.Text strong style={{ color: BRAND }} className="mono">
-              {fmt(r.chargedPrice)}
-            </Typography.Text>
-            <Typography.Text type="secondary" style={{ fontSize: 11 }}>
-              {' '}
-              {adPriceUnit(r.bidType)}
-            </Typography.Text>
-          </div>
-        </div>
-      ),
-      sorter: (a, b) => b.ecpm - a.ecpm,
-    },
-    {
-      title: '模拟',
-      key: 'act',
-      width: 200,
-      render: (_, r) => (
-        <AdActions
-          ad={r}
-          userId={applied.userId}
-          requestId={requestId}
-          disabled={dirty || query.isFetching || query.data?.userId !== applied.userId}
-        />
-      ),
-    },
-  ];
+            </div>
+          ),
+          sorter: (a, b) => b.ecpm - a.ecpm,
+        },
+        {
+          title: '模拟',
+          key: 'act',
+          width: 200,
+          render: (_, r) => actions(r),
+        },
+      ];
 
   return (
     <Space direction="vertical" size={16} style={{ width: '100%' }}>
@@ -221,7 +248,7 @@ function LegacySearchAdsConsole() {
           </Space>
         }
       />
-      <Card size="small" bordered={false}>
+      <Card size="small" variant="borderless">
         <Space wrap>
           <DebugField label="查询词">
             <Input
@@ -270,7 +297,7 @@ function LegacySearchAdsConsole() {
             dataSource={ads}
             loading={query.isFetching}
             pagination={false}
-            scroll={{ x: 720 }}
+            scroll={compact ? undefined : { x: 720 }}
             locale={{
               emptyText: (
                 <EmptyState

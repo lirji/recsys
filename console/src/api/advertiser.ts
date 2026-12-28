@@ -35,7 +35,9 @@ export async function listAdvertisers(): Promise<AdvertiserView[]> {
 }
 export async function getAdvertiser(id: string): Promise<AdvertiserView> {
   const { data } = await http.get<AdvertiserWire>(`/api/advertiser/${exactId(id)}`);
-  return normalizeAdvertiser(data);
+  const row = normalizeAdvertiser(data);
+  if (row.advertiserId !== id) throw new ClientError('ADVERTISER_RESPONSE_INVALID');
+  return row;
 }
 export async function createAdvertiser(req: AdvertiserUpsert): Promise<AdvertiserView> {
   const { data } = await http.post<AdvertiserWire>('/api/advertiser', req);
@@ -61,11 +63,16 @@ export async function advertiserReport(
 // ===== 广告 =====
 export async function listAds(advertiserId: string): Promise<AdView[]> {
   const { data } = await http.get<AdWire[]>(`/api/advertiser/${exactId(advertiserId)}/ad`);
-  return data.map(normalizeAd);
+  const rows = data.map(normalizeAd);
+  if (rows.some((row) => row.advertiserId !== advertiserId))
+    throw new ClientError('ADVERTISER_RESPONSE_INVALID');
+  return rows;
 }
 export async function getAd(adId: string): Promise<AdView> {
   const { data } = await http.get<AdWire>(`/api/advertiser/ad/${exactId(adId)}`);
-  return normalizeAd(data);
+  const ad = normalizeAd(data);
+  if (ad.adId !== adId) throw new ClientError('ADVERTISER_RESPONSE_INVALID');
+  return ad;
 }
 export async function createAd(advertiserId: string, req: AdUpsert): Promise<AdView> {
   const { data } = await http.post<AdWire>(

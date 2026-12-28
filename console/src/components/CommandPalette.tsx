@@ -109,7 +109,7 @@ export default function CommandPalette() {
       footer={null}
       closable
       centered
-      destroyOnClose
+      destroyOnHidden
       width={560}
       styles={{ body: { padding: 0 }, header: { padding: '14px 20px 0', marginBottom: 0 } }}
       title="命令面板"

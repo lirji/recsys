@@ -93,7 +93,7 @@ export default function RecallLab() {
         extra={query.data ? <TracePanel traceId={query.data.traceId} raw={query.data} /> : null}
       />
 
-      <Card size="small" bordered={false}>
+      <Card size="small" variant="borderless">
         <Space wrap size={[16, 8]}>
           <DebugField label="条数">
             <InputNumber

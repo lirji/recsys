@@ -18,7 +18,8 @@ import {
   Select,
   Space,
 } from 'antd';
-import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
+import { useCatalogOrigin } from '../../components/adv/useCatalogOrigin';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import { getAdvertiser, updateAdvertiser } from '../../api/advertiser';
 import { queryKeys } from '../../api/queryKeys';
 import { toApiError } from '../../api/client';
@@ -31,7 +32,6 @@ import { formatBudgetEstimate } from '../../utils/adPricing';
 
 export default function AdvertiserDetail() {
   const { id } = useParams();
-  const { state } = useLocation();
   const navigate = useNavigate();
   const advertiserId = id ?? '';
   const { message } = App.useApp();
@@ -42,6 +42,7 @@ export default function AdvertiserDetail() {
     queryKey: queryKeys.advertiser(advertiserId),
     queryFn: () => getAdvertiser(advertiserId),
   });
+  const nav = useCatalogOrigin(!!query.data);
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [form] = Form.useForm<AdvertiserUpsert>();
@@ -99,7 +100,7 @@ export default function AdvertiserDetail() {
     <Space direction="vertical" size={16} style={{ width: '100%' }}>
       <PageHeader
         extra={
-          state?.catalog === '/advertiser' ? (
+          nav.source === '/advertiser' ? (
             <Button onClick={() => navigate(-1)}>返回广告主列表</Button>
           ) : (
             <Link to="/advertiser">广告主列表</Link>
@@ -114,13 +115,15 @@ export default function AdvertiserDetail() {
       <Card
         title={`广告主 #${a.advertiserId}`}
         extra={
-          <Space>
-            <Link to={`/advertiser/${advertiserId}/ads`}>
-              <Button>广告列表</Button>
-            </Link>
-            <Link to={`/advertiser/${advertiserId}/report`}>
-              <Button>投放报表</Button>
-            </Link>
+          <Space wrap>
+            <div ref={nav.root} className="catalog-links">
+              <Link {...nav.origin(advertiserId)} to={`/advertiser/${advertiserId}/ads`}>
+                广告列表
+              </Link>
+              <Link {...nav.origin(advertiserId)} to={`/advertiser/${advertiserId}/report`}>
+                投放报表
+              </Link>
+            </div>
             <Button
               type="primary"
               disabled={!access.can('manageAdvertiser') || saving}

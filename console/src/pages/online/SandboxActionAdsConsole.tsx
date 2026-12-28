@@ -435,7 +435,7 @@ function ActionPage({ mode }: { mode: ActionMode }) {
         onCancel={() => setConversionItem(null)}
         footer={null}
         width={640}
-        destroyOnClose
+        destroyOnHidden
       >
         {conversionItem && (
           <ConversionActorScope>

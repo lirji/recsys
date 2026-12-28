@@ -69,7 +69,7 @@ function LegacyFeedConsole() {
         accent={ACCENTS.rerank}
         description="自然结果与广告按位次混排。"
       />
-      <Card size="small" bordered={false}>
+      <Card size="small" variant="borderless">
         <Space wrap>
           <DebugField label="条数">
             <InputNumber

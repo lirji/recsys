@@ -1,8 +1,10 @@
 import { useEffect, useMemo } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Alert, Button, Card, Space, Table } from 'antd';
+import { Alert, Button, Card, Grid, Space, Table } from 'antd';
 import { BarChartOutlined, LineChartOutlined } from '@ant-design/icons';
 import { ChartSkeleton } from '../../components/Skeletons';
+import { useCatalogOrigin } from '../../components/adv/useCatalogOrigin';
+import CatalogParent from '../../components/adv/CatalogParent';
 import { Link, useParams } from 'react-router-dom';
 import { advertiserReport } from '../../api/advertiser';
 import { toApiError } from '../../api/client';
@@ -19,11 +21,13 @@ import type { ExposureIdentity } from '../../api/exposure';
 export default function AdvertiserReport() {
   const { id } = useParams();
   const advertiserId = id ?? '';
-  const identity = useAdvertiserReportIdentity();
+  const { identity, failed, retry } = useAdvertiserReportIdentity();
+  const { source } = useCatalogOrigin(false);
   return (
     <Space direction="vertical" size={16} style={{ width: '100%', minWidth: 0 }}>
       <PageHeader
         title="广告主投放报表"
+        extra={<CatalogParent source={source} owner={advertiserId} />}
         description={
           <span style={{ overflowWrap: 'anywhere' }}>
             广告主 #{advertiserId} · 账户日资金与历史事件统计分别展示
@@ -31,14 +35,25 @@ export default function AdvertiserReport() {
         }
         accent={ACCENTS.gsp}
       />
-      {SANDBOX_RECONCILIATION_ENABLED && (
-        <SandboxBillingReportPanel
-          key={advertiserId}
-          advertiserId={advertiserId}
-          identity={identity}
+      {failed ? (
+        <Alert
+          showIcon
+          type="warning"
+          message="无法确认报表身份，未读取账户数据"
+          action={<Button onClick={retry}>重试身份确认</Button>}
         />
+      ) : (
+        <>
+          {SANDBOX_RECONCILIATION_ENABLED && (
+            <SandboxBillingReportPanel
+              key={advertiserId}
+              advertiserId={advertiserId}
+              identity={identity}
+            />
+          )}
+          <LegacyAdvertiserReport advertiserId={advertiserId} identity={identity} />
+        </>
       )}
-      <LegacyAdvertiserReport advertiserId={advertiserId} identity={identity} />
     </Space>
   );
 }
@@ -68,16 +83,46 @@ function LegacyAdvertiserReport({
     if (query.isError && [401, 403].includes(toApiError(query.error).status ?? 0))
       client.removeQueries({ queryKey, exact: true });
   }, [query.isError, query.error, queryKey, client]);
+  const { md } = Grid.useBreakpoint();
+  const nav = useCatalogOrigin(query.isSuccess && !query.isFetching && md !== undefined);
   const rows: AdReportRow[] = query.data ?? [];
 
   const labels = rows.map((r) => r.title || `#${r.adId}`);
 
+  const compactColumns = [
+    {
+      title: '广告与历史事件',
+      key: 'summary',
+      render: (_: unknown, r: AdReportRow) => (
+        <div className="catalog-mobile">
+          <Link {...nav.origin(r.adId)} to={`/advertiser/ad/${r.adId}`}>
+            <strong>
+              {r.title || '广告详情'} · {r.adId}
+            </strong>
+          </Link>
+          <span>
+            曝光 {r.impressions} · 点击 {r.clicks} · 转化 {r.conversions}
+          </span>
+          <span>
+            花费 {r.spend?.toFixed(2)} · eCPM {r.ecpm?.toFixed(2)}
+          </span>
+          <span>
+            CTR {(r.ctr * 100).toFixed(2)}% · CVR {(r.cvr * 100).toFixed(2)}%
+          </span>
+        </div>
+      ),
+    },
+  ];
   const columns = [
     {
       title: 'adId',
       dataIndex: 'adId',
       width: 160,
-      render: (id: string) => <Link to={`/advertiser/ad/${id}`}>{id}</Link>,
+      render: (id: string) => (
+        <Link {...nav.origin(id)} to={`/advertiser/ad/${id}`}>
+          {id}
+        </Link>
+      ),
     },
     { title: '标题', dataIndex: 'title', ellipsis: true },
     { title: '曝光', dataIndex: 'impressions', width: 90 },
@@ -125,14 +170,16 @@ function LegacyAdvertiserReport({
         description="来源为全期 ad_event 聚合，花费沿用旧事件估计口径；没有提供全局消息水位。账户日资金请以单独的 Sandbox 快照为准。"
       />
       <Card title="历史事件统计（全期）" style={{ borderLeft: `3px solid ${ACCENTS.gsp}` }}>
-        <Table<AdReportRow>
-          rowKey="adId"
-          size="small"
-          columns={columns}
-          dataSource={rows}
-          pagination={false}
-          scroll={{ x: 850 }}
-        />
+        <div ref={nav.root}>
+          <Table<AdReportRow>
+            rowKey="adId"
+            size="small"
+            columns={md === false ? compactColumns : columns}
+            dataSource={rows}
+            pagination={false}
+            scroll={md === false ? undefined : { x: 850 }}
+          />
+        </div>
       </Card>
       {rows.length > 0 ? (
         <>

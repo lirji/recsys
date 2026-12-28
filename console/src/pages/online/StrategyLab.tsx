@@ -169,6 +169,7 @@ export default function StrategyLab() {
       <>
         <span style={{ fontSize: 13, color: '#6b7280' }}>{label}</span>
         <Select
+          aria-label={`方案 ${side} ${label}`}
           value={value}
           onChange={onChange}
           style={{ width: '100%' }}
@@ -237,7 +238,7 @@ export default function StrategyLab() {
         description="同一用户与查询下,并排对比两套排序×重排。"
       />
 
-      <Card size="small" bordered={false}>
+      <Card size="small" variant="borderless">
         <Space wrap size={[16, 8]}>
           <DebugField label="条数">
             <InputNumber

@@ -40,11 +40,10 @@ export default function BanditViz({ table }: { table: ReportTable }) {
         {objs.length > 0 ? (
           <Table
             size="small"
-            rowKey={(_, i) => String(i)}
             pagination={false}
-            dataSource={objs}
+            dataSource={objs.map((values, key) => ({ key, values }))}
             scroll={{ x: 'max-content' }}
-            columns={table.columns.map((c) => ({ title: c, dataIndex: c }))}
+            columns={table.columns.map((c) => ({ title: c, dataIndex: ['values', c] }))}
           />
         ) : (
           <CsvTable table={table} />

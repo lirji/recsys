@@ -130,7 +130,7 @@ export default function User360() {
         accent={ACCENTS.rank}
         description="单用户全景:静态画像 + 行为聚合 + 向量存在性 + 在线实时态(Redis)。只读聚合,DB/Redis 挂则对应部分降级。"
       />
-      <Card size="small" bordered={false}>
+      <Card size="small" variant="borderless">
         <Space wrap>
           <span>userId</span>
           <InputNumber
@@ -320,8 +320,10 @@ export default function User360() {
             ) : (
               <Table<UserBehaviorRow>
                 size="small"
-                rowKey={(r, i) => `${r.itemId}-${r.ts}-${i}`}
-                dataSource={view.recentBehavior}
+                dataSource={view.recentBehavior.map((row, index) => ({
+                  ...row,
+                  key: `${row.itemId}-${row.ts}-${index}`,
+                }))}
                 columns={columns}
                 pagination={{ pageSize: 10, size: 'small' }}
                 scroll={{ x: 720 }}

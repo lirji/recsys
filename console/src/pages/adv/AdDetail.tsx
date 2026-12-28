@@ -16,7 +16,8 @@ import {
   Tag,
 } from 'antd';
 import { PictureOutlined, SafetyCertificateOutlined, TagsOutlined } from '@ant-design/icons';
-import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
+import { useCatalogOrigin } from '../../components/adv/useCatalogOrigin';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   deleteAd,
   getAd,
@@ -42,7 +43,7 @@ export default function AdDetail() {
   const { adId = '' } = useParams();
   const { message } = App.useApp();
   const navigate = useNavigate();
-  const { state } = useLocation();
+  const { source } = useCatalogOrigin(false);
   const client = useQueryClient();
   const query = useQuery({ queryKey: queryKeys.ad(adId), queryFn: () => getAd(adId) });
   const ad = query.data;
@@ -70,7 +71,7 @@ export default function AdDetail() {
       if (deleted) {
         const path = `/advertiser/${ad!.advertiserId}/ads`;
         client.removeQueries({ queryKey: queryKeys.ad(adId), exact: true });
-        if (state?.catalog === path) navigate(-1);
+        if (source === path || source === `/advertiser/${ad!.advertiserId}/report`) navigate(-1);
         else navigate(path, { replace: true });
       } else await client.invalidateQueries({ queryKey: queryKeys.ad(adId) });
       await client.invalidateQueries({ queryKey: queryKeys.ads(ad!.advertiserId) });
@@ -138,7 +139,9 @@ export default function AdDetail() {
         title={`广告 #${ad.adId}`}
         accent={ACCENTS.ad}
         extra={
-          state?.catalog === `/advertiser/${ad.advertiserId}/ads` ? (
+          source === `/advertiser/${ad.advertiserId}/report` ? (
+            <Button onClick={() => navigate(-1)}>返回投放报表</Button>
+          ) : source === `/advertiser/${ad.advertiserId}/ads` ? (
             <Button onClick={() => navigate(-1)}>返回广告列表</Button>
           ) : (
             <Link to={`/advertiser/${ad.advertiserId}/ads`}>广告列表</Link>

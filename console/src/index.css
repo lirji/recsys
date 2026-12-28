@@ -320,3 +320,10 @@ body {
 @media (max-width: 767.98px) {
   .interest-editor .ant-btn, .action-note .ant-btn { min-height: var(--control-touch); }
 }
+.catalog-links { display: flex; align-items: center; gap: var(--gap-group); flex-wrap: wrap; }
+.catalog-budget { width: 100%; color: var(--secondary); font-size: var(--font-caption); }
+.catalog-mobile { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--gap-control); overflow-wrap: anywhere; }
+.catalog-mobile .ant-tag { white-space: normal; max-width: 100%; }
+.catalog-mobile > .mono { color: var(--secondary); font-size: var(--font-caption); }
+.catalog-mobile a, .catalog-mobile .ant-btn, .catalog-links a { display: inline-flex; align-items: center; min-height: var(--control-touch); }
+.catalog-mobile a { padding-inline-end: var(--gap-control); }

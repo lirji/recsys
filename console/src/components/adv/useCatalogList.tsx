@@ -1,8 +1,8 @@
-import { useEffect, useRef } from 'react';
-import { Button, Input, Select, Space, Typography } from 'antd';
+import { useEffect } from 'react';
+import { Button, Grid, Input, Select, Space, Typography } from 'antd';
 import { useLocation, useSearchParams } from 'react-router-dom';
 import type { AdView, AdvertiserView } from '../../api/types';
-import { onExposureRevoked } from '../../exposure/identity';
+import { useCatalogOrigin } from './useCatalogOrigin';
 
 const states = [
   { value: '', label: '全部状态' },
@@ -16,11 +16,6 @@ const reviews = [
   { value: 'rejected', label: '已驳回' },
   { value: 'unknown', label: '审核未知' },
 ];
-let returning: { key: string; id: string } | undefined;
-onExposureRevoked(() => {
-  returning = undefined;
-});
-
 /** 过滤只覆盖服务端返回的授权集合。URL 保留条件，行定位只在当前会话内存保留。 */
 export function useCatalogList<T extends AdView | AdvertiserView>(
   data: T[] | undefined,
@@ -28,7 +23,8 @@ export function useCatalogList<T extends AdView | AdvertiserView>(
 ) {
   const [search, setSearch] = useSearchParams();
   const location = useLocation();
-  const root = useRef<HTMLDivElement>(null);
+  const { md } = Grid.useBreakpoint();
+  const nav = useCatalogOrigin(!!data && md !== undefined);
   const text = search.get('q') ?? '';
   const status = search.get('status') ?? '';
   const review = ads ? (search.get('review') ?? '') : '';
@@ -56,28 +52,16 @@ export function useCatalogList<T extends AdView | AdvertiserView>(
     if (key !== 'page') next.delete('page');
     if (v) next.set(key, v);
     else next.delete(key);
-    setSearch(next, { replace: true });
+    setSearch(next, { replace: true, state: location.state });
   };
   useEffect(() => {
     if (!data) return;
     if (search.has('page') && raw !== current) {
       const next = new URLSearchParams(search);
       next.set('page', String(current));
-      setSearch(next, { replace: true });
+      setSearch(next, { replace: true, state: location.state });
     }
-    if (returning?.key === location.key) {
-      const id = returning.id;
-      returning = undefined;
-      const row = root.current?.querySelector<HTMLAnchorElement>(`[data-row-key="${id}"] a`);
-      (row ?? root.current?.querySelector('input'))?.focus();
-    }
-  }, [data, location.key, current, raw, search, setSearch]);
-  const origin = (id: string) => ({
-    state: { catalog: location.pathname },
-    onClick: () => {
-      returning = { key: location.key, id };
-    },
-  });
+  }, [data, location.state, current, raw, search, setSearch]);
   const toolbar = (
     <div className="catalog-filter">
       <Space wrap>
@@ -103,7 +87,7 @@ export function useCatalogList<T extends AdView | AdvertiserView>(
           />
         )}
         <Button
-          onClick={() => setSearch({}, { replace: true })}
+          onClick={() => setSearch({}, { replace: true, state: location.state })}
           disabled={!text && !status && !review && current === 1}
         >
           重置
@@ -115,8 +99,8 @@ export function useCatalogList<T extends AdView | AdvertiserView>(
     </div>
   );
   return {
-    root,
-    origin,
+    ...nav,
+    compact: md === false,
     rows,
     toolbar,
     pagination: {

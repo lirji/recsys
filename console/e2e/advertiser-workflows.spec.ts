@@ -223,3 +223,92 @@ test('重复标题的列表返回保留过滤条件、页码和行焦点', async
   await expect(page.getByText(/匹配 1 条/)).toBeVisible();
   expect(new URL(page.url()).searchParams.has('page')).toBe(false);
 });
+for (const width of [390, 1440]) {
+  test(`${width} 宽从广告主到广告再连续返回，两次恢复精确原行`, async ({ page }) => {
+    await fixture(page);
+    await page.setViewportSize({ width, height: 844 });
+    const group = Array.from({ length: 11 }, (_, i) => ({
+      advertiserId: i === 10 ? 1 : i + 2,
+      name: '同名账户',
+      status: 'active',
+      dailyBudget: 100,
+      spentToday: 0,
+      remainingBudget: 100,
+    }));
+    await page.route('**/api/advertiser', (r) => r.fulfill({ json: group }));
+    const items = Array.from({ length: 10 }, (_, i) => ({
+      ...ad(),
+      adId: i + 2,
+      adIdText: String(i + 2),
+    }));
+    await page.route('**/api/advertiser/1/ad', (r) => r.fulfill({ json: [...items, ad()] }));
+    await page.goto('/advertiser?q=同名账户&page=2');
+    const entry = page.getByRole('link', { name: '广告', exact: true });
+    await entry.press('Enter');
+    await page.getByLabel('查找记录').fill('审核中');
+    await page.locator('.ant-pagination-item-2').click();
+    const target = page.getByRole('link', { name: '审核中的广告' });
+    await target.press('Enter');
+    await page.getByRole('button', { name: '返回广告列表' }).click();
+    await expect(page.locator(`[data-row-key="${id}"] a`).first()).toBeFocused();
+    expect(new URL(page.url()).searchParams.get('page')).toBe('2');
+    await page.getByRole('button', { name: '返回广告主列表' }).click();
+    await expect(entry).toBeFocused();
+    await expect(page.getByLabel('查找记录')).toHaveValue('同名账户');
+    expect(new URL(page.url()).searchParams.get('page')).toBe('2');
+    await expect
+      .poll(() =>
+        entry.evaluate((el) => {
+          const rect = el.getBoundingClientRect();
+          return el.contains(
+            document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2),
+          );
+        }),
+      )
+      .toBe(true);
+    if (width === 390) {
+      await expect(page.locator('.catalog-mobile')).toHaveCount(1);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+    }
+  });
+}
+
+test('投放报表有独立返回路径，无效凭据给出恢复入口', async ({ page }) => {
+  await fixture(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  let reads = 0;
+  await page.route('**/api/advertiser/1/report', (r) => {
+    reads++;
+    return r.fulfill({
+      json: [
+        {
+          adIdText: id,
+          title: '历史广告',
+          impressions: 80,
+          clicks: 5,
+          conversions: 1,
+          spend: 2,
+          ctr: 0.0625,
+          cvr: 0.2,
+          ecpm: 25,
+        },
+      ],
+    });
+  });
+  await page.goto('/advertiser/1/report');
+  await expect(page.getByText('无法确认报表身份，未读取账户数据')).toBeVisible();
+  expect(reads).toBe(0);
+  await page.evaluate(() =>
+    localStorage.setItem(
+      'recsys_token',
+      'test.' + btoa(JSON.stringify({ sub: 'operator', iss: 'fixture' })) + '.local',
+    ),
+  );
+  await page.getByRole('button', { name: '重试身份确认' }).click();
+  const link = page.getByRole('link', { name: /历史广告/ });
+  await link.click();
+  await page.getByRole('button', { name: '返回投放报表' }).click();
+  await expect(link).toBeFocused();
+  await expect(page.locator('.catalog-mobile')).toContainText(id);
+  expect(reads).toBe(2);
+});

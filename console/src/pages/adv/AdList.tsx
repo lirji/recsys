@@ -5,6 +5,7 @@ import PermissionNotice from '../../components/adv/PermissionNotice';
 import { useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { App, Alert, Button, Card, Form, Input, InputNumber, Modal, Space, Table, Tag } from 'antd';
+import CatalogParent from '../../components/adv/CatalogParent';
 import { Link, useParams } from 'react-router-dom';
 import { createAd, listAds } from '../../api/advertiser';
 import { queryKeys } from '../../api/queryKeys';
@@ -56,6 +57,32 @@ export default function AdList() {
     }
   };
 
+  const compactColumns = [
+    {
+      title: '广告与审核状态',
+      key: 'summary',
+      render: (_: unknown, r: AdView) => (
+        <div className="catalog-mobile">
+          <Link {...list.origin(r.adId)} to={`/advertiser/ad/${r.adId}`}>
+            <strong>{r.title || `#${r.itemId}`}</strong>
+          </Link>
+          <span className="mono">ID {r.adId}</span>
+          <Space wrap>
+            <StatusTag status={r.status} />
+            <ReviewStatusTag status={r.reviewStatus} />
+            <Tag>{r.optimizationType}</Tag>
+          </Space>
+          {r.audienceId && <span>人群 {r.audienceId}</span>}
+          <span>
+            质量度 {r.qualityScore?.toFixed(3) ?? '—'} · 向量{r.hasEmbedding ? '有' : '无'}
+          </span>
+          <span>
+            竞价词 {r.bidwords.length} · 创意 {r.creatives.length}
+          </span>
+        </div>
+      ),
+    },
+  ];
   const columns = [
     {
       title: 'adId',
@@ -125,13 +152,16 @@ export default function AdList() {
         title={`广告主 #${advertiserId} 的广告`}
         accent={ACCENTS.ad}
         extra={
-          <Button
-            type="primary"
-            disabled={!access.can('editAds') || createMut.isPending}
-            onClick={() => setOpen(true)}
-          >
-            新建广告
-          </Button>
+          <Space wrap>
+            <CatalogParent source={list.source} owner={advertiserId} />
+            <Button
+              type="primary"
+              disabled={!access.can('editAds') || createMut.isPending}
+              onClick={() => setOpen(true)}
+            >
+              新建广告
+            </Button>
+          </Space>
         }
       />
       <PermissionNotice access={access} />
@@ -150,10 +180,10 @@ export default function AdList() {
               rowKey="adId"
               size="small"
               loading={query.isLoading}
-              columns={columns}
+              columns={list.compact ? compactColumns : columns}
               dataSource={list.rows}
               pagination={list.pagination}
-              scroll={{ x: 880 }}
+              scroll={list.compact ? undefined : { x: 880 }}
             />
           </div>
         )}
@@ -169,7 +199,7 @@ export default function AdList() {
         closable={!createMut.isPending}
         maskClosable={!createMut.isPending}
         onCancel={() => !createMut.isPending && setOpen(false)}
-        destroyOnClose
+        destroyOnHidden
       >
         <Form
           form={form}

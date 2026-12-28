@@ -145,6 +145,7 @@ function CategoryReports({ category }: { category: string }) {
         >
           <Space direction="vertical" size={12} style={{ width: '100%' }}>
             <Select
+              aria-label="趋势对比文件"
               mode="multiple"
               allowClear
               style={{ width: '100%' }}

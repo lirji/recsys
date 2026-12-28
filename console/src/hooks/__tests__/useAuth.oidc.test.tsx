@@ -159,6 +159,7 @@ describe('AuthProvider(oidc 模式)', () => {
 
   it('signIn(legacy 专用)在 oidc 模式下直接抛(契约防误用);switchUser no-op', async () => {
     const { result } = renderHook(() => useAuth(), { wrapper });
+    await waitFor(() => expect(result.current.ready).toBe(true));
     await expect(result.current.signIn('a', 'b')).rejects.toThrow(/legacy/);
     await act(() => result.current.switchUser('admin'));
     expect(result.current.user).toBeNull();
