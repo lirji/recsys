@@ -123,6 +123,49 @@ test('命令和传播分别展示，双游标独立，末批为空或撤权不�
   await expect(page.getByText('sensitive-raw')).toHaveCount(0);
 });
 
+test('旧版把目录入口识别成数字 ID 时不回退全量查询或旧写，保留原表单', async ({ page }) => {
+  const mismatch = {
+    status: 400,
+    json: { code: 'VALIDATION_FAILED', message: 'private-id-details', fields: { id: 'long' } },
+  };
+  const legacy: string[] = [];
+  let pageReady = false;
+  let checks = 0;
+  await page.route('**/api/advertiser/permissions', (r) => r.fulfill({ json: allow }));
+  await page.route('**/api/advertiser', (r) => {
+    legacy.push(r.request().method());
+    return r.abort();
+  });
+  await page.route('**/api/advertiser/search**', (r) =>
+    r.fulfill(pageReady ? { json: { items: [adv], nextCursor: null } } : mismatch),
+  );
+  await page.route('**/api/advertiser/catalog-capabilities', (r) => {
+    checks++;
+    return r.fulfill(mismatch);
+  });
+
+  await page.goto('/advertiser');
+  const error = page.getByText(/VALIDATION_FAILED/);
+  await expect(error).toBeVisible();
+  await expect(page.getByText(/private-id-details/)).toHaveCount(0);
+  expect(legacy).toEqual([]);
+
+  // 模拟仅分页已上线。准入检查失败时尚未创建命令，更不能把开户请求发给兼容入口。
+  pageReady = true;
+  await page.getByRole('button', { name: /重\s*试/ }).click();
+  await expect(page.getByText(adv.name, { exact: true })).toBeVisible();
+  await expect(error).toHaveCount(0);
+  await page.getByRole('button', { name: '新建广告主' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('名称').fill('保留的草稿');
+  await dialog.getByRole('button', { name: /确\s*定|OK/ }).click();
+  await expect(error).toBeVisible();
+  await expect(dialog.getByLabel('名称')).toHaveValue('保留的草稿');
+  await expect(page.getByText(/private-id-details|已创建广告主|结果待核对/)).toHaveCount(0);
+  expect(checks).toBe(1);
+  expect(legacy).toEqual([]);
+});
+
 test('开户先验证严格准入，丢失回执只读原号且不换成广告主范围', async ({ page }) => {
   let checks = 0;
   let id = '';

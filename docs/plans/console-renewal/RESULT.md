@@ -104,7 +104,7 @@ CI=1 npm run test:e2e -- --workers=2
 |---|---|---|
 |Node 20.19.6、22.24.0、24.12.0|三次 npm ci、完整依赖树、npm audit、令牌、ESLint、严格类型检查、52 份测试文件共 365 个单测及生产构建通过。目录逐文件相同|三次均无 ESLint 警告。未调高 1500 kB 警告线|
 |TypeScript|同机 Node 20 独立空缓存检查 2393 个文件，5.00 秒。复用同一份增量缓存 1.27 秒|使用 `tsc -p tsconfig.json --incremental --tsBuildInfoFile <新临时文件> --extendedDiagnostics`，对照的是编译器 Total time，不包含 npm 启动时间|
-|Playwright|Chromium、Firefox、WebKit 各通过默认 68 例和全开关隔离 25 例，共 279 次|各引擎使用相同的断言、两个工作进程、零重试。默认 CI 使用 Chromium|
+|Playwright|Chromium、Firefox、WebKit 各通过默认 68 例和全开关隔离 26 例，共 282 次|各引擎使用相同的断言、两个工作进程、零重试。默认 CI 使用 Chromium|
 |断点巡查|33 个入口和报表组合 × 6 种宽度，共 198 组。每页一个一级标题。未捕获异常、页面横向溢出与身份控件越界均为零。新旧包访问相同的 26 种 API 路径。大盘切换到层汇总时才读取当前配置|23 种业务路由模式、8 个额外报表分类、登录与回调。每个场景分别检查 390、767、768、991、992、1440。另有 29 组交互、失败和容器入口截图|
 |接口与生成物|17 个拟议操作的 OpenAPI 结构、全体必填参数示例、19 份正文、两组命令号和 4 个反例通过。每项至少一条浏览器隔离样例符合草案|在仓库根目录运行 `uv run --script console/scripts/check-proposals.py`。另将模拟流量与草案对照。草案校验器拒绝了两份故意加入额外字段的响应。只验证了契约与前端，未验证新服务|
 |服务专项|上方 [隔离服务专项](#隔离服务专项) 的六组共 32 个浏览器用例通过，覆盖进程内与 gRPC|使用隔离 HTTP 宿主、临时 PostgreSQL 和适用的 Kafka。自然行为与混排只验证到 Outbox。未向真实用户写入或采样|
@@ -113,7 +113,9 @@ CI=1 npm run test:e2e -- --workers=2
 
 另在合并后的默认包逐一验证 23 个路由与未登录、普通用户、广告主和管理员四种身份状态。全开关包复验禁止进入的组合。共 136 次直达，48 次正常呈现、42 次提示无访问权限、46 次返回登录。后两类均无业务请求。主目录用 Node 24 启动本地 Vite，使用隔离响应复核登录、推荐、观测、广告列表、A/B 报表和六档布局。
 
-在旧配置中传入 `RECSYS_UI_PORT=4197`，Vite 仍解析为 5173。新增的 [三项端口回归](../../../console/src/test/devPort.test.ts) 在修复前均失败，修复后通过。实际启动时用 `4198` 校验五个入口与六档宽度。另用测试进程自有套接字占住注册端口，直接启动 Vite 会失败，显式指定另一空闲端口可访问登录页。共享脚本按端口终止进程的逻辑未改动，未执行该命令。单开 `console` 时 Compose 报缺失网关，改为 [同时启用 apps 与 console](../../../console/README.md#构建--部署-prod) 后，`docker compose config --quiet` 校验通过。未启停整栈服务。
+在旧配置中传入 `RECSYS_UI_PORT=4197`，Vite 仍解析为 5173。新增的 [三项端口回归](../../../console/src/test/devPort.test.ts) 在修复前均失败，修复后通过。实际启动时用 `4198` 校验五个入口与六档宽度。另用测试进程自有套接字占住注册端口，直接启动 Vite 会失败，显式指定另一空闲端口可访问登录页。从 Git 导出干净的控制台目录后，配置本地回环服务核对代理。同一路径与查询串在开发服务和普通预览各转发一次，隔离预览零转发。共享脚本按端口终止进程的逻辑未改动，未执行该命令。单开 `console` 时 Compose 报缺失网关，改为 [同时启用 apps 与 console](../../../console/README.md#构建--部署-prod) 后，`docker compose config --quiet` 校验通过。未启停整栈服务。
+
+[混合版本专项](INTERFACES.md#i5-广告目录) 覆盖两个可能由旧路由返回 400 的拟议路径。三个浏览器均复现分页和准入先后失败，核对没有读取旧全量列表、没有发出开户请求、没有显示创建成功或结果待核对，名称草稿保留。使用 Spring MockMvc 验证旧版路径绑定，浏览器用合成响应模拟部分升级，未调用新线上服务。
 
 [首次前端 CI](https://github.com/lirji/recsys/actions/runs/52374832254) 通过后，根据 [GitHub 运行时迁移通知](https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/) 更新前端工作流。按版本固定 [checkout](https://github.com/actions/checkout/releases/tag/v7.0.1) 和 [setup-node](https://github.com/actions/setup-node/releases/tag/v7.2.0) 的完整提交哈希，核对签名、声明的输入和 Node 24 运行时。仅授权仓库内容读取，检出后不保留凭据。兼容性测试的 Node 20、缓存键、触发条件和测试步骤保持不变。容器构建器独立切换到 Node 24。发布与后端工作流未变。
 

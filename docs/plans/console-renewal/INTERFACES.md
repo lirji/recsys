@@ -44,6 +44,19 @@
 
 现有目录的两条命令回查 GET 和原业务写入未计入 17 个缺口。I3 的本地采样与 I7 的构建检查可独立运行。I1–I4 和 I6 的敏感查询必须先建立明确的权限边界。
 
+### 从接口定位到前后端代码
+
+下表按当前仓库的职责列出核对入口。现有控制器只用于确认相邻能力和权限边界。新增能力要在对应服务实现，入口文件的选择仍可由维护者调整。
+
+|分组|前端调用和解析|服务端核对入口|
+|---|---|---|
+|全部|[构建开关](../../../console/src/config/features.ts)、[按身份读取](../../../console/src/api/scoped.ts)|[网关访问规则](../../../recsys-gateway/src/main/java/com/recsys/gateway/security/GatewaySecurityConfig.java) 和 [控制台的公开前缀](../../../recsys-console/src/main/resources/application.yml) 须分别核对，尤其注意新增的敏感读取|
+|I1、I2|[调用树](../../../console/src/api/traces.ts)、[历史指标](../../../console/src/api/series.ts)|[系统控制器](../../../recsys-console/src/main/java/com/recsys/console/system/SystemController.java) 提供当前系统数据。新增的调用树和聚合序列要分别约束授权范围、来源和时间窗|
+|I3|[限量发送](../../../console/src/api/experience.ts)、[分桶汇总](../../../console/src/api/experienceSummary.ts)|[控制台服务](../../../recsys-console/src/main/java/com/recsys/console) 缺接收与汇总。先确定可收字段、保留与删除策略，再分别验收授权和停收|
+|I4|[事件和日志](../../../console/src/api/incidents.ts)、[动作与回查](../../../console/src/api/versionCommands.ts)|[当前告警](../../../recsys-console/src/main/java/com/recsys/console/alerts/AlertsController.java) 与 [诊断](../../../recsys-console/src/main/java/com/recsys/console/diagnosis/DiagnosisController.java) 只提供当前信号。事件还需要持久标识、动作版本和审计|
+|I5|[授权分页](../../../console/src/api/catalogPages.ts)、[准入与写入](../../../console/src/api/catalogWrites.ts)、[已存在的命令查询](../../../console/src/api/catalogCommands.ts)|核对 [广告主](../../../recsys-advertiser/src/main/java/com/recsys/advertiser/AdvertiserController.java)、[广告](../../../recsys-advertiser/src/main/java/com/recsys/advertiser/AdController.java)、[写入路由](../../../recsys-advertiser/src/main/java/com/recsys/advertiser/catalog/CatalogWriteRouter.java) 和 [命令查询](../../../recsys-advertiser/src/main/java/com/recsys/advertiser/catalog/CatalogCommandController.java) 的独立启用条件|
+|I6|[报表与历史版本](../../../console/src/api/experimentVersions.ts)、[条件提交和原号回查](../../../console/src/api/versionCommands.ts)|[报表控制器](../../../recsys-console/src/main/java/com/recsys/console/report/ReportController.java) 提供索引和文件，[实验管理](../../../recsys-rec-engine/src/main/java/com/recsys/recengine/experiment/ExperimentAdminController.java) 提供现值和逐项变更。文件关联与原子命令分属两个服务|
+
 ### 共用约定
 
 - **授权是接入前提。** GatewaySecurityConfig 当前对 GET /api/console/** 放行，服务端也有公开前缀。I1–I4 与 I6 报表历史配置读取应在公开规则前独立匹配，按角色、范围和具体资源二次授权，禁止 nosec 运行这些能力。当前按单组织服务，内部透传不能证明任意租户归属。多租户前须由可信身份派生组织并在服务端查询中限定，不接受 URL 指定主体。角色撤销后禁止旧对象进入新缓存。
@@ -95,6 +108,10 @@ source 沿用 service、latency、data-quality，severity 为 ERROR/WARN/INFO。
 ## I5 广告目录
 
 **已实现，需环境启用。** CatalogCommandController 与 CatalogWriteRouter 需要后端可靠模式。`GET /api/advertiser/catalog-commands/{commandId}` 用于当前主体开户，`GET /api/advertiser/{advertiserId}/catalog-commands/{commandId}` 用于归属范围，分别要求平台 administrate 且原 actor、一致 owner 且有 view。可传 afterStep、afterEvent 与 limit（1–100）。响应 `{commandId,advertiserId,state,phase,hasResult,errorType,summary:{steps:{items,nextCursor},events:{items,nextCursor},targets}}`。steps 含 shardId、stepKey、stepId、state、round、attempts、errorType。events 含 shardId、outboxId、aggregateVersion、state、round、attempts、brokerPartition、brokerOffset、errorType。targets 含 total、completed、conflicts、cancelled、paused、pending。两库两类独立游标，满页后可返回空页。超出安全整数范围的 long 建议补 Text 字段，当前显示未知。开户始终按原命令查，不能改走 owner。
+
+**新旧路由混用时的 400。** 在 e5d3dacc 的广告控制器与 [统一异常处理](../../../recsys-platform/src/main/java/com/recsys/platform/web/GlobalExceptionHandler.java) 上用 Spring MockMvc 单独核对路由。业务服务用测试替身，不经过网关。旧版 `GET /api/advertiser/search` 和 `GET /api/advertiser/catalog-capabilities` 都命中 `GET /api/advertiser/{id}`，在转换 long 型 id 时返回 400、`VALIDATION_FAILED`，业务服务调用次数为零。对照组的数字详情与 `/permissions` 返回 200。此结果只说明旧控制器的路径匹配，实际网关和授权可能先行拒绝请求。
+
+联调时分别核实两个固定路径和响应形状，不能单凭返回值不是 404、分页可用或权限查询成功就开启写入。新增映射后须复验数字详情、权限与两条命令查询。混合版本下旧节点仍可能将固定路径当作 id。分页失败不得退回全量查询，准入失败须保留表单且不发送业务写请求。参见 [旧路由和部分上线的浏览器用例](../../../console/e2e-extensions/catalog.spec.ts)。
 
 **缺可靠写能力声明。** 建议 `GET /api/advertiser/catalog-capabilities`，返回 `{reliable:true,admission:true,strictHeaders:true}`，服务端与网关保证未启用或滚动切换时拒绝命令头写，不能回退旧模式忽略。每次提交先校验。现有 14 个 CRUD 方法不改原 URL、正文或参数，均传 X-Catalog-Command-Id，非开户再传 X-Catalog-Advertiser-Id，响应校验命令头。只读查询不依赖准入。单开 catalog-commands 时保留回查并停用目录写入口。两项同时关闭时沿用原始 CRUD。删除回执现有 ok 和数值 ID，建议另补相应 ID 的 Text 精确字段。未决编号只留当前文档内存，离开前需复制以便后续回查。必须完成可靠分片迁移、初始化、源与 writer 绑定、授权验证，才可独立开启写入。核对同号重放、同号异参 409、停库、撤权、删除后、已完成但事件暂停。
 
