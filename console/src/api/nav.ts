@@ -54,6 +54,7 @@ export const NAV_DESTINATIONS: NavDestination[] = [
   // —— 平台运维:总览/画像/诊断/告警 ——
   { path: '/overview', label: '系统总览', group: '平台运维', keywords: 'overview system dashboard zonglan yunwei' },
   { path: '/user360', label: '用户 360', group: '平台运维', keywords: 'user360 user profile yonghu huaxiang' },
+  { path: '/observability', label: '链路观测', group: '平台运维', keywords: 'trace tempo grafana 链路追踪 可观测性 metrics', roles: ['ADMIN'] },
   { path: '/diagnosis', label: '一键诊断', group: '平台运维', keywords: 'diagnosis health check zhenduan tijian', roles: ['ADMIN'] },
   { path: '/alerts', label: '告警面板', group: '平台运维', keywords: 'alerts alarm gaojing', roles: ['ADMIN'] },
   { path: '/ops', label: '热配置 / 作业', group: '平台运维', keywords: 'ops tuning jobs nacos redis zuoye', roles: ['ADMIN'] },

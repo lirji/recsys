@@ -39,11 +39,11 @@ const STAGES: Omit<FunnelStage, 'count' | 'metric'>[] = [
 // 三个阶段都由 recsys-rec-engine 在线编排,故漏斗的"活/死"= rec-engine 健康。
 type Live = { tone: 'online' | 'offline' | 'checking'; color: string; label: string };
 function deriveLive(stats: FunnelHeroStats): Live {
-  if (stats.healthLoading || stats.engineStatus === undefined) {
+  if (stats.healthLoading) {
     return { tone: 'checking', color: STATUS.checking, label: '检测中' };
   }
   if (stats.engineStatus === 'UP') return { tone: 'online', color: STATUS.online, label: '在线' };
-  if (stats.engineStatus === 'UNKNOWN') return { tone: 'checking', color: STATUS.checking, label: '未知' };
+  if (!stats.engineStatus || stats.engineStatus === 'UNKNOWN') return { tone: 'checking', color: STATUS.checking, label: '未知' };
   return { tone: 'offline', color: STATUS.offline, label: '离线' };
 }
 
@@ -61,7 +61,7 @@ export default function RecFunnelHero(stats: FunnelHeroStats) {
   const kicker = (
     <span style={{ color: live.color, display: 'inline-flex', alignItems: 'center', gap: 8 }}>
       {dot()}
-      在线链路 · PIPELINE {live.tone === 'online' ? 'ONLINE' : live.tone === 'offline' ? 'OFFLINE' : 'CHECKING'}
+      在线链路 · PIPELINE {live.tone === 'online' ? 'ONLINE' : live.tone === 'offline' ? 'OFFLINE' : live.label === '未知' ? 'UNKNOWN' : 'CHECKING'}
     </span>
   );
 

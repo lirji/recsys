@@ -1,4 +1,7 @@
 import { formatError } from '../../api/errors';
+import { Link } from 'react-router-dom';
+import { useAuth } from '../../hooks/useAuth';
+import { observations, traceCandidate } from '../../api/observations';
 import { useMemo, useState, type ReactNode } from 'react';
 import { App, Button, Collapse, Input, Space, Typography } from 'antd';
 import { CopyOutlined, DownloadOutlined } from '@ant-design/icons';
@@ -39,8 +42,19 @@ export default function TracePanel({
   raw: unknown;
 }) {
   const { message } = App.useApp();
+  const { user } = useAuth();
+  const [expanded, setExpanded] = useState(false);
+  const row =
+    expanded && traceId
+      ? observations().rows.find(
+          (r) => r.traceId === traceId && (!requestId || r.requestId === requestId),
+        )
+      : undefined;
   const [kw, setKw] = useState('');
-  const json = useMemo(() => JSON.stringify(redactExposureSecrets(raw), null, 2), [raw]);
+  const json = useMemo(
+    () => (expanded ? JSON.stringify(redactExposureSecrets(raw), null, 2) : ''),
+    [expanded, raw],
+  );
   const matchCount = kw ? json.toLowerCase().split(kw.toLowerCase()).length - 1 : 0;
 
   const copy = async (text: string, ok: string) => {
@@ -62,6 +76,19 @@ export default function TracePanel({
 
   const body = (
     <div>
+      {traceId && (
+        <p>
+          {traceCandidate(traceId)
+            ? '可尝试在 Tempo 查询，是否留存取决于采样。'
+            : '本地关联标识，不用于 Tempo 查询。'}
+          {user?.roles.includes('ADMIN') && (
+            <Link to="/observability" state={{ record: row?.id }}>
+              {' '}
+              查看请求记录
+            </Link>
+          )}
+        </p>
+      )}
       <Space wrap style={{ marginBottom: 8 }}>
         <Input
           size="small"
@@ -103,5 +130,11 @@ export default function TracePanel({
     </div>
   );
 
-  return <Collapse ghost items={[{ key: 'trace', label, children: body }]} />;
+  return (
+    <Collapse
+      ghost
+      onChange={(keys) => setExpanded(keys.length > 0)}
+      items={[{ key: 'trace', label, children: body }]}
+    />
+  );
 }

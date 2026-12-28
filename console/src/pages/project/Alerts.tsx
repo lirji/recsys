@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
-import { Alert, Badge, Card, Empty, List, Space, Tag, Typography } from 'antd';
+import { Link } from 'react-router-dom';
+import { Alert, Badge, Button, Card, Empty, List, Space, Tag, Typography } from 'antd';
 import { getAlerts } from '../../api/alerts';
 import { toApiError } from '../../api/client';
 import PageHeader from '../../components/PageHeader';
@@ -32,17 +33,26 @@ export default function Alerts() {
         accent={ACCENTS.warn}
         description="从服务健康 / 数据质量报表 / 链路延迟派生的当前告警(ERROR→WARN→INFO)。每 30s 自动刷新。"
         extra={
-          <Badge
-            count={errors}
-            showZero
-            color={errors ? '#ff6b72' : '#2ee6a6'}
-            overflowCount={99}
-            title="ERROR 数"
-          />
+          query.isSuccess ? (
+            <Badge
+              count={errors}
+              showZero
+              color={errors ? '#ff6b72' : '#2ee6a6'}
+              overflowCount={99}
+              title="ERROR 数"
+            />
+          ) : (
+            <span>{query.isError ? '告警数未知' : '读取中…'}</span>
+          )
         }
       />
       {query.isError ? (
-        <Alert type="error" showIcon message={toApiError(query.error).message} />
+        <Alert
+          action={<Button onClick={() => query.refetch()}>重试</Button>}
+          type="error"
+          showIcon
+          message={toApiError(query.error).message}
+        />
       ) : query.isFetching && !query.data ? (
         <ChartSkeleton height={280} />
       ) : alerts.length === 0 ? (
@@ -58,6 +68,12 @@ export default function Alerts() {
                 <Space size={10} wrap>
                   <Tag color={levelColor(a.level)}>{a.level}</Tag>
                   <Tag>{a.source}</Tag>
+                  {['latency', 'service', 'data-quality'].includes(a.source) && (
+                    <Link to={'/diagnosis?source=' + a.source} state={{ observed: a.ts }}>
+                      查看诊断
+                    </Link>
+                  )}
+                  {a.source === 'data-quality' && <Link to="/reports/data-quality">质量报表</Link>}
                   <Typography.Text>{a.message}</Typography.Text>
                   <Typography.Text type="secondary" style={{ fontSize: 12 }}>
                     {fmtTs(a.ts)}

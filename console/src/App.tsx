@@ -1,5 +1,6 @@
 import { useAuth } from './hooks/useAuth';
-import { useEffect } from 'react';
+import { observeAsAdmin } from './api/observations';
+import { useEffect, useLayoutEffect } from 'react';
 import { App as AntdApp } from 'antd';
 import { useLocation, useNavigate } from 'react-router-dom';
 import AppLayout from './components/AppLayout';
@@ -11,7 +12,10 @@ import { setMessageApi } from './api/notify';
 import { setRedirectToLogin } from './api/nav';
 
 export default function App() {
-  const { epoch } = useAuth();
+  const {epoch,user,switching} = useAuth();
+  useLayoutEffect(()=>{
+    observeAsAdmin(!switching && !!user?.roles.includes('ADMIN'));
+  },[epoch,user,switching]);
   const { message } = AntdApp.useApp();
   const navigate = useNavigate();
   const location = useLocation();

@@ -137,3 +137,9 @@ console/
 │   ├── pages/          # online / adv / reports / project
 │   ├── App.tsx / router.tsx / main.tsx
 ```
+
+## 链路观测与证据边界
+
+管理员可从平台运维或调试信息进入 /observability。记录仅覆盖当前标签页内白名单 GET，最多 100 条，不持久化、不上传。健康与服务端指标每 15 秒独立刷新，最近 40 个采样只在本页有效。浏览器往返不代表服务端处理时长。清空、暂停和换人后，旧请求不能补写此前记录。
+
+可选构建参数 VITE_GRAFANA_URL 指向受信任的 Grafana HTTPS 基址（本机允许 HTTP），不含凭据、参数或片段，默认无外链。Docker 使用同名 build-arg。管理员点击后才发送候选 traceId 到配置的 Grafana，仍须 Grafana 自身授权。跳转采用 [Grafana Explore URL 结构](https://grafana.com/docs/grafana-cloud/learn-and-build/visualizations/explore/get-started-with-explore/) 和仓库预配置的 tempo 数据源。服务端默认 TRACING_SAMPLE 为 0.0，完整 ID 不保证有可查 span，8 位短号仅辅助本地排查，requestId 用于业务归因。接口、授权与实测范围见 [改进计划](../docs/plans/console-renewal/PLAN.md)。

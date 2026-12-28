@@ -98,6 +98,7 @@ const SHELL_CSS = `
 const NAV_ICON: Record<string, ReactNode> = {
   '/overview': <DashboardOutlined />,
   '/user360': <UserOutlined />,
+  '/observability': <ApiOutlined />,
   '/diagnosis': <MedicineBoxOutlined />,
   '/alerts': <AlertOutlined />,
   '/ops': <ControlOutlined />,

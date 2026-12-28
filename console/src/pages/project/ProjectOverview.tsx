@@ -10,7 +10,7 @@ import {
   Table,
   Tag,
   Timeline,
-  Tooltip,
+
   Typography,
 } from 'antd';
 import {
@@ -26,6 +26,9 @@ import {
   PlayCircleOutlined,
   ThunderboltOutlined,
 } from '@ant-design/icons';
+import { useAuth } from '../../hooks/useAuth';
+import { NAV_DESTINATIONS } from '../../api/nav';
+import { canAccess } from '../../api/access';
 import { Link } from 'react-router-dom';
 import RecFunnelHero from '../../components/RecFunnelHero';
 import CollapsibleCard from '../../components/CollapsibleCard';
@@ -51,16 +54,12 @@ const statusColor = (status: string) => {
   return 'error';
 };
 
-const renderPath = (path?: string | null) =>
-  path ? (
-    <Link to={path}>
-      <Button size="small" type="link" style={{ paddingInline: 0 }}>
-        打开控制台
-      </Button>
-    </Link>
-  ) : (
-    <Typography.Text type="secondary">-</Typography.Text>
-  );
+function Destination({path}:{path?:string|null}) {
+  const {user}=useAuth();
+  const dest=NAV_DESTINATIONS.find(d=>path===d.path || path?.startsWith(d.path+'/') || path?.startsWith(d.path+'?'));
+  return path && dest && canAccess(dest,user?.roles??[]) ? <Link to={path}>打开控制台</Link> : <Typography.Text type="secondary">—</Typography.Text>;
+}
+const renderPath=(path?:string|null)=><Destination path={path}/>;
 
 const checkedAtText = (health: ServiceHealth[]) => {
   const latest = health.reduce((max, item) => Math.max(max, item.checkedAt), 0);
@@ -68,6 +67,7 @@ const checkedAtText = (health: ServiceHealth[]) => {
 };
 
 export default function ProjectOverview() {
+  const {user}=useAuth();
   const overviewQuery = useQuery({
     queryKey: ['system-overview'],
     queryFn: getSystemOverview,
@@ -103,7 +103,7 @@ export default function ProjectOverview() {
   const liveApps = health.filter((h) => h.kind === 'app' && h.status === 'UP').length;
   const totalApps = health.filter((h) => h.kind === 'app').length;
   const metrics = metricsQuery.data;
-  const metricsAvailable = metrics?.available ?? false;
+  const metricsAvailable = !metricsQuery.isError && metrics?.available;
 
   // 实时指标卡:值来自 Prometheus,不可用/无流量 → 显示灰色 "—"(不编造)。
   const metricCard = (
@@ -267,23 +267,26 @@ export default function ProjectOverview() {
           </>
         }
         extra={
+          <Space>{user?.roles.includes('ADMIN') && <Link to="/observability">链路观测</Link>}
           <Button
-            loading={overviewQuery.isFetching || healthQuery.isFetching}
+            loading={overviewQuery.isFetching || healthQuery.isFetching || metricsQuery.isFetching}
             onClick={() => {
               overviewQuery.refetch();
               healthQuery.refetch();
+              metricsQuery.refetch();
             }}
           >
             刷新
-          </Button>
+          </Button></Space>
         }
       />
-
+      {healthQuery.isError ? <Alert type="warning" showIcon message="健康检查失败，当前状态未知" /> :
+        health.some(h=>h.kind==='app' && h.status!=='UP') && <Alert type="warning" showIcon message={`需要关注 · ${health.filter(h=>h.kind==='app' && h.status!=='UP').map(h=>h.name+' '+h.status).join('、')}`} />}
       <RecFunnelHero
-        engineStatus={engineStatus}
+        engineStatus={healthQuery.isError ? 'UNKNOWN' : engineStatus}
         healthLoading={healthQuery.isLoading}
         liveApps={liveApps}
-        totalApps={totalApps}
+        totalApps={healthQuery.isError ? 0 : totalApps}
         moduleCount={modules.length}
         linkCount={overview.links.length}
         apiCount={overview.apis.length}
@@ -305,7 +308,7 @@ export default function ProjectOverview() {
         <Col xs={24} sm={12} lg={6}>
           <StatCard
             title="在线服务"
-            value={totalApps === 0 ? '-' : `${liveApps}/${totalApps}`}
+            value={healthQuery.isError || totalApps === 0 ? '-' : `${liveApps}/${totalApps}`}
             icon={<CheckCircleOutlined />}
             accent={ACCENTS.rank}
           />
@@ -322,9 +325,7 @@ export default function ProjectOverview() {
           ) : metricsAvailable ? (
             <Typography.Text type="secondary">数据源 Prometheus · 15 秒自动刷新</Typography.Text>
           ) : (
-            <Tooltip title={metrics?.message ?? '未接入观测栈,需 docker compose --profile obs + 正确的 PROMETHEUS_URL'}>
-              <Typography.Text type="warning">观测栈未接入 · 设置 PROMETHEUS_URL</Typography.Text>
-            </Tooltip>
+            <Typography.Text type="warning">{metricsQuery.isError?'指标读取失败':'当前指标不可用'}</Typography.Text>
           )
         }
       >

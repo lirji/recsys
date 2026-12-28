@@ -10,6 +10,7 @@ import type { Role } from './api/auth';
 
 const ProjectOverview = lazy(() => import('./pages/project/ProjectOverview'));
 const User360 = lazy(() => import('./pages/project/User360'));
+const Observability = lazy(() => import('./pages/project/Observability'));
 const Diagnosis = lazy(() => import('./pages/project/Diagnosis'));
 const AlertsPanel = lazy(() => import('./pages/project/Alerts'));
 const OpsConsole = lazy(() => import('./pages/project/OpsConsole'));
@@ -68,6 +69,7 @@ export default function AppRoutes() {
 
         <Route path="/overview" element={<ProjectOverview />} />
         <Route path="/user360" element={<User360 />} />
+        <Route path="/observability" element={<RequireRole roles={['ADMIN']}><Observability /></RequireRole>} />
         <Route path="/diagnosis" element={<RequireRole roles={['ADMIN']}><Diagnosis /></RequireRole>} />
         <Route path="/alerts" element={<RequireRole roles={['ADMIN']}><AlertsPanel /></RequireRole>} />
         <Route path="/ops" element={<RequireRole roles={['ADMIN']}><OpsConsole /></RequireRole>} />

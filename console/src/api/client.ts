@@ -6,13 +6,15 @@ import { AUTH_MODE } from '../config/auth';
 import { purgeOidcSession, resolveToken, silentRenew } from '../auth/oidc';
 
 import { exposureAuthScope, exposureEpoch } from '../exposure/identity';
-import { formatError } from './errors';
+import { beginObservation, endObservation } from './observations';
+import { formatError, toApiError } from './errors';
 import { errorCodes } from './generated/errorCodes';
 
 export { toApiError, type ApiErrorInfo } from './errors';
 
 declare module 'axios' {
   interface AxiosRequestConfig {
+    observation?: ReturnType<typeof beginObservation>;
     sessionEpoch?: number;
     expectedExposureScope?: string;
     expectedExposureEpoch?: number;
@@ -29,6 +31,7 @@ export const http = axios.create({
 // oidc 读 oidc-client-ts 的 sessionStorage,legacy 读 localStorage —— oidc 下残留的旧 legacy token 绝不误发。
 http.interceptors.request.use(async (config) => {
   config.sessionEpoch ??= exposureEpoch();
+  config.observation ??= beginObservation(config.method, config.url);
   const token = await resolveToken();
   if (config.sessionEpoch !== exposureEpoch()) throw new CanceledError();
   if (
@@ -45,6 +48,7 @@ http.interceptors.request.use(async (config) => {
 http.interceptors.response.use(
   (r) => {
     if (r.config.sessionEpoch !== exposureEpoch()) throw new CanceledError();
+    endObservation(r.config.observation, r.status, r.data);
     return r;
   },
   async (error: AxiosError) => {
@@ -82,6 +86,13 @@ http.interceptors.response.use(
       // 403 = 已登录但角色权限不足(切到低权限身份打受限页)。给全局友好提示;固定 key 去重(并发多请求只显示一条)。
       notifyError(formatError('FORBIDDEN'), 'rbac-403');
     }
+    if (!axios.isCancel(error))
+      endObservation(
+        error.config?.observation,
+        status,
+        error.response?.data,
+        toApiError(error).code,
+      );
     return Promise.reject(error);
   },
 );
