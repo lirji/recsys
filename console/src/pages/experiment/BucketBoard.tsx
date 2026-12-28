@@ -1,3 +1,4 @@
+import ReportBasis from '../../components/experiment/ReportBasis';
 import { useMemo, type ReactNode } from 'react';
 import { useQuery, type UseQueryResult } from '@tanstack/react-query';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
@@ -66,7 +67,12 @@ export default function BucketBoard() {
   const [params, setParams] = useSearchParams();
   const file = params.get('file') ?? '';
   const abQuery = useAbReport(file);
-  const expQuery = useQuery({ queryKey: ['experiment'], queryFn: getExperiment });
+  const adjusted = params.get('mode') === 'cuped';
+  const expQuery = useQuery({
+    queryKey: ['experiment'],
+    queryFn: getExperiment,
+    enabled: !adjusted && params.get('view') === 'layer',
+  });
   const data = abQuery.data;
   const rows = useMemo(() => data?.rows ?? [], [data]);
   const hasSig = data?.hasSignificance ?? false;
@@ -116,11 +122,11 @@ export default function BucketBoard() {
       <PageHeader
         title="桶对比大盘"
         accent={ACCENTS.rank}
-        description="一屏读懂:哪些桶显著赢/输基线、样本够不够、是否疑似 AA 有偏。"
+        description={adjusted ? "按首曝光分桶核对用户级调整均值与比较条件。" : "对比各桶的原始点击率、统计显著性与最低样本量。"}
         extra={
           fileName ? (
             <Typography.Text type="secondary" className="mono" style={{ fontSize: 12 }}>
-              <Link to={'/reports/ab-report?file=' + encodeURIComponent(fileName)}>
+              <Link to={'/reports/ab-report?file=' + encodeURIComponent(fileName) + (adjusted ? '&mode=cuped' : '')}>
                 原报表 · {fileName}
               </Link>
             </Typography.Text>
@@ -147,6 +153,7 @@ export default function BucketBoard() {
       ) : !data || data.file === null || rows.length === 0 ? (
         <EmptyReport />
       ) : (
+        <ReportBasis report={data} file={data.file.fileName}>
         <Ready
           rows={rows}
           hasSig={hasSig}
@@ -161,6 +168,7 @@ export default function BucketBoard() {
           expQuery={expQuery}
           onTuneTraffic={() => navigate('/experiment')}
         />
+        </ReportBasis>
       )}
     </Space>
   );

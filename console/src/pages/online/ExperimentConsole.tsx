@@ -1,5 +1,6 @@
 import { showApiError } from '../../api/errors';
-import { useState } from 'react';
+import { features } from '../../config/features';
+import { lazy, Suspense, useRef, useState } from 'react';
 import { exposureEpoch } from '../../exposure/identity';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -25,7 +26,7 @@ import {
 } from '../../api/experiment';
 import { queryKeys } from '../../api/queryKeys';
 import { toApiError } from '../../api/client';
-import type { ExperimentWriteResult } from '../../api/types';
+import type { ExperimentLayer, ExperimentWriteResult } from '../../api/types';
 import AbSignificancePanel from '../../components/experiment/AbSignificancePanel';
 import { useAbReport, variantOnlineStat } from '../../components/experiment/abReport';
 import PageHeader from '../../components/PageHeader';
@@ -39,7 +40,28 @@ const LAYER_META: Record<string, { label: string; hint: string }> = {
   ad: { label: '广告', hint: 'reserve-price 等;单独分桶,不混入推荐 bucketTag' },
 };
 
+function layerSignature(layer?: ExperimentLayer) {
+  if (!layer) return;
+  return JSON.stringify([
+    layer.enabled !== false,
+    layer.salt,
+    Object.entries(layer.variants).sort(([a], [b]) => a.localeCompare(b)),
+  ]);
+}
+
+const VersionEditor = lazy(() => import('../../components/experiment/VersionEditor'));
+
 export default function ExperimentConsole() {
+  if (features.experimentVersions)
+    return (
+      <Suspense fallback={<ResultRowsSkeleton rows={4} />}>
+        <VersionEditor />
+      </Suspense>
+    );
+  return <LegacyExperiment />;
+}
+
+function LegacyExperiment() {
   const { message } = App.useApp();
   const queryClient = useQueryClient();
   const query = useQuery({ queryKey: queryKeys.experiment(), queryFn: getExperiment });
@@ -49,6 +71,9 @@ export default function ExperimentConsole() {
 
   // 草稿仅保存用户实际编辑的字段，快照刷新不覆盖未提交的层。
   const [weights, setWeights] = useState<Record<string, number | null>>({});
+  const origins = useRef(new Map<string, string | undefined>());
+  const saving = useRef(false);
+  const [conflict, setConflict] = useState<string>();
   const [receipt, setReceipt] = useState<{
     layer: string;
     confirmed: string[];
@@ -92,6 +117,9 @@ export default function ExperimentConsole() {
   });
   const saveLayerMut = useMutation({
     retry: false,
+    onSettled: () => {
+      saving.current = false;
+    },
     mutationFn: async ({
       layer,
       changes,
@@ -101,6 +129,19 @@ export default function ExperimentConsole() {
       changes: { variant: string; value: number }[];
       epoch: number;
     }) => {
+      if (epoch !== exposureEpoch()) return;
+      setReceipt(undefined);
+      const latest = await query.refetch();
+      if (epoch !== exposureEpoch() || !latest.isSuccess) return;
+      const actual = latest.data.staticLayers[layer];
+      if (
+        !actual ||
+        !origins.current.has(layer) ||
+        origins.current.get(layer) !== layerSignature(actual)
+      ) {
+        setConflict(layer);
+        return;
+      }
       const confirmed: string[] = [];
       let unknown: string | undefined;
       for (const { variant, value } of changes) {
@@ -132,6 +173,12 @@ export default function ExperimentConsole() {
         )
         .map((c) => c.variant);
       discard(layer, matches);
+      if (matches.length === changes.length) origins.current.delete(layer);
+      else if (
+        result.isSuccess &&
+        layerSignature(result.data.staticLayers[layer]) !== origins.current.get(layer)
+      )
+        setConflict(layer);
       const mismatches = confirmed.filter((v) => !matches.includes(v));
       const unsent = changes.slice(confirmed.length + (unknown ? 1 : 0)).map((c) => c.variant);
       setReceipt({ layer, confirmed, unknown, unsent, mismatches });
@@ -176,6 +223,53 @@ export default function ExperimentConsole() {
         description="开关立即生效。权重按层保存，只提交有变化的整数项。离开本页会丢失未保存的草稿。"
       />
       {readError}
+      {conflict && (
+        <Alert
+          type="warning"
+          showIcon
+          message={`${conflict} 层配置已变化，草稿已保留`}
+          description="已停止提交。请核对当前值和剩余草稿。逐项接口无法保证多个变体同时生效。"
+          action={
+            <Space wrap>
+              <Button
+                disabled={
+                  locked ||
+                  !snap.staticLayers[conflict] ||
+                  Object.keys(weights).some(
+                    (key) =>
+                      key.startsWith(conflict + '/') &&
+                      !Object.prototype.hasOwnProperty.call(
+                        snap.staticLayers[conflict].variants,
+                        key.slice(conflict.length + 1),
+                      ),
+                  )
+                }
+                onClick={() => {
+                  origins.current.set(conflict, layerSignature(snap.staticLayers[conflict]));
+                  setConflict(undefined);
+                }}
+              >
+                以当前配置继续编辑
+              </Button>
+              <Button
+                disabled={busy}
+                onClick={() => {
+                  discard(
+                    conflict,
+                    Object.keys(weights)
+                      .filter((key) => key.startsWith(conflict + '/'))
+                      .map((k) => k.slice(conflict.length + 1)),
+                  );
+                  origins.current.delete(conflict);
+                  setConflict(undefined);
+                }}
+              >
+                放弃冲突草稿
+              </Button>
+            </Space>
+          }
+        />
+      )}
       {receipt && (
         <Alert
           type={receipt.unknown || receipt.mismatches.length ? 'warning' : 'success'}
@@ -251,7 +345,11 @@ export default function ExperimentConsole() {
                           max={100}
                           size="small"
                           value={currentWeight(layer, variant)}
-                          onChange={(v) => setWeights((w) => ({ ...w, [key]: v }))}
+                          onChange={(v) => {
+                            if (!origins.current.has(layer))
+                              origins.current.set(layer, layerSignature(cfg));
+                            setWeights((w) => ({ ...w, [key]: v }));
+                          }}
                         />
                         {changed.includes(variant) && (
                           <Typography.Text type="secondary">
@@ -278,9 +376,12 @@ export default function ExperimentConsole() {
                   <Button
                     size="small"
                     type="primary"
-                    disabled={locked || invalid || !changed.length}
+                    aria-label="保存"
+                    disabled={locked || !!conflict || invalid || !changed.length}
                     loading={saveLayerMut.isPending && saveLayerMut.variables?.layer === layer}
-                    onClick={() =>
+                    onClick={() => {
+                      if (saving.current) return;
+                      saving.current = true;
                       saveLayerMut.mutate({
                         layer,
                         epoch: exposureEpoch(),
@@ -288,13 +389,21 @@ export default function ExperimentConsole() {
                           variant,
                           value: currentWeight(layer, variant)!,
                         })),
-                      })
-                    }
+                      });
+                    }}
                   >
                     保存
                   </Button>
                   {changed.length > 0 && (
-                    <Button size="small" disabled={busy} onClick={() => discard(layer, variants)}>
+                    <Button
+                      size="small"
+                      disabled={busy}
+                      onClick={() => {
+                        origins.current.delete(layer);
+                        if (layer === conflict) setConflict(undefined);
+                        discard(layer, variants);
+                      }}
+                    >
                       放弃本层草稿
                     </Button>
                   )}

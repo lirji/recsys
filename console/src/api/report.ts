@@ -1,3 +1,4 @@
+import { requireData } from './contract';
 import { http } from './client';
 import type { ReportFileInfo, ReportTable } from './types';
 
@@ -40,13 +41,20 @@ export function vizCategoryOf(fileName: string): VizCategory {
 
 export async function getReportFile(name: string): Promise<ReportTable> {
   const { data } = await http.get<ReportTable>('/api/console/report/file', { params: { name } });
+  requireData(
+    data?.fileName === name &&
+      Array.isArray(data.columns) &&
+      data.columns.every((c) => typeof c === 'string') &&
+      Array.isArray(data.rows) &&
+      data.rows.every((row) => Array.isArray(row) && row.every((cell) => typeof cell === 'string')),
+  );
   return data;
 }
 
 // 把 {columns, rows} 转成对象数组,便于按列名取值。
 export function tableToObjects(t: ReportTable): Record<string, string>[] {
   return t.rows.map((r) => {
-    const o: Record<string, string> = {};
+    const o: Record<string, string> = Object.create(null);
     t.columns.forEach((c, i) => (o[c] = r[i] ?? ''));
     return o;
   });

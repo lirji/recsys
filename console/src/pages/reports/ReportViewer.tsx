@@ -59,6 +59,7 @@ export default function ReportViewer() {
 function CategoryReports({ category }: { category: string }) {
   const { user } = useAuth();
   const [search, setSearch] = useSearchParams();
+  const adjusted = category === 'ab-report' && search.get('mode') === 'cuped';
   const fileParam = search.get('file') ?? '';
   const [compareFiles, setCompareFiles] = useState<string[]>([]);
 
@@ -125,18 +126,24 @@ function CategoryReports({ category }: { category: string }) {
           style={{ width: 'min(320px, calc(100vw - 64px))' }}
           value={selected || undefined}
           placeholder={filesOfCat.length ? '请选择报表文件' : '该分类暂无文件'}
-          onChange={(v) => setSearch({ file: v })}
+          onChange={(v) => setSearch(adjusted ? { file: v, mode: 'cuped' } : { file: v })}
           options={filesOfCat.map((f) => ({
             value: f.fileName,
             label: `${f.timestamp} (${f.fileName})`,
           }))}
         />
         {category === 'ab-report' && selected && user?.roles.includes('ADMIN') && (
-          <Link to={'/bucket-board?file=' + encodeURIComponent(selected)}>在桶对比大盘查看</Link>
+          <Link
+            to={
+              '/bucket-board?file=' + encodeURIComponent(selected) + (adjusted ? '&mode=cuped' : '')
+            }
+          >
+            在桶对比大盘查看
+          </Link>
         )}
       </Space>
 
-      {comparable && filesOfCat.length >= 2 ? (
+      {!adjusted && comparable && filesOfCat.length >= 2 ? (
         <CollapsibleCard
           title="趋势对比(跨时间戳,选 2+ 份叠加)"
           icon={<LineChartOutlined />}

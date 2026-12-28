@@ -21,6 +21,8 @@ import { ACCENTS } from '../../../theme/tokens';
 export default function AdReportViz({ table }: { table: ReportTable }) {
   const objs = tableToObjects(table);
   const posRows = objs.filter((o) => /^\d+$/.test((o.position ?? '').trim()));
+  const position = table.columns.indexOf('position');
+  const bucketRows = table.rows.filter((row) => row[position]?.trim().startsWith('bucket:'));
   const cats = posRows.map((o) => `pos ${o.position}`);
   const n = (o: Record<string, string>, k: string) => {
     const v = num(o[k]);
@@ -50,6 +52,18 @@ export default function AdReportViz({ table }: { table: ReportTable }) {
         description="金额来自事件统计口径。当前文件未提供资金账本核对结果或全局消息水位；请在广告主报表查看 Sandbox 账户日资金。"
       />
       <CliCommandCard job="ad-report" note="按广告位次聚合曝光/点击/转化/收入/eCPM" />
+      {bucketRows.length > 0 && (
+        <CollapsibleCard title="广告实验分桶" icon={<TableOutlined />} accent={ACCENTS.ad}>
+          <div className="obs-page">
+            <span className="action-note">
+              同一份事件按广告实验桶划分。位次与 ALL 单独统计，各维度不可相加。
+            </span>
+            <CsvTable
+              table={{ ...table, fileName: 'buckets-' + table.fileName, rows: bucketRows }}
+            />
+          </div>
+        </CollapsibleCard>
+      )}
       {hasFunnel ? (
         <CollapsibleCard
           title="变现漏斗:曝光 → 点击 → 转化"
@@ -127,7 +141,7 @@ export default function AdReportViz({ table }: { table: ReportTable }) {
         </>
       ) : null}
       <CollapsibleCard
-        title="明细(含 ALL 汇总 / bucket 分桶行)"
+        title="原文件明细（含汇总和分桶）"
         icon={<TableOutlined />}
         accent={ACCENTS.rerank}
         defaultOpen={false}

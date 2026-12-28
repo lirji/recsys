@@ -71,12 +71,12 @@ source 沿用 service、latency、data-quality，severity 为 ERROR/WARN/INFO。
 
 **已有。** `GET /api/console/report/index`、`GET /api/console/report/file?name=...` 继续读取原 CSV。AbReportJob 可选列遵循 [E6 设计](EXTENSIONS.md)，另含 insufficient_variance。原 GET /api/experiment 是合并后的当前值，可能有实例缓存。原逐项权重 POST、开关 POST、DELETE override 不提供版本条件或原子性。
 
-**缺报表绑定。** 建议 `GET /api/console/report/experiment-context?name=...`，仅 ADMIN 且限当前能查看的报表和实验，不能仅凭报表权限读取配置。返回 `{fileName,runId,fromMs,toMs,segments:[{version,fromMs,toMs,snapshot}]}`。snapshot 沿用 ExperimentSnapshot。按真实生效时间给出片段，空数组表示无绑定，禁止以文件日期或当前权重补齐。历史只读，不提供从报表直接回写。跨版本、空档、错文件、长区间与授权变化需验证。
+**缺报表绑定。** 建议 `GET /api/console/report/experiment-context?name=...`，仅 ADMIN 且限当前能查看的报表和实验，不能仅凭报表权限读取配置。返回 `{fileName,runId,fromMs,toMs,segments:[{version,fromMs,toMs,snapshot}]}`。snapshot 沿用 ExperimentSnapshot。按真实生效时间给出片段，空数组表示无绑定，禁止以文件日期或当前权重补齐。单次最多 100 段，按左闭右开 UTC 时间范围返回，不得重叠或超出运行窗口。历史只读，不提供从报表直接回写。跨版本、空档、错文件、长区间与授权变化需验证。
 
-**缺版本写。** experiment-versions 开启版本阅读和原命令查询，开启后不再出现原逐项写。experiment-commands 另行允许提交，单独开启无效。ADMIN，均以 `/api/experiment` 为前缀。GET /versions 返回 `{version,snapshot,allowedActions,versions:[{version,effectiveAt}]}`，GET /versions/{version} 返回 `{version,snapshot}`。snapshot 含 staticEnabled、enabled、staticLayers、overrides，各层含 enabled、variants、可选 salt。建议版本提交和回滚使用同一接口。
+**缺版本写。** experiment-versions 开启版本阅读和原命令查询，开启后不再出现原逐项写。experiment-commands 另行允许提交，单独开启无效。ADMIN，均以 `/api/experiment` 为前缀。GET /versions 返回 `{version,snapshot,allowedActions,versions:[{version,effectiveAt}]}`，GET /versions/{version} 返回 `{version,snapshot}`。snapshot 含 staticEnabled、enabled、staticLayers、overrides，各层含 enabled、variants、可选 salt。建议版本提交和回滚使用同一接口。当前约定版本历史最多 200 个，每份不超过 64 层、每层不超过 128 个变体，权重为 0–100 的整数，不要求权重和等于 100。overrides 最多 1024 项，只允许开关值和数字权重。版本及运行、层、变体、事件、候选人代号采用 1–120 位字母数字和 `_.:-`，首位为字母或数字，不包含路径。
 
 - POST /commands 的请求为 `{commandId,expectedVersion,action,changes?,targetVersion?}`。APPLY 提交部分差异 `{enabled?,layers:[{layer,enabled?,weights:[{variant,value}]}]}`，权重为非负有界整数，作用域和变体必须存在。ROLLBACK 只给目标版本，CLEAR 清覆盖。均须 allowedActions 放行、核对当前版本、服务端原子比较并写入，回滚也生成新版本。禁止拆成多个旧写模拟。
-- GET /commands/{commandId} 与 POST 统一返回 `{commandId,state,version}`，state 取 PENDING、COMPLETED、REJECTED。完成仍回读当前版本，不承诺所有实例已收敛。409 保留草稿与当前值，重新确认前禁发。联调并发、丢失 ACK、过期命令、回滚权限、旧实例缓存和版本切换。
+- GET /commands/{commandId} 与 POST 统一返回 `{commandId,state,version}`，state 取 PENDING、COMPLETED、REJECTED。已完成命令必须返回与 expectedVersion 不同的新版本，原号回查返回相同终态。完成仍回读当前版本，不承诺所有实例已收敛。409 保留草稿与当前值，重新确认前禁发。联调并发、丢失 ACK、过期命令、回滚权限、旧实例缓存和版本切换。
 
 ## 验收顺序
 

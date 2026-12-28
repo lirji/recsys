@@ -1,3 +1,4 @@
+import { parseCuped, type CupedReport } from './cuped';
 import { useQuery } from '@tanstack/react-query';
 import {
   getReportFile,
@@ -34,6 +35,7 @@ export interface AbReportData {
   file: ReportFileInfo | null; // null=index 里没有 ab-report(还没跑过作业)
   rows: AbBucketRow[];
   missingFile?: boolean;
+  cuped?: CupedReport;
   hasSignificance: boolean; // 报表是否带 CI/显著性列(新格式)
 }
 
@@ -109,7 +111,7 @@ export function parseAbTable(table: ReportTable) {
       if (!(row.ctr >= 0 && row.ctr <= 1 && row.impressions > 0)) row.ctr = NaN;
     }
   }
-  return { rows, hasSignificance };
+  return { rows, hasSignificance, cuped: parseCuped(table.columns,objects) };
 }
 
 export function useAbReport(selected?: string) {

@@ -1,6 +1,7 @@
 import { Alert, Space, Table, Tag } from 'antd';
 import { BarChartOutlined, TableOutlined } from '@ant-design/icons';
 import type { ReportTable } from '../../../api/types';
+import ReportBasis from '../../experiment/ReportBasis';
 import { parseAbTable, type AbBucketRow } from '../../experiment/abReport';
 import AbCtrChart from '../../experiment/AbCtrChart';
 import CliCommandCard from '../CliCommandCard';
@@ -13,79 +14,81 @@ const numberText = (n: number) => (Number.isFinite(n) ? String(n) : '—');
 export default function AbViz({ table }: { table: ReportTable }) {
   const report = parseAbTable(table);
   return (
-    <Space direction="vertical" size={16} style={{ width: '100%' }}>
-      <CliCommandCard job="ab-report" note="分桶点击率、置信区间与显著性检验" />
-      {!report.hasSignificance && (
-        <Alert
-          type="info"
-          showIcon
-          message="比较条件不足，仅展示观测值。请核对分桶、基线与统计字段。"
-        />
-      )}
-      {report.rows.length > 0 && (
+    <ReportBasis report={report} file={table.fileName}>
+      <Space direction="vertical" size={16} style={{ width: '100%' }}>
+        <CliCommandCard job="ab-report" note="分桶点击率、置信区间与显著性检验" />
+        {!report.hasSignificance && (
+          <Alert
+            type="info"
+            showIcon
+            message="比较条件不足，仅展示观测值。请核对分桶、基线与统计字段。"
+          />
+        )}
+        {report.rows.length > 0 && (
+          <CollapsibleCard
+            title={
+              report.hasSignificance
+                ? '逐桶 CTR (%) · Wilson CI · ★ 表示相对基线显著'
+                : '逐桶 CTR (%)'
+            }
+            icon={<BarChartOutlined />}
+            accent={ACCENTS.rank}
+          >
+            <AbCtrChart {...report} fileName="ab-report-ctr.png" />
+          </CollapsibleCard>
+        )}
         <CollapsibleCard
-          title={
-            report.hasSignificance
-              ? '逐桶 CTR (%) · Wilson CI · ★ 表示相对基线显著'
-              : '逐桶 CTR (%)'
-          }
-          icon={<BarChartOutlined />}
-          accent={ACCENTS.rank}
+          title="分桶明细"
+          icon={<TableOutlined />}
+          accent={ACCENTS.rerank}
+          defaultOpen={false}
         >
-          <AbCtrChart {...report} fileName="ab-report-ctr.png" />
+          <Table<AbBucketRow>
+            size="small"
+            rowKey="bucket"
+            pagination={false}
+            dataSource={report.rows}
+            scroll={{ x: 'max-content' }}
+            columns={[
+              { title: 'bucket', dataIndex: 'bucket' },
+              { title: '曝光', dataIndex: 'impressions', render: numberText },
+              { title: '点击', dataIndex: 'clicks', render: numberText },
+              { title: 'CTR', dataIndex: 'ctr', render: pct },
+              {
+                title: '置信区间',
+                key: 'ci',
+                render: (_, r) =>
+                  report.hasSignificance ? `[${pct(r.ciLow)}, ${pct(r.ciHigh)}]` : '—',
+              },
+              { title: 'lift', dataIndex: 'lift', render: pct },
+              {
+                title: 'p',
+                dataIndex: 'pValue',
+                render: (_, r) => (r.isBaseline ? '—' : numberText(r.pValue)),
+              },
+              {
+                title: '显著',
+                key: 'sig',
+                render: (_, r) =>
+                  r.isBaseline ? (
+                    <Tag>基线</Tag>
+                  ) : r.significant === null ? (
+                    '—'
+                  ) : r.significant ? (
+                    '是'
+                  ) : (
+                    '否'
+                  ),
+              },
+              {
+                title: '最小样本/臂',
+                key: 'sample',
+                render: (_, r) => (r.minSampleInf ? '∞' : numberText(r.minSample)),
+              },
+            ]}
+          />
         </CollapsibleCard>
-      )}
-      <CollapsibleCard
-        title="分桶明细"
-        icon={<TableOutlined />}
-        accent={ACCENTS.rerank}
-        defaultOpen={false}
-      >
-        <Table<AbBucketRow>
-          size="small"
-          rowKey="bucket"
-          pagination={false}
-          dataSource={report.rows}
-          scroll={{ x: 'max-content' }}
-          columns={[
-            { title: 'bucket', dataIndex: 'bucket' },
-            { title: '曝光', dataIndex: 'impressions', render: numberText },
-            { title: '点击', dataIndex: 'clicks', render: numberText },
-            { title: 'CTR', dataIndex: 'ctr', render: pct },
-            {
-              title: '置信区间',
-              key: 'ci',
-              render: (_, r) =>
-                report.hasSignificance ? `[${pct(r.ciLow)}, ${pct(r.ciHigh)}]` : '—',
-            },
-            { title: 'lift', dataIndex: 'lift', render: pct },
-            {
-              title: 'p',
-              dataIndex: 'pValue',
-              render: (_, r) => (r.isBaseline ? '—' : numberText(r.pValue)),
-            },
-            {
-              title: '显著',
-              key: 'sig',
-              render: (_, r) =>
-                r.isBaseline ? (
-                  <Tag>基线</Tag>
-                ) : r.significant === null ? (
-                  '—'
-                ) : r.significant ? (
-                  '是'
-                ) : (
-                  '否'
-                ),
-            },
-            {
-              title: '最小样本/臂',
-              key: 'sample',
-              render: (_, r) => (r.minSampleInf ? '∞' : numberText(r.minSample)),
-            },
-          ]}
-        />
-      </CollapsibleCard>
-    </Space>
+      </Space>
+    </ReportBasis>
   );
 }
