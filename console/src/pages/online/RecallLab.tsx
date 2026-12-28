@@ -1,6 +1,7 @@
+import ItemMetaNotice from '../../components/explain/ItemMetaNotice';
 import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Alert, Button, Card, Col, Input, InputNumber, Row, Select, Space } from 'antd';
+import { Button, Card, Col, Input, InputNumber, Row, Select, Space } from 'antd';
 import {
   ApartmentOutlined,
   CheckCircleOutlined,
@@ -10,8 +11,8 @@ import {
 } from '@ant-design/icons';
 import { getRecommend } from '../../api/recommend';
 import { queryKeys } from '../../api/queryKeys';
-import { toApiError } from '../../api/client';
-import { useDebugParams } from '../../hooks/useDebugParams';
+import { DebugError, DebugSnapshot } from '../../components/debug/DebugSnapshot';
+import { useDebugParams, executionOptions } from '../../hooks/useDebugParams';
 import { useItemMeta } from '../../hooks/useItemMeta';
 import { RECALL_CHANNELS, decodeRecallChannels, encodeRecallChannels } from '../../recall/channels';
 import PageHeader from '../../components/PageHeader';
@@ -31,7 +32,7 @@ type Params = { userId: number; size: number; scene: string; q: string; recallCh
 // 最终存活多少、哪些 item 被多路协同命中。复用 ?explain=true 的 channelRecall/channelContribution + recallFrom。
 // recallChannels 非空时走后端调试覆盖,只跑指定通道(对齐 eval --recall-only)。
 export default function RecallLab() {
-  const { initial, applied, setApplied, userId, scene } = useDebugParams<Params>({
+  const { initial, applied, setApplied, key, userId, scene } = useDebugParams<Params>({
     userId: 1,
     size: 30,
     scene: 'feed',
@@ -43,8 +44,10 @@ export default function RecallLab() {
   const [channels, setChannels] = useState<string[]>(decodeRecallChannels(initial.recallChannels));
   const [selectedChannel, setSelectedChannel] = useState<string | null>(null);
 
+  const dirty=userId!==applied.userId || q!==applied.q || scene!==applied.scene || size!==applied.size || encodeRecallChannels(channels)!==applied.recallChannels;
   const query = useQuery({
-    queryKey: queryKeys.recallLab(applied),
+    ...executionOptions,
+    queryKey: key(queryKeys.recallLab(applied)),
     queryFn: () =>
       getRecommend({
         userId: applied.userId,
@@ -65,7 +68,7 @@ export default function RecallLab() {
   const explain = query.data?.explain ?? null;
   const stats = useMemo(() => deriveChannelStats(explain, items), [explain, items]);
   const maxScore = items.reduce((m, it) => Math.max(m, it.score), 0);
-  const itemMeta = useItemMeta(items.map((it) => it.itemId));
+  const meta = useItemMeta(items.map((it) => it.itemId));
 
   const liveChannels = stats.filter((s) => s.rawCount > 0).length;
   const multiHit = items.filter((it) => new Set(it.recallFrom).size >= 2).length;
@@ -85,7 +88,7 @@ export default function RecallLab() {
       <Card size="small" bordered={false}>
         <Space wrap size={[16, 8]}>
           <DebugField label="条数">
-            <InputNumber min={1} max={200} value={size} onChange={(v) => v && setSize(v)} />
+            <InputNumber precision={0} min={1} max={200} value={size} onChange={(v) => v && setSize(v)} />
           </DebugField>
           <DebugField label="查询词">
             <Input
@@ -94,7 +97,7 @@ export default function RecallLab() {
               value={q}
               onChange={(e) => setQ(e.target.value)}
               style={{ width: 240 }}
-              onPressEnter={run}
+              onPressEnter={e=>{if(!e.nativeEvent.isComposing)run()}}
             />
           </DebugField>
           <DebugField label="召回通道">
@@ -113,9 +116,11 @@ export default function RecallLab() {
           </Button>
         </Space>
       </Card>
+      <DebugSnapshot applied={applied} dirty={dirty}/>
+      <ItemMetaNotice meta={meta}/>
 
       {query.isError ? (
-        <Alert type="error" message={toApiError(query.error).message} showIcon />
+        <DebugError error={query.error} />
       ) : query.isFetching && !query.data ? (
         <ResultRowsSkeleton rows={6} />
       ) : items.length === 0 ? (
@@ -172,13 +177,13 @@ export default function RecallLab() {
                 />
               ) : (
                 <Space direction="vertical" size={8} style={{ width: '100%' }}>
-                  {shownItems.map((it, i) => (
+                  {shownItems.map((it) => (
                     <ItemCard
                       key={it.itemId}
                       item={it}
-                      rank={i + 1}
+                      rank={items.indexOf(it) + 1}
                       maxScore={maxScore}
-                      meta={itemMeta(it.itemId)}
+                      meta={meta.lookup(it.itemId)}
                       breakdown={explain?.scores?.[it.itemId]}
                     />
                   ))}

@@ -17,7 +17,7 @@ export function GlobalUserProvider({ children }: { children: ReactNode }) {
   const [userId, setUserIdState] = useState<number>(() => {
     const raw = localStorage.getItem(LS_USER);
     const n = raw ? Number(raw) : 1;
-    return Number.isFinite(n) && n > 0 ? n : 1;
+    return Number.isSafeInteger(n) && n > 0 ? n : 1;
   });
   const [scene, setSceneState] = useState<string>(() => localStorage.getItem(LS_SCENE) ?? 'feed');
 

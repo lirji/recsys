@@ -1,3 +1,4 @@
+import { advertiserId } from './advertiserIds';
 import { http } from './client';
 import type { SearchAdsResponse } from './types';
 
@@ -10,16 +11,44 @@ export async function getSearchAds(p: {
   const { data } = await http.get<SearchAdsResponse>('/api/search-ads', {
     params: { q: p.q, userId: p.userId, slots: p.slots, scene: p.scene },
   });
-  return data;
+  return {
+    ...data,
+    ads: data.ads.map((ad) => ({
+      ...ad,
+      adId: exact(ad.adId, ad.adIdText),
+      advertiserId: exact(ad.advertiserId, ad.advertiserIdText),
+      creativeId: exact(ad.creativeId, ad.creativeIdText, true),
+    })),
+  };
 }
 
-export async function postAdClick(p: { requestId: string; adId: number; userId: number }): Promise<void> {
+// 兼容只提供 long 的服务；没有可靠文本不能把 JS 舍入后的值回传。
+function exact(id: number | string, text?: string, zero = false) {
+  try {
+    const value = advertiserId(text === undefined ? id : text, zero);
+    if (
+      text !== undefined &&
+      (typeof id === 'string' || Number.isSafeInteger(id)) &&
+      String(id) !== value
+    )
+      return '';
+    return value;
+  } catch {
+    return '';
+  }
+}
+
+export async function postAdClick(p: {
+  requestId: string;
+  adId: number | string;
+  userId: number;
+}): Promise<void> {
   await http.post('/api/ad/click', null, { params: p });
 }
 
 export async function postAdConversion(p: {
   requestId: string;
-  adId: number;
+  adId: number | string;
   userId: number;
 }): Promise<void> {
   await http.post('/api/ad/conversion', null, { params: p });
@@ -27,7 +56,7 @@ export async function postAdConversion(p: {
 
 export async function postAdOutcome(p: {
   eventId: string;
-  advertiserId: number;
+  advertiserId: number | string;
   userId: number;
   objective?: string;
   value?: number;

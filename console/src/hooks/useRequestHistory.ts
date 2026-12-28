@@ -19,32 +19,35 @@ export function useRequestHistory<P, D>(max = 20) {
 
   const push = useCallback(
     (params: P, data: D, durationMs: number) => {
-      setEntries((prev) => {
-        const e: HistoryEntry<P, D> = {
-          id: `h${(seq.current += 1)}`,
-          ts: Date.now(),
-          durationMs,
-          params: redactExposureSecrets(params),
-          data: redactExposureSecrets(data),
-        };
-        return [e, ...prev].slice(0, max);
-      });
+      const e: HistoryEntry<P, D> = {
+        id: `h${(seq.current += 1)}`,
+        ts: Date.now(),
+        durationMs,
+        params: redactExposureSecrets(params),
+        data: redactExposureSecrets(data),
+      };
+      setEntries((prev) => [e, ...prev].slice(0, max));
     },
     [max],
   );
 
-  const toggleSelect = useCallback((id: string) => {
-    setSelected((prev) => {
-      if (prev.includes(id)) return prev.filter((x) => x !== id);
-      // 只保留最近选中的 2 条(FIFO 淘汰最早那条)。
-      return [...prev, id].slice(-2);
-    });
-  }, []);
+  const live = selected.filter((id) => entries.some((entry) => entry.id === id));
+  const toggleSelect = useCallback(
+    (id: string) => {
+      setSelected((prev) => {
+        prev = prev.filter((key) => entries.some((e) => e.id === key));
+        if (prev.includes(id)) return prev.filter((x) => x !== id);
+        // 只保留最近选中的 2 条(FIFO 淘汰最早那条)。
+        return [...prev, id].slice(-2);
+      });
+    },
+    [entries],
+  );
 
   const clear = useCallback(() => {
     setEntries([]);
     setSelected([]);
   }, []);
 
-  return { entries, push, clear, selected, toggleSelect };
+  return { entries, push, clear, selected: live, toggleSelect };
 }

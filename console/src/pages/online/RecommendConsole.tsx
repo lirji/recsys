@@ -1,16 +1,16 @@
-import { formatError, showApiError } from '../../api/errors';
+import ItemMetaNotice from '../../components/explain/ItemMetaNotice';
+import { showApiError } from '../../api/errors';
 import SandboxNaturalConsole from './SandboxNaturalConsole';
 import { NaturalKind } from '../../api/naturalExposure';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { App, Alert, Button, Card, Input, InputNumber, Modal, Space, Typography } from 'antd';
+import { Button, Card, Input, InputNumber, Modal, Space, Typography } from 'antd';
 import { getRecommend } from '../../api/recommend';
 import { queryKeys } from '../../api/queryKeys';
 import { makeEvent, reportBehavior } from '../../api/behavior';
-import { toApiError } from '../../api/client';
-import { useGlobalUser } from '../../hooks/useGlobalUser';
+import { DebugError, DebugSnapshot } from '../../components/debug/DebugSnapshot';
 import { useRequestHistory, type HistoryEntry } from '../../hooks/useRequestHistory';
-import { useUrlParams } from '../../hooks/useUrlParams';
+import { useDebugParams, executionOptions } from '../../hooks/useDebugParams';
 import { useItemMeta } from '../../hooks/useItemMeta';
 import { HistoryOutlined, ShareAltOutlined, ThunderboltOutlined } from '@ant-design/icons';
 import ItemCard from '../../components/explain/ItemCard';
@@ -37,35 +37,13 @@ const label = (p: RecParams) =>
   `u${p.userId} · size ${p.size} · ${p.scene}${p.q ? ` · q="${p.q}"` : ''}`;
 
 function LegacyRecommendConsole() {
-  const { userId, scene, setUserId, setScene } = useGlobalUser();
-  const { message } = App.useApp();
-  const { initial, write } = useUrlParams<RecParams>({ userId, size: 10, scene, q: '' });
+  const { initial, applied, setApplied, key, userId, scene, setUserId, message, shareLink, setScene } = useDebugParams<RecParams>({ userId:1, size: 10, scene:'feed', q: '' });
   const [size, setSize] = useState(initial.size);
   const [q, setQ] = useState(initial.q);
-  // applied = 真正发起请求的参数快照;进 queryKey → 切参数缓存正确、重跑可靠。切顶栏 userId 不自动重取(仍按钮驱动)。
-  const [applied, setApplied] = useState<RecParams>(initial);
-
-  // URL 带参进入时,把全局 userId/scene 同步成链接里的值(一次);applied 变化写回 URL → 可复制分享。
-  useEffect(() => {
-    if (initial.userId !== userId) setUserId(initial.userId);
-    if (initial.scene !== scene) setScene(initial.scene);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-  useEffect(() => {
-    write(applied);
-  }, [applied, write]);
-
-  const shareLink = async () => {
-    try {
-      await navigator.clipboard.writeText(window.location.href);
-      message.success('已复制分享链接(含当前参数)');
-    } catch {
-      message.error(formatError('CLIPBOARD_UNAVAILABLE'));
-    }
-  };
-
+  const dirty=userId!==applied.userId || q!==applied.q || scene!==applied.scene || size!==applied.size;
   const query = useQuery({
-    queryKey: queryKeys.recommend(applied),
+    ...executionOptions,
+    queryKey: key(queryKeys.recommend(applied)),
     // 调试台默认带 explain=true:拿真实逐阶段计数 + 打分分解(explain 请求后端旁路缓存)。
     queryFn: () => getRecommend({ ...applied, explain: true }),
   });
@@ -79,7 +57,7 @@ function LegacyRecommendConsole() {
     if (query.isFetching) fetchStart.current = performance.now();
   }, [query.isFetching]);
   useEffect(() => {
-    if (query.isSuccess && query.data) {
+    if (query.isFetchedAfterMount && query.isSuccess && query.data && fetchStart.current > 0) {
       history.push(
         applied,
         query.data,
@@ -103,7 +81,7 @@ function LegacyRecommendConsole() {
 
   const items = query.data?.items ?? [];
   const maxScore = items.reduce((m, it) => Math.max(m, it.score), 0);
-  const itemMeta = useItemMeta(items.map((it) => it.itemId));
+  const meta = useItemMeta(items.map((it) => it.itemId));
   const explain = query.data?.explain ?? null;
   const stages = useMemo(() => deriveRecStages(items, explain), [items, explain]);
   const flowing = !!query.data && !query.isFetching;
@@ -113,8 +91,8 @@ function LegacyRecommendConsole() {
 
   const report = async (item: RecommendItem, action: 'IMPRESSION' | 'CLICK') => {
     try {
-      const deliveredUserId = query.data?.userId ?? userId;
-      const deliveredScene = query.data?.scene ?? scene;
+      const deliveredUserId = query.data?.userId ?? applied.userId;
+      const deliveredScene = query.data?.scene ?? applied.scene;
       await reportBehavior(
         makeEvent(deliveredUserId, item.itemId, action, deliveredScene, 1.0, item.exposureId),
       );
@@ -144,7 +122,7 @@ function LegacyRecommendConsole() {
       <Card size="small" bordered={false}>
         <Space wrap>
           <DebugField label="条数">
-            <InputNumber min={1} max={200} value={size} onChange={(v) => v && setSize(v)} />
+            <InputNumber precision={0} min={1} max={200} value={size} onChange={(v) => v && setSize(v)} />
           </DebugField>
           <DebugField label="查询词">
             <Input
@@ -153,7 +131,7 @@ function LegacyRecommendConsole() {
               value={q}
               onChange={(e) => setQ(e.target.value)}
               style={{ width: 240 }}
-              onPressEnter={run}
+              onPressEnter={e=>{if(!e.nativeEvent.isComposing)run()}}
             />
           </DebugField>
           <Button type="primary" loading={query.isFetching} onClick={run}>
@@ -161,13 +139,15 @@ function LegacyRecommendConsole() {
           </Button>
         </Space>
       </Card>
+      <DebugSnapshot applied={applied} dirty={dirty}/>
+      <ItemMetaNotice meta={meta}/>
 
       <Card
         title={`推荐结果 (${items.length})`}
         extra={query.data ? <TracePanel traceId={query.data.traceId} raw={query.data} /> : null}
       >
         {query.isError ? (
-          <Alert type="error" message={toApiError(query.error).message} showIcon />
+          <DebugError error={query.error} />
         ) : query.isFetching && !query.data ? (
           <ResultRowsSkeleton rows={size > 8 ? 8 : size} />
         ) : items.length === 0 ? (
@@ -190,14 +170,14 @@ function LegacyRecommendConsole() {
                 item={it}
                 rank={i + 1}
                 maxScore={maxScore}
-                meta={itemMeta(it.itemId)}
+                meta={meta.lookup(it.itemId)}
                 breakdown={explain?.scores?.[it.itemId]}
                 actions={
                   <>
-                    <Button size="small" onClick={() => report(it, 'IMPRESSION')}>
+                    <Button size="small" disabled={dirty} onClick={() => report(it, 'IMPRESSION')}>
                       曝光
                     </Button>
-                    <Button size="small" type="primary" ghost onClick={() => report(it, 'CLICK')}>
+                    <Button size="small" type="primary" ghost disabled={dirty} onClick={() => report(it, 'CLICK')}>
                       👍 点击
                     </Button>
                   </>
@@ -223,7 +203,7 @@ function LegacyRecommendConsole() {
         entries={history.entries}
         selected={history.selected}
         onToggleSelect={history.toggleSelect}
-        onRerun={rerun}
+        onRerun={rerun} rerunDisabled={query.isFetching}
         onClear={history.clear}
         onCompare={() => {
           setCompareOpen(true);

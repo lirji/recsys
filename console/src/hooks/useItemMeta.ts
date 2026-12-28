@@ -1,20 +1,33 @@
+import { useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { getItems } from '../api/items';
-import type { ItemMeta } from '../api/types';
 
-// 批量拉物料元数据并按 id 归约成查表函数。返回 meta(id):有则 ItemMeta,无(缺失/未加载/请求失败)则 undefined。
-// queryKey 按去重排序后的 id 集合缓存,同一批 id 只请求一次;staleTime=Infinity(物料元数据基本不变)。
-// 请求失败静默降级(返回空表),调用方退回 #itemId 展示。
-export function useItemMeta(ids: number[]): (id: number) => ItemMeta | undefined {
-  const uniq = Array.from(new Set(ids)).sort((a, b) => a - b);
-  const { data } = useQuery({
-    queryKey: ['itemMeta', uniq],
-    queryFn: () => getItems(uniq),
-    enabled: uniq.length > 0,
+export function useItemMeta(ids: number[]) {
+  const unique = Array.from(new Set(ids)).sort((a, b) => a - b);
+  const query = useQuery({
+    queryKey: ['itemMeta', unique],
+    queryFn: async ({ signal }) => {
+      // ItemController 最多返回 200 个 ID。按批串行，避免大集合被无声截断。
+      const rows = [];
+      for (let i = 0; i < unique.length; i += 200) {
+        signal.throwIfAborted();
+        rows.push(...(await getItems(unique.slice(i, i + 200))));
+      }
+      return rows;
+    },
+    enabled: unique.length > 0,
     staleTime: Infinity,
     retry: false,
   });
-  const map = new Map<number, ItemMeta>();
-  for (const m of data ?? []) map.set(m.itemId, m);
-  return (id: number) => map.get(id);
+  const lookup = useMemo(() => {
+    const byId = new Map(query.data?.map((row) => [row.itemId, row]));
+    return (id: number) => byId.get(id);
+  }, [query.data]);
+  return {
+    lookup,
+    loading: query.isFetching,
+    error: query.isError,
+    retry: query.refetch,
+    missing: query.isSuccess ? unique.filter((id) => !lookup(id)?.title).length : 0,
+  };
 }

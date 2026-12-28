@@ -1,12 +1,10 @@
-import { formatError, showApiError } from '../../api/errors';
+import { formatError } from '../../api/errors';
 import SandboxSearchAdsConsole from './SandboxSearchAdsConsole';
 import SandboxActionAdsConsole from './SandboxActionAdsConsole';
 import { SANDBOX_CLICK_ENABLED, SANDBOX_CONVERSION_ENABLED } from '../../config/sandboxActions';
 import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
-  App,
-  Alert,
   Button,
   Card,
   Input,
@@ -20,12 +18,12 @@ import {
   Typography,
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
-import { getSearchAds, postAdClick, postAdConversion, postAdOutcome } from '../../api/ads';
+import AdActions from '../../components/debug/AdActions';
+import { getSearchAds } from '../../api/ads';
 import { queryKeys } from '../../api/queryKeys';
-import { toApiError } from '../../api/client';
-import { useGlobalUser } from '../../hooks/useGlobalUser';
+import { DebugError, DebugSnapshot } from '../../components/debug/DebugSnapshot';
 import { useRequestHistory, type HistoryEntry } from '../../hooks/useRequestHistory';
-import { useUrlParams } from '../../hooks/useUrlParams';
+import { useDebugParams, executionOptions } from '../../hooks/useDebugParams';
 import type { SponsoredAd, SearchAdsResponse } from '../../api/types';
 import { channelColor } from '../../components/explain/channelColors';
 import {
@@ -64,33 +62,13 @@ const AdBiddingChart = lazy(() => import('../../components/charts/AdBiddingChart
 const fmt = (n: number, d = 4) => (Number.isFinite(n) ? n.toFixed(d) : '—');
 
 function LegacySearchAdsConsole() {
-  const { userId, scene, setUserId, setScene } = useGlobalUser();
-  const { message } = App.useApp();
-  const { initial, write } = useUrlParams<AdParams>({ userId, scene, q: 'action', slots: 3 });
+  const { initial, applied, setApplied, key, userId, scene, setUserId, message, shareLink, setScene } = useDebugParams<AdParams>({ userId:1, scene:'feed', q: 'action', slots: 3 });
   const [q, setQ] = useState(initial.q);
   const [slots, setSlots] = useState(initial.slots);
-  const [applied, setApplied] = useState<AdParams>(initial);
-
-  useEffect(() => {
-    if (initial.userId !== userId) setUserId(initial.userId);
-    if (initial.scene !== scene) setScene(initial.scene);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-  useEffect(() => {
-    write(applied);
-  }, [applied, write]);
-
-  const shareLink = async () => {
-    try {
-      await navigator.clipboard.writeText(window.location.href);
-      message.success('已复制分享链接(含当前参数)');
-    } catch {
-      message.error(formatError('CLIPBOARD_UNAVAILABLE'));
-    }
-  };
-
+  const dirty=userId!==applied.userId || q!==applied.q || scene!==applied.scene || slots!==applied.slots;
   const query = useQuery({
-    queryKey: queryKeys.searchAds(applied),
+    ...executionOptions,
+    queryKey: key(queryKeys.searchAds(applied)),
     queryFn: () => getSearchAds(applied),
     enabled: !!applied.q.trim(),
   });
@@ -104,7 +82,7 @@ function LegacySearchAdsConsole() {
     if (query.isFetching) fetchStart.current = performance.now();
   }, [query.isFetching]);
   useEffect(() => {
-    if (query.isSuccess && query.data) {
+    if (query.isFetchedAfterMount && query.isSuccess && query.data && fetchStart.current > 0) {
       history.push(
         applied,
         query.data,
@@ -136,38 +114,6 @@ function LegacySearchAdsConsole() {
     if (p.scene !== scene) setScene(p.scene);
     setApplied(p);
     setDrawerOpen(false);
-  };
-
-  const click = async (adId: number) => {
-    try {
-      await postAdClick({ requestId, adId, userId });
-      message.success(`点击已回传 · ad ${adId}(CPC 计费归因走 requestId)`);
-    } catch (e) {
-      showApiError(e, (text) => message.error('点击回传失败: ' + text));
-    }
-  };
-  const convert = async (adId: number) => {
-    try {
-      await postAdConversion({ requestId, adId, userId });
-      message.success(`转化已回传 · ad ${adId}`);
-    } catch (e) {
-      showApiError(e, (text) => message.error('转化回传失败: ' + text));
-    }
-  };
-  const outcome = async (ad: SponsoredAd) => {
-    try {
-      const eventId = `${requestId}:${ad.adId}:outcome:${Date.now()}`;
-      await postAdOutcome({
-        eventId,
-        advertiserId: ad.advertiserId,
-        userId,
-        objective: 'purchase',
-        value: 1,
-      });
-      message.success(`独立 outcome 已回传 · ad ${ad.adId}`);
-    } catch (e) {
-      showApiError(e, (text) => message.error('outcome 回传失败: ' + text));
-    }
   };
 
   const columns: ColumnsType<SponsoredAd> = [
@@ -233,19 +179,8 @@ function LegacySearchAdsConsole() {
       key: 'act',
       width: 200,
       render: (_, r) => (
-        <Space size={4}>
-          <Button size="small" disabled={!requestId} onClick={() => click(r.adId)}>
-            点击
-          </Button>
-          <Button size="small" disabled={!requestId} onClick={() => convert(r.adId)}>
-            转化
-          </Button>
-          <Tooltip title="A7 独立转化事实,不依赖 requestId 计费链">
-            <Button size="small" disabled={!requestId} onClick={() => outcome(r)}>
-              outcome
-            </Button>
-          </Tooltip>
-        </Space>
+        <AdActions ad={r} userId={applied.userId} requestId={requestId}
+          disabled={dirty || query.isFetching || query.data?.userId!==applied.userId}/>
       ),
     },
   ];
@@ -274,17 +209,19 @@ function LegacySearchAdsConsole() {
               value={q}
               onChange={(e) => setQ(e.target.value)}
               style={{ width: 240 }}
-              onPressEnter={run}
+              onPressEnter={e=>{if(!e.nativeEvent.isComposing)run()}}
             />
           </DebugField>
           <DebugField label="广告位数">
-            <InputNumber min={1} max={10} value={slots} onChange={(v) => v && setSlots(v)} />
+            <InputNumber precision={0} min={1} max={10} value={slots} onChange={(v) => v && setSlots(v)} />
           </DebugField>
           <Button type="primary" loading={query.isFetching} onClick={run}>
             检索广告
           </Button>
         </Space>
       </Card>
+      <DebugSnapshot applied={applied} dirty={dirty}/>
+      {query.data && query.data.userId!==applied.userId && <Typography.Text type="warning">返回用户与请求不符，禁止回传。</Typography.Text>}
 
       <Card
         title={`赞助广告 (${ads.length})`}
@@ -295,11 +232,11 @@ function LegacySearchAdsConsole() {
         }
       >
         {query.isError ? (
-          <Alert type="error" message={toApiError(query.error).message} showIcon />
+          <DebugError error={query.error} />
         ) : (
           <Table<SponsoredAd>
             size="small"
-            rowKey="adId"
+            rowKey={r=>r.position}
             columns={columns}
             dataSource={ads}
             loading={query.isFetching}
@@ -357,7 +294,7 @@ function LegacySearchAdsConsole() {
         entries={history.entries}
         selected={history.selected}
         onToggleSelect={history.toggleSelect}
-        onRerun={rerun}
+        onRerun={rerun} rerunDisabled={query.isFetching}
         onClear={history.clear}
         onCompare={() => {
           setCompareOpen(true);
@@ -377,7 +314,7 @@ function LegacySearchAdsConsole() {
         footer={null}
         width={920}
       >
-        {selectedEntries.length === 2 ? (
+        {selectedEntries.some(e=>e.data.ads.some(a=>!a.adId)) ? <span>缺少精确广告标识，无法可靠对比。</span> : selectedEntries.length === 2 ? (
           <ResultDiff<SponsoredAd>
             aLabel={adLabel(selectedEntries[1].params)}
             bLabel={adLabel(selectedEntries[0].params)}

@@ -1,11 +1,11 @@
-import { useEffect, useMemo, useState } from 'react';
+import ItemMetaNotice from '../../components/explain/ItemMetaNotice';
+import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Alert, Button, Card, Col, Input, InputNumber, Row, Select, Space, Tag, Typography } from 'antd';
+import { Button, Card, Col, Input, InputNumber, Row, Select, Space, Tag, Typography } from 'antd';
 import { DiffOutlined } from '@ant-design/icons';
 import { getRecommend } from '../../api/recommend';
-import { toApiError } from '../../api/client';
-import { useGlobalUser } from '../../hooks/useGlobalUser';
-import { useUrlParams } from '../../hooks/useUrlParams';
+import { DebugError, DebugSnapshot } from '../../components/debug/DebugSnapshot';
+import { useDebugParams, executionOptions } from '../../hooks/useDebugParams';
 import { useItemMeta } from '../../hooks/useItemMeta';
 import PageHeader from '../../components/PageHeader';
 import DebugField from '../../components/debug/DebugField';
@@ -38,11 +38,10 @@ const sideLabel = (rank: string, rerank: string) => `rank=${rank} · rerank=${re
 // 策略对比台:固定 (userId,size,q),让 A/B 两侧各走不同 rank×rerank 策略并排 diff。
 // 依赖 /api/recommend 的策略覆盖参数(rankStrategy/rerankStrategy),绕过实验分桶、跳过冷启动,使对比确定可复现。
 export default function StrategyLab() {
-  const { userId, scene, setUserId, setScene } = useGlobalUser();
-  const { initial, write } = useUrlParams<Params>({
-    userId,
+  const { initial, applied, setApplied, key, userId, scene } = useDebugParams<Params>({
+    userId:1,
     size: 10,
-    scene,
+    scene:'feed',
     q: '',
     aRank: 'onnx',
     aRerank: 'diversity',
@@ -55,19 +54,10 @@ export default function StrategyLab() {
   const [aRerank, setARerank] = useState(initial.aRerank);
   const [bRank, setBRank] = useState(initial.bRank);
   const [bRerank, setBRerank] = useState(initial.bRerank);
-  const [applied, setApplied] = useState<Params>(initial);
-
-  useEffect(() => {
-    if (initial.userId !== userId) setUserId(initial.userId);
-    if (initial.scene !== scene) setScene(initial.scene);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-  useEffect(() => {
-    write(applied);
-  }, [applied, write]);
-
+  const dirty=userId!==applied.userId || q!==applied.q || scene!==applied.scene || size!==applied.size || aRank!==applied.aRank || bRank!==applied.bRank || aRerank!==applied.aRerank || bRerank!==applied.bRerank;
   const queryA = useQuery({
-    queryKey: ['strategy-lab', 'A', applied.userId, applied.size, applied.scene, applied.q, applied.aRank, applied.aRerank],
+    ...executionOptions,
+    queryKey: key(['strategy-lab', 'A', applied.userId, applied.size, applied.scene, applied.q, applied.aRank, applied.aRerank]),
     queryFn: () =>
       getRecommend({
         userId: applied.userId,
@@ -80,7 +70,8 @@ export default function StrategyLab() {
       }),
   });
   const queryB = useQuery({
-    queryKey: ['strategy-lab', 'B', applied.userId, applied.size, applied.scene, applied.q, applied.bRank, applied.bRerank],
+    ...executionOptions,
+    queryKey: key(['strategy-lab', 'B', applied.userId, applied.size, applied.scene, applied.q, applied.bRank, applied.bRerank]),
     queryFn: () =>
       getRecommend({
         userId: applied.userId,
@@ -99,7 +90,7 @@ export default function StrategyLab() {
   const bItems = queryB.data?.items ?? [];
   const stagesA = useMemo(() => deriveRecStages(aItems, queryA.data?.explain), [aItems, queryA.data]);
   const stagesB = useMemo(() => deriveRecStages(bItems, queryB.data?.explain), [bItems, queryB.data]);
-  const itemMeta = useItemMeta([...aItems, ...bItems].map((it) => it.itemId));
+  const meta = useItemMeta([...aItems, ...bItems].map((it) => it.itemId));
 
   const fetching = queryA.isFetching || queryB.isFetching;
   const anyError = queryA.isError || queryB.isError;
@@ -192,6 +183,7 @@ export default function StrategyLab() {
           />
         </Space>
       </Card>
+
     );
   };
 
@@ -206,7 +198,7 @@ export default function StrategyLab() {
       <Card size="small" bordered={false}>
         <Space wrap size={[16, 8]}>
           <DebugField label="条数">
-            <InputNumber min={1} max={100} value={size} onChange={(v) => v && setSize(v)} />
+            <InputNumber precision={0} min={1} max={100} value={size} onChange={(v) => v && setSize(v)} />
           </DebugField>
           <DebugField label="查询词">
             <Input
@@ -215,7 +207,7 @@ export default function StrategyLab() {
               value={q}
               onChange={(e) => setQ(e.target.value)}
               style={{ width: 220 }}
-              onPressEnter={run}
+              onPressEnter={e=>{if(!e.nativeEvent.isComposing)run()}}
             />
           </DebugField>
           <Button type="primary" icon={<DiffOutlined />} loading={fetching} onClick={run}>
@@ -224,6 +216,8 @@ export default function StrategyLab() {
         </Space>
       </Card>
 
+      <DebugSnapshot applied={applied} dirty={dirty}/>
+      <ItemMetaNotice meta={meta}/>
       <Row gutter={[16, 16]} align="stretch">
         <Col xs={24} lg={12}>
           {sideCard({
@@ -259,7 +253,7 @@ export default function StrategyLab() {
 
       <Card title="A / B 结果对比">
         {anyError ? (
-          <Alert type="error" showIcon message={toApiError(queryA.error ?? queryB.error).message} />
+          <DebugError error={queryA.error ?? queryB.error} />
         ) : fetching && !bothReady ? (
           <ResultRowsSkeleton rows={6} />
         ) : !bothReady ? (
@@ -282,7 +276,7 @@ export default function StrategyLab() {
             bItems={bItems}
             keyOf={(t) => t.itemId}
             primary={(t) => {
-              const m = itemMeta(t.itemId);
+              const m = meta.lookup(t.itemId);
               return m?.title ? (
                 <Space size={6}>
                   <Typography.Text ellipsis style={{ maxWidth: 220 }}>

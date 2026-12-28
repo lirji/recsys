@@ -60,9 +60,12 @@ export interface ItemMeta {
 // ===== 搜索广告 =====
 export type AdChannel = 'KW_EXACT' | 'KW_BROAD' | 'SEMANTIC_AD' | 'U2A' | 'HOT_AD';
 export interface SponsoredAd {
-  adId: number;
+  adId: number|string;
   itemId: number;
-  advertiserId: number;
+  advertiserId: number|string;
+  adIdText?: string;
+  advertiserIdText?: string;
+  creativeIdText?: string;
   bidwordId: number;
   title: string;
   channel: AdChannel;
@@ -74,7 +77,7 @@ export interface SponsoredAd {
   ecpm: number;
   chargedPrice: number;
   position: number;
-  creativeId: number;
+  creativeId: number|string;
   bidType: string; // CPC/OCPC/CPM/OCPM/CPA
 }
 export interface SearchAdsResponse {

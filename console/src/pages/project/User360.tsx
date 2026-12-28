@@ -3,6 +3,8 @@ import { useQuery } from '@tanstack/react-query';
 import { Alert, Badge, Button, Card, Descriptions, Empty, InputNumber, Space, Table, Tag, Typography } from 'antd';
 import { UserOutlined } from '@ant-design/icons';
 import { useSearchParams } from 'react-router-dom';
+import ItemMetaNotice from '../../components/explain/ItemMetaNotice';
+import { queryKeys } from '../../api/queryKeys';
 import { getUserProfile } from '../../api/user360';
 import { getInterests } from '../../api/user';
 import { toApiError } from '../../api/client';
@@ -24,9 +26,9 @@ const fmtTs = (ms: number) => (ms ? new Date(ms).toLocaleString() : '—');
 
 export default function User360() {
   const { userId, setUserId } = useGlobalUser();
-  const [search] = useSearchParams();
+  const [search,setSearch] = useSearchParams();
   const fromUrl = Number(search.get('userId'));
-  const seed = Number.isFinite(fromUrl) && fromUrl > 0 ? fromUrl : userId;
+  const seed = Number.isSafeInteger(fromUrl) && fromUrl > 0 ? fromUrl : userId;
   const [uid, setUid] = useState(seed);
   const [applied, setApplied] = useState(seed);
 
@@ -40,7 +42,7 @@ export default function User360() {
     queryFn: () => getUserProfile(applied),
   });
   const interests = useQuery({
-    queryKey: ['user360-interests', applied],
+    queryKey: queryKeys.interests(applied),
     queryFn: () => getInterests(applied),
     retry: false,
   });
@@ -52,7 +54,8 @@ export default function User360() {
   const failedSections = (Object.keys(SECTION_LABELS) as UserProfileSection[]).filter(failed);
   const behaviorIds = view?.recentBehavior.map((b) => b.itemId) ?? [];
   const seqIds = view?.realtime.recentSeqItems ?? [];
-  const itemMeta = useItemMeta([...behaviorIds, ...seqIds]);
+  const meta = useItemMeta([...behaviorIds, ...seqIds]);
+  const itemMeta=meta.lookup;
 
   const columns = useMemo(
     () => [
@@ -80,12 +83,16 @@ export default function User360() {
       { title: '评分', dataIndex: 'value', render: (v: number | null) => (v == null ? '—' : v) },
       { title: '时间', dataIndex: 'ts', render: (ts: number) => fmtTs(ts) },
     ],
-    // itemMeta 依赖每次渲染新函数,故不进 deps(表格渲染即用当前 meta);列结构稳定。
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [query.dataUpdatedAt],
+    [itemMeta],
   );
 
-  const run = () => setApplied(uid);
+  const run = () => {
+    if (!Number.isSafeInteger(uid) || uid<=0 || query.isFetching) return;
+    if(uid===applied){void query.refetch();void interests.refetch();}
+    setApplied(uid);
+    setUserId(uid);
+    setSearch({userId:String(uid)},{replace:true});
+  };
 
   return (
     <Space direction="vertical" size={16} style={{ width: '100%' }}>
@@ -97,13 +104,15 @@ export default function User360() {
       <Card size="small" bordered={false}>
         <Space wrap>
           <span>userId</span>
-          <InputNumber min={1} value={uid} onChange={(v) => v && setUid(v)} onPressEnter={run} />
+          <InputNumber aria-label="查询用户" precision={0} max={Number.MAX_SAFE_INTEGER} min={1} value={uid} onChange={(v) => v && setUid(v)} onPressEnter={run} />
           <Button type="primary" icon={<UserOutlined />} loading={query.isFetching} onClick={run}>
             查询
           </Button>
         </Space>
       </Card>
 
+      <Typography.Text type="secondary">当前查询 · 用户 {applied}{uid!==applied && '（输入尚未应用）'}</Typography.Text>
+      {!query.isError && <ItemMetaNotice meta={meta}/>}
       {view && !query.isError && failedSections.length > 0 && (
         <Alert type="warning" showIcon message="部分信息暂时不可读取" description={
           <Space direction="vertical" size={2}>

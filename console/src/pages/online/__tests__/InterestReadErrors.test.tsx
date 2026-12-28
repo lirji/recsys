@@ -14,7 +14,7 @@ vi.mock('../../../api/user360', () => ({ getUserProfile: vi.fn() }));
 vi.mock('../../../hooks/useGlobalUser', () => ({
   useGlobalUser: () => ({ userId: 1, setUserId: vi.fn() }),
 }));
-vi.mock('../../../hooks/useItemMeta', () => ({ useItemMeta: () => () => undefined }));
+vi.mock('../../../hooks/useItemMeta', () => ({ useItemMeta: () => ({lookup: () => undefined}) }));
 
 const failedRead = {
   isAxiosError: true,

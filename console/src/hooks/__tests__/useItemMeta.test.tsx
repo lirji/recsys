@@ -17,13 +17,27 @@ it('标题补全HTTP失败保留undefined回退，重新取得数据后恢复标
   });
   const { result, unmount } = renderHook(() => useItemMeta([7, 7]), { wrapper });
   await waitFor(() => expect(client.getQueryState(['itemMeta', [7]])?.status).toBe('error'));
-  expect(result.current(7)).toBeUndefined();
+  expect(result.current.lookup(7)).toBeUndefined();
   expect(vi.mocked(getItems)).toHaveBeenCalledTimes(1);
   vi.mocked(getItems).mockResolvedValue([
     { itemId: 7, title: '恢复的标题', category: 'Drama', tags: [] },
   ]);
   await client.refetchQueries({ queryKey: ['itemMeta', [7]] });
-  await waitFor(() => expect(result.current(7)?.title).toBe('恢复的标题'));
+  await waitFor(() => expect(result.current.lookup(7)?.title).toBe('恢复的标题'));
+  unmount();
+  client.clear();
+});
+
+it('201 个不同的物料按 200 的服务上限查询', async () => {
+  vi.mocked(getItems).mockReset().mockResolvedValue([]);
+  const client = new QueryClient();
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  );
+  const ids = Array.from({ length: 201 }, (_, i) => i + 1);
+  const { result, unmount } = renderHook(() => useItemMeta([...ids, 1]), { wrapper });
+  await waitFor(() => expect(result.current.missing).toBe(201));
+  expect(vi.mocked(getItems).mock.calls.map(([batch]) => batch.length)).toEqual([200, 1]);
   unmount();
   client.clear();
 });

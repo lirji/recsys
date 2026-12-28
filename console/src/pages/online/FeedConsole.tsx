@@ -1,10 +1,11 @@
+import ItemMetaNotice from '../../components/explain/ItemMetaNotice';
 import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Alert, Button, Card, Input, InputNumber, Space, Statistic, Tag, Typography } from 'antd';
+import { Button, Card, Input, InputNumber, Space, Statistic, Tag, Typography } from 'antd';
 import { getFeed } from '../../api/feed';
 import { queryKeys } from '../../api/queryKeys';
-import { toApiError } from '../../api/client';
-import { useDebugParams } from '../../hooks/useDebugParams';
+import { DebugError, DebugSnapshot } from '../../components/debug/DebugSnapshot';
+import { useDebugParams, executionOptions } from '../../hooks/useDebugParams';
 import { useItemMeta } from '../../hooks/useItemMeta';
 import { AppstoreOutlined } from '@ant-design/icons';
 import RecallTags from '../../components/explain/RecallTags';
@@ -30,7 +31,7 @@ export default function FeedConsole() {
 }
 
 function LegacyFeedConsole() {
-  const { applied, setApplied, userId, scene } = useDebugParams<FeedParams>({
+  const { applied, setApplied, key, userId, scene } = useDebugParams<FeedParams>({
     userId: 1,
     size: 12,
     scene: 'feed',
@@ -39,15 +40,17 @@ function LegacyFeedConsole() {
   const [size, setSize] = useState(applied.size);
   const [q, setQ] = useState(applied.q);
 
+  const dirty=userId!==applied.userId || q!==applied.q || scene!==applied.scene || size!==applied.size;
   const query = useQuery({
-    queryKey: queryKeys.feed(applied),
+    ...executionOptions,
+    queryKey: key(queryKeys.feed(applied)),
     queryFn: () => getFeed(applied),
   });
 
   const entries = query.data?.entries ?? [];
   const adCount = entries.filter((e) => e.ad).length;
   // 只给自然结果查元数据(广告标题走广告侧,feed entry 未携带);裸 #itemId 显示成真实标题。
-  const itemMeta = useItemMeta(entries.filter((e) => !e.ad).map((e) => e.itemId));
+  const meta = useItemMeta(entries.filter((e) => !e.ad).map((e) => e.itemId));
   const stages = useMemo(() => deriveFeedStages(entries), [entries]);
   const flowing = !!query.data && !query.isFetching;
 
@@ -65,16 +68,18 @@ function LegacyFeedConsole() {
       <Card size="small" bordered={false}>
         <Space wrap>
           <DebugField label="条数">
-            <InputNumber min={1} max={100} value={size} onChange={(v) => v && setSize(v)} />
+            <InputNumber precision={0} min={1} max={100} value={size} onChange={(v) => v && setSize(v)} />
           </DebugField>
           <DebugField label="查询词">
-            <Input allowClear placeholder="可选" value={q} onChange={(e) => setQ(e.target.value)} style={{ width: 200 }} onPressEnter={run} />
+            <Input allowClear placeholder="可选" value={q} onChange={(e) => setQ(e.target.value)} style={{ width: 200 }} onPressEnter={e=>{if(!e.nativeEvent.isComposing)run()}} />
           </DebugField>
           <Button type="primary" loading={query.isFetching} onClick={run}>
             拉取混排 Feed
           </Button>
         </Space>
       </Card>
+      <DebugSnapshot applied={applied} dirty={dirty}/>
+      <ItemMetaNotice meta={meta}/>
 
       <Space size={24} wrap>
         <Statistic title="总条数" value={entries.length} />
@@ -92,7 +97,7 @@ function LegacyFeedConsole() {
         extra={query.data ? <TracePanel traceId={query.data.traceId} requestId={query.data.requestId} raw={query.data} /> : null}
       >
         {query.isError ? (
-          <Alert type="error" message={toApiError(query.error).message} showIcon />
+          <DebugError error={query.error} />
         ) : query.isFetching && !query.data ? (
           <Typography.Text type="secondary">加载中…</Typography.Text>
         ) : entries.length === 0 ? (
@@ -126,10 +131,10 @@ function LegacyFeedConsole() {
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <Space size={8} wrap>
                     {e.ad ? <Tag color="gold">赞助</Tag> : null}
-                    {!e.ad && itemMeta(e.itemId)?.title ? (
+                    {!e.ad && meta.lookup(e.itemId)?.title ? (
                       <>
                         <Typography.Text strong className="item-title">
-                          {itemMeta(e.itemId)!.title}
+                          {meta.lookup(e.itemId)!.title}
                         </Typography.Text>
                         <Typography.Text type="secondary" className="mono" style={{ fontSize: 12 }}>
                           #{e.itemId}

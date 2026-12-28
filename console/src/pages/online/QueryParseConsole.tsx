@@ -1,10 +1,10 @@
 import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Alert, Button, Card, Descriptions, Input, Space, Table, Tag, Typography } from 'antd';
+import { Button, Card, Descriptions, Input, Space, Table, Tag, Typography } from 'antd';
 import { parseQuery } from '../../api/query';
 import { queryKeys } from '../../api/queryKeys';
-import { toApiError } from '../../api/client';
-import { useDebugParams } from '../../hooks/useDebugParams';
+import { DebugError, DebugSnapshot } from '../../components/debug/DebugSnapshot';
+import { useDebugParams, executionOptions } from '../../hooks/useDebugParams';
 import FunnelBand from '../../components/funnel/FunnelBand';
 import PageHeader from '../../components/PageHeader';
 import DebugField from '../../components/debug/DebugField';
@@ -15,11 +15,13 @@ import TracePanel from '../../components/explain/TracePanel';
 type QueryParams = { userId: number; q: string };
 
 export default function QueryParseConsole() {
-  const { applied, setApplied, userId } = useDebugParams<QueryParams>({ userId: 1, q: 'action comedy' });
+  const { applied, setApplied, key, userId } = useDebugParams<QueryParams>({ userId: 1, q: 'action comedy' });
   const [q, setQ] = useState(applied.q);
 
+  const dirty=userId!==applied.userId || q!==applied.q;
   const query = useQuery({
-    queryKey: queryKeys.queryParse(applied),
+    ...executionOptions,
+    queryKey: key(queryKeys.queryParse(applied)),
     queryFn: () => parseQuery(applied),
     enabled: !!applied.q.trim(),
   });
@@ -42,7 +44,7 @@ export default function QueryParseConsole() {
               value={q}
               onChange={(e) => setQ(e.target.value)}
               style={{ width: 'min(320px, 58vw)' }}
-              onPressEnter={() => q.trim() && setApplied({ userId, q })}
+              onPressEnter={e => !e.nativeEvent.isComposing && q.trim() && setApplied({ userId, q })}
             />
           </DebugField>
           <Button type="primary" loading={query.isFetching} onClick={() => q.trim() && setApplied({ userId, q })}>
@@ -50,8 +52,9 @@ export default function QueryParseConsole() {
           </Button>
         </Space>
       </Card>
+      <DebugSnapshot applied={applied} dirty={dirty}/>
 
-      {query.isError ? <Alert type="error" message={toApiError(query.error).message} showIcon /> : null}
+      {query.isError ? <DebugError error={query.error} /> : null}
 
       {sq ? (
         <Card title="Query 理解结果" extra={<TracePanel raw={sq} />}>

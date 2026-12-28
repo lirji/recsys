@@ -13,7 +13,7 @@ vi.mock('../../../api/user360', () => ({ getUserProfile: vi.fn() }));
 vi.mock('../../../hooks/useGlobalUser', () => ({
   useGlobalUser: () => ({ userId: 7, setUserId: vi.fn() }),
 }));
-vi.mock('../../../hooks/useItemMeta', () => ({ useItemMeta: () => () => undefined }));
+vi.mock('../../../hooks/useItemMeta', () => ({ useItemMeta: () => ({lookup: () => undefined}) }));
 
 function successfulView(): UserProfileView {
   return {
