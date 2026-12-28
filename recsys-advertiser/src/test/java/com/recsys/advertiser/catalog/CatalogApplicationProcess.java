@@ -52,7 +52,15 @@ public final class CatalogApplicationProcess {
         var values=java.util.Map.of("port",context.getWebServer().getPort(),
                 "routers",context.getBeansOfType(CatalogWriteRouter.class).size(),"workers",context.getBeansOfType(CatalogWorker.class).size(),
                 "publishers",context.getBeansOfType(CatalogKafkaPublisher.class).size(),"initializers",context.getBeansOfType(CatalogInitializationService.class).size());
-        Files.writeString(Path.of(System.getenv("CATALOG_FIXTURE_READY")),new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(values));
+        // 父进程以文件存在作为就绪信号，只发布已经写完并关闭的完整 JSON。
+        Path ready=Path.of(System.getenv("CATALOG_FIXTURE_READY"));
+        Path staging=Files.createTempFile(ready.getParent(),"catalog-ready-",".tmp");
+        try {
+            Files.writeString(staging,new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(values));
+            Files.move(staging,ready,StandardCopyOption.ATOMIC_MOVE);
+        } finally {
+            Files.deleteIfExists(staging);
+        }
         String advance=System.getenv("CATALOG_FIXTURE_ADVANCE_ID");
         if(advance!=null) {
             // 验收宿主仅调用真实内部advance；≤2000步/120秒，不重置预算、不改SQL时钟或替代产品Sink。

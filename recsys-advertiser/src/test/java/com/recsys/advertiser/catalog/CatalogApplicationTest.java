@@ -53,7 +53,8 @@ class CatalogApplicationTest {
         Path ready=directory.resolve(artifact+".json"),log=directory.resolve(artifact+".log");
         var args=new ArrayList<>(List.of(Path.of(System.getProperty("java.home"),"bin","java").toString(),"-Xmx512m","-cp",
                 System.getProperty("surefire.test.class.path",System.getProperty("java.class.path")),CatalogApplicationProcess.class.getName(),
-                "--server.port=0","--spring.config.import=","--spring.cloud.nacos.config.enabled=false","--spring.cloud.nacos.discovery.enabled=false",
+                // 父端只访问回环地址，避免多网卡下 Tomcat 唤醒 acceptor 时选到不可达地址。
+                "--server.address=127.0.0.1","--server.port=0","--spring.config.import=","--spring.cloud.nacos.config.enabled=false","--spring.cloud.nacos.discovery.enabled=false",
                 "--spring.cloud.discovery.enabled=false","--spring.main.banner-mode=off"));
         var builder=new ProcessBuilder(args);var env=builder.environment();
         env.put("PG_JDBC_URL",PG0.getJdbcUrl());env.put("PG_DS1_JDBC_URL",PG1.getJdbcUrl());env.put("PG_USER",PG0.getUsername());env.put("PG_PASSWORD",PG0.getPassword());
