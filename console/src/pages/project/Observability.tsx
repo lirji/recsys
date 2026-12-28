@@ -32,6 +32,7 @@ import PageHeader from '../../components/PageHeader';
 import CollapsibleCard from '../../components/CollapsibleCard';
 import { features } from '../../config/features';
 import { addSample, type Sample } from '../../api/series';
+import Experience from '../../components/observability/Experience';
 import ServiceHistory from '../../components/observability/ServiceHistory';
 import TraceTimeline from '../../components/observability/TraceTimeline';
 import MetricTrend from '../../components/observability/MetricTrend';
@@ -69,7 +70,12 @@ export default function Observability() {
   const { rows, paused } = useSyncExternalStore(subscribe, observations);
   const from = useLocation().state?.record;
   const [params, setParams] = useSearchParams();
-  const tab = features.series && params.get('tab') === 'history' ? 'history' : 'live';
+  const tab =
+    params.get('tab') === 'experience'
+      ? 'experience'
+      : features.series && params.get('tab') === 'history'
+        ? 'history'
+        : 'live';
   const selected = from == null ? undefined : String(from);
   const setSelected = (id?: string) =>
     setParams(params, { replace: true, state: id ? { record: id } : null });
@@ -127,17 +133,18 @@ export default function Observability() {
           </Space>
         }
       />
-      {features.series && (
-        <Tabs
-          activeKey={tab}
-          onChange={(key) => setParams(key === 'live' ? {} : { tab: key })}
-          items={[
-            { key: 'live', label: '实时与请求' },
-            { key: 'history', label: '历史与目标' },
-          ]}
-        />
-      )}
-      {tab === 'history' ? (
+      <Tabs
+        activeKey={tab}
+        onChange={(key) => setParams(key === 'live' ? {} : { tab: key })}
+        items={[
+          { key: 'live', label: '实时与请求' },
+          ...(features.series ? [{ key: 'history', label: '历史与目标' }] : []),
+          { key: 'experience', label: '前端体验' },
+        ]}
+      />
+      {tab === 'experience' ? (
+        <Experience />
+      ) : tab === 'history' ? (
         <ServiceHistory />
       ) : (
         <>
@@ -255,7 +262,11 @@ export default function Observability() {
                 <Button onClick={() => pauseObservations(!paused)}>
                   {paused ? '恢复记录' : '暂停记录'}
                 </Button>
-                <Button disabled={!rows.length} onClick={clearObservations}>
+                <Button
+                  disabled={!rows.length}
+                  title="同时清空前端体验样本"
+                  onClick={clearObservations}
+                >
                   清空
                 </Button>
               </Space>

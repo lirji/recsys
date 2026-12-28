@@ -1,6 +1,7 @@
-import { lazy, Suspense, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, type ReactNode } from 'react';
 import { Spin } from 'antd';
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
+import { routeReady } from './api/experience';
 import { useAuth } from './hooks/useAuth';
 import { ChartSkeleton } from './components/Skeletons';
 import ErrorBoundary from './components/ErrorBoundary';
@@ -59,6 +60,13 @@ function RequireRole({ roles, children }: { roles: Role[]; children: ReactNode }
   return <>{children}</>;
 }
 
+// 与懒加载页面放在同一 Suspense 边界，回退骨架不算路由就绪。
+function RouteReady() {
+  const {pathname}=useLocation();
+  useEffect(()=>routeReady(pathname),[pathname]);
+  return null;
+}
+
 export default function AppRoutes() {
   const location = useLocation();
   return (
@@ -96,6 +104,7 @@ export default function AppRoutes() {
 
         <Route path="*" element={<Navigate to="/overview" replace />} />
       </Routes>
+      <RouteReady />
       </Suspense>
     </ErrorBoundary>
   );

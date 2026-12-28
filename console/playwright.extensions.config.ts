@@ -13,6 +13,7 @@ export default defineConfig({
     command:
       'vite build --outDir .vite/extensions --emptyOutDir && vite preview --outDir .vite/extensions --host 127.0.0.1 --port 4179 --strictPort',
     env: {
+      CONSOLE_ISOLATED: 'true',
       VITE_AUTH_MODE: 'legacy',
       VITE_CONSOLE_FEATURES:
         'traces,series,vitals,experience-read,experience-send,incidents,incident-actions,catalog-commands,catalog-writes,catalog-pages,experiment-history,experiment-versions,experiment-commands',

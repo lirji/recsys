@@ -1,3 +1,4 @@
+import { beginExperienceRead, endExperienceRead, resetExperience } from './experience';
 import { onExposureRevoked } from '../exposure/identity';
 
 const endpoints = new Map(
@@ -7,6 +8,8 @@ const endpoints = new Map(
     '/api/search-ads': '搜索广告',
     '/api/feed': '混排 Feed',
     '/api/query/parse': 'Query 理解',
+    '/api/experiment': '实验配置',
+    '/api/advertiser': '广告主目录',
     '/api/console/items': '物料标题',
     '/api/console/system/health': '服务健康',
     '/api/console/system/metrics': '实时指标',
@@ -28,7 +31,18 @@ export type Observation = {
   traceId?: string;
   requestId?: string;
 };
-type Start = { generation: number; name: string; started: number };
+const detailNames: [RegExp, string][] = [
+  [/^\/api\/advertiser\/[1-9]\d*$/, '广告主详情'],
+  [/^\/api\/advertiser\/[1-9]\d*\/report$/, '广告主报表'],
+  [/^\/api\/advertiser\/[1-9]\d*\/ad$/, '广告列表'],
+  [/^\/api\/advertiser\/ad\/[1-9]\d*(?:\/creative|\/bidword)?$/, '广告详情'],
+];
+type Start = {
+  generation: number;
+  name: string;
+  started: number;
+  read: ReturnType<typeof beginExperienceRead>;
+};
 // 到 history.state 的只是一段文档内随机编号。弱引用不持有原始 DTO、错误或请求参数。
 const instance = Array.from(crypto.getRandomValues(new Uint32Array(3))).join('-');
 let bindings = new WeakMap<object, string>();
@@ -59,10 +73,12 @@ function publish(next: typeof snapshot) {
   listeners.forEach((fn) => fn());
 }
 export function clearObservations() {
+  resetExperience(snapshot.paused, true);
   generation++;
   publish({ ...snapshot, rows: [] });
 }
 export function pauseObservations(paused: boolean) {
+  resetExperience(paused, false);
   generation++;
   publish({ ...snapshot, paused });
 }
@@ -77,9 +93,9 @@ onExposureRevoked(() => observeAsAdmin(false));
 
 /** 仅采集白名单读取。既不保存 URL、头、请求体，也不引用原始响应。 */
 export function beginObservation(method?: string, url?: string): Start | undefined {
-  const name = url && endpoints.get(url);
+  const name = url && (endpoints.get(url) ?? detailNames.find(([re]) => re.test(url))?.[1]);
   if (admin && name && method === 'get' && !snapshot.paused)
-    return { generation, name, started: performance.now() };
+    return { generation, name, started: performance.now(), read: beginExperienceRead() };
 }
 const clean = (v: unknown) =>
   typeof v === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(v) ? v : undefined;
@@ -105,6 +121,7 @@ export function endObservation(
   for (const value of [data, error]) {
     if (value && typeof value === 'object') bindings.set(value, row.id);
   }
+  endExperienceRead(start.read, row.duration, status);
   publish({ paused: false, rows: [row, ...snapshot.rows].slice(0, 100) });
 }
 export const traceCandidate = (id?: string) => !!id && /^(?!0{32}$)[a-f\d]{32}$/i.test(id);

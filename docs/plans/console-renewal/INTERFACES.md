@@ -43,7 +43,10 @@ spanId 为 16 位非全零十六进制，根 parentId 为 null。status 为 OK�
 
 - `POST /api/console/experience/batches`，已授权的 ADMIN 试点。请求 `{events:[{build,routeTemplate,metric,valueBucket,resultClass,deviceClass,sampleRate}]}`，每批最多 20 条，200 或 204 即结束。只记有限的路由模板，版本须来自构建，设备 mobile 或 desktop。指标分为文档 LCP/INP/CLS、站内切换、首个业务读取、HTTP 往返与渲染错误。禁止 URL、路由实参、标识、时间线、DOM、请求载荷、令牌、异常原文或 PerformanceEntry。接收方按枚举与范围逐字段拒绝额外内容，以接收时间分桶，另有速率和大小限制。
 - `GET /api/console/experience/summary?window=...`，ADMIN，窗口 15m、1h、24h。返回 `{fromMs,toMs,rows:[{build,routeTemplate,metric,valueBucket,resultClass,deviceClass,count}]}`，每行是桶内计数，最多 500 行。仅统计合法样本，缺值不能解释为 0。应另行确认保留期、最小聚合人数、授权、抽样比例及停用流程，默认无发送。
-- 客户端不依赖上报结果，不经业务续期重发、不跟随重定向、禁带 referrer、禁持久化。隐藏/离开时最多尝试一次，断网、限流或认证失败丢弃，暂停、清除与身份变化取消排队及在途。联调需检查原始收包，故障不能导致业务退出或重复写入。
+- **枚举与统计口径。** routeTemplate 仅可取 api/nav.ts 的导航常量或五个详情模板 `/advertiser/ad/:adId`、`/advertiser/:id`、`/advertiser/:id/report`、`/advertiser/:advId/ads`、`/reports/:category`。排除登录、回调、未知页及观测页。build 由 1–48 位字母、数字、下划线、点和短横线构成，须以字母或数字起始。sampleRate 大于 0 且不超过 1，按会话抽样。deviceClass 用采样时的视口分组，低于 768 为 mobile。count 为正安全整数，完整维度组合不重复，toMs 与 fromMs 的差值必须恰好等于请求窗。
+- metric 分为 `http`、`firstRead`、`navigation`、`LCP`、`INP`、`CLS` 和 `renderError`。前两个分别为白名单 GET 的往返和当前路由首条完成的白名单读取，自发起页归类。resultClass 取 ok、client（4xx）、server（5xx）或 network（无响应）。navigation 从路径变化提交至懒加载页面挂载，排除初始文档。三个文档指标以首次加载模板为准，未加载库、切换身份或观察结束不补采。以上非请求耗时的正常样本 resultClass 为 ok，渲染异常仅取 render。指标条数不等于用户量。
+- valueBucket 的毫秒区间按左闭右开分为 lt100、lt500、lt1000、lt2500、lt4000、ge4000。CLS 取 clsLow（低于 0.1）、clsMid（0.1 至低于 0.25）、clsHigh（至少 0.25），渲染异常只取 error。这些分界用于分桶，暂不定义达标线。单标签保留最近 200 条，发送仅取本轮最后 20 条，下一次可见后只收新样本。
+- 客户端不依赖上报结果，不经业务续期重发、不跟随重定向、禁带 referrer、禁持久化。隐藏/离开时最多尝试一次，断网、限流或认证失败丢弃，401/403 停止本会话的采集传输，暂停、清除与身份变化取消排队及在途。联调需检查原始收包，故障不能导致业务退出或重复写入。
 
 ## I4 事件、日志和动作
 

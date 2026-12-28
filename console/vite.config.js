@@ -27,6 +27,8 @@ export default defineConfig({
             },
         },
     },
+    // 浏览器验收即使在页面卸载时出现 keepalive 请求，也绝不透传到本机运行中的网关。
+    preview: process.env.CONSOLE_ISOLATED === 'true' ? { proxy: {} } : undefined,
     server: {
         port: 5173,
         proxy: {

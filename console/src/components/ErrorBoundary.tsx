@@ -1,6 +1,7 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
 import { Button, Result } from 'antd';
 import { ReloadOutlined } from '@ant-design/icons';
+import { recordRenderError } from '../api/experience';
 import { formatError } from '../api/errors';
 
 interface Props {
@@ -35,8 +36,9 @@ export default class ErrorBoundary extends Component<Props, State> {
   }
 
   componentDidCatch(error: Error, info: ErrorInfo) {
-    // 保留栈到控制台便于排查(生产同样打点,后续可接上报)。
-    console.error('[ErrorBoundary] 未捕获的渲染错误:', error, info.componentStack);
+    recordRenderError();
+    if (import.meta.env.DEV)
+      console.error('[ErrorBoundary] 未捕获的渲染错误:', error, info.componentStack);
   }
 
   private handleReset = () => this.setState({ error: null });

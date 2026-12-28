@@ -20,6 +20,7 @@ it('仅当前管理员可记录白名单摘要，暂停、清空和撤销让在�
   observeAsAdmin(true);
   expect(beginObservation('post', '/api/ad/click')).toBeUndefined();
   expect(beginObservation('get', '/api/user/42/interests')).toBeUndefined();
+  expect(beginObservation('get', '/api/user/42/interests?query=private')).toBeUndefined();
   const stale = begin();
   pauseObservations(true);
   pauseObservations(false);

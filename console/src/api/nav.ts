@@ -72,3 +72,18 @@ export function navGroupForPath(pathname: string): string | undefined {
 export function showsDebugContext(pathname: string): boolean {
   return navGroupForPath(pathname) === '在线链路';
 }
+// 只对已登记的精确页面和详情模板做体验聚合，不能把任意路径前缀或实参作为维度。
+const details: Array<[RegExp, string]> = [
+  [/^\/advertiser\/ad\/[1-9]\d*$/, '/advertiser/ad/:adId'],
+  [/^\/advertiser\/[1-9]\d*$/, '/advertiser/:id'],
+  [/^\/advertiser\/[1-9]\d*\/report$/, '/advertiser/:id/report'],
+  [/^\/advertiser\/[1-9]\d*\/ads$/, '/advertiser/:advId/ads'],
+  [/^\/reports\/[a-z0-9][a-z0-9-]{0,63}$/, '/reports/:category'],
+];
+export function experienceTemplate(pathname:string) {
+  if(pathname==='/observability') return;
+  return NAV_DESTINATIONS.find(d=>d.path===pathname)?.path ?? details.find(([pattern])=>pattern.test(pathname))?.[1];
+}
+export function knownExperienceTemplate(template:string){
+  return experienceTemplate(template)===template || details.some(([,name])=>name===template);
+}

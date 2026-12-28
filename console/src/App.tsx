@@ -1,6 +1,7 @@
 import { useAuth } from './hooks/useAuth';
+import { visitExperience } from './api/experience';
 import { observeAsAdmin } from './api/observations';
-import { useEffect, useLayoutEffect } from 'react';
+import { useEffect, useLayoutEffect, useRef } from 'react';
 import { App as AntdApp } from 'antd';
 import { useLocation, useNavigate } from 'react-router-dom';
 import AppLayout from './components/AppLayout';
@@ -12,13 +13,25 @@ import { setMessageApi } from './api/notify';
 import { setRedirectToLogin } from './api/nav';
 
 export default function App() {
-  const { epoch, user, switching } = useAuth();
+  const { epoch, user, switching, ready } = useAuth();
+  const { pathname } = useLocation();
+  const previous = useRef<{ pathname: string; epoch: number; allowed: boolean }>();
+  const allowed =
+    ready &&
+    !switching &&
+    !!user?.roles.includes('ADMIN') &&
+    pathname !== '/login' &&
+    pathname !== '/callback';
   useLayoutEffect(() => {
-    observeAsAdmin(!switching && !!user?.roles.includes('ADMIN'));
-  }, [epoch, user, switching]);
+    observeAsAdmin(allowed);
+    if (!ready) return;
+    const last = previous.current;
+    if (last?.pathname === pathname && last.epoch === epoch && last.allowed === allowed) return;
+    previous.current = { pathname, epoch, allowed };
+    visitExperience(pathname, allowed);
+  }, [epoch, allowed, ready, pathname]);
   const { message } = AntdApp.useApp();
   const navigate = useNavigate();
-  const location = useLocation();
 
   // 把带 <App> 主题上下文的 message 实例注册给非组件模块(client.ts 的 403 提示等)。
   useEffect(() => {
@@ -34,15 +47,15 @@ export default function App() {
 
   // /login 与 /callback 独立全屏(不套 AppLayout、在守卫之前处理——回调时刻还没有 user,
   // 套 RequireAuth 会被弹回 /login 形成死循环);其余路由经守卫,未登录拦回登录页。
-  if (location.pathname === '/login') {
+  if (pathname === '/login') {
     return <LoginPage />;
   }
-  if (location.pathname === '/callback') {
+  if (pathname === '/callback') {
     return <CallbackPage />;
   }
   // 顶层兜底边界:连外壳(AppLayout)都崩时也不至于整屏白。resetKey=路径,切页可恢复。
   return (
-    <ErrorBoundary resetKey={location.pathname}>
+    <ErrorBoundary resetKey={pathname}>
       <RequireAuth>
         <AppLayout key={epoch}>
           <AppRoutes />
