@@ -180,6 +180,9 @@ class CatalogApplicationTest {
     }
     @Test void actualPostgresStopFailsClosedAndSameRequestCompletesAfterSameContainerRestarts() throws Exception {
         var app=start("http-a",false,false,true,true);UUID id=UUID.randomUUID();String body="{\"title\":\"after-real-pg-stop\"}";
+        // 先通过真实路由确认该分片可读、原号尚未准入。进程就绪本身不能证明连接池已能服务此命令。
+        var absent=call(app,"GET","/api/advertiser/1/catalog-commands/"+id,null,"owner","ADVERTISER",null);
+        assertThat(absent.statusCode()).as(absent.body()).isEqualTo(404);
         int before=PG1.getMappedPort(5432);var docker=PG1.getDockerClient();String container=PG1.getContainerId();
         docker.stopContainerCmd(container).withTimeout(1).exec();
         try {
