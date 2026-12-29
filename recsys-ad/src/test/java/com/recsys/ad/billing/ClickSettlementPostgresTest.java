@@ -307,9 +307,10 @@ class ClickSettlementPostgresTest {
         assertEquals(State.EXPIRED,service.find(f.id(),"admin").orElseThrow().state());
     }
     @Test void twoExpiryWorkersSkipLockedQuoteAndRecoverAfterRestartWithAdmissionPaused() throws Exception {
-        var a=fixture(IDS.incrementAndGet(),IDS.incrementAndGet(),"0.123456",1);
-        var b=fixture(IDS.incrementAndGet(),IDS.incrementAndGet(),"0.123456",1);
-        service.accept(a.command(Kind.CLICK));
+        // 先确认等待回执状态，再建立第二笔报价。冷启动或并行容器较慢时，避免第一笔提前过期。
+        var a=fixture(IDS.incrementAndGet(),IDS.incrementAndGet(),"0.123456",5);
+        assertEquals(ReceiptStatus.ACCEPTED_WAITING,service.accept(a.command(Kind.CLICK)).receipt().status());
+        var b=fixture(IDS.incrementAndGet(),IDS.incrementAndGet(),"0.123456",5);
         while(accounts.databaseNow().isBefore(b.quote().expiresAt())) Thread.sleep(20);
         var paused=fresh(repository,accounts,false,false,20,tokens);
         try(var c=ds.getConnection()) {

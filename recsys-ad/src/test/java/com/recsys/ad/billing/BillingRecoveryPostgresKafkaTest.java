@@ -65,6 +65,98 @@ class BillingRecoveryPostgresKafkaTest {
                 new SimpleMeterRegistry(), BillingOutboxRepository.EventFamily.valueOf(family.name()));
     }
 
+    /** V24 独占容器内全新数据库。三种结算都在提交后发送前中断，恢复后重复消费。 */
+    @Test void restoreBackupAndDrainEveryLedgerThroughBroker(TestReporter reporter) throws Exception {
+        String schema = f.jdbc.queryForObject("SELECT current_schema()",String.class);
+        String restored = "restored_" + UUID.randomUUID().toString().replace("-","");
+        String archive = "/tmp/" + restored + ".dump";
+        var scope = new BillingReconciliation.Scope(1,f.cpm.today());
+        var originals = new EnumMap<ChargeMode,BillingOutboxRepository.Pending>(ChargeMode.class);
+        for (var family : ChargeMode.values()) {
+            UUID id = capture(family);
+            originals.put(family,event(family,id));
+            hold(family);
+        }
+        var before = snapshots.inspect(scope);
+        assertEquals(BillingReconciliation.FundsStatus.BALANCED,before.fundsStatus());
+        assertEquals(new BigDecimal("0.300000"),before.account().heldAmount());
+        var expected = rowsByTable(schema);
+        long failure = System.nanoTime();
+        // 源库已停写，专用测试数据源不使用连接池，不保留源库事务或连接。
+        executePg("pg_dump","-U",PG.getUsername(),"-Fc","-n",schema,"-f",archive,PG.getDatabaseName());
+        executePg("createdb","-U",PG.getUsername(),restored);
+        executePg("pg_restore","-U",PG.getUsername(),"--exit-on-error","-d",restored,archive);
+        f.ds.setUrl(Objects.requireNonNull(f.ds.getUrl()).replace("/"+PG.getDatabaseName()+"?","/"+restored+"?"));
+        assertEquals(restored,f.jdbc.queryForObject("SELECT current_database()",String.class));
+        assertEquals(expected,rowsByTable(schema));
+        repository.verifySchema();
+        assertEquals(before.account(),snapshots.inspect(scope).account());
+        long ready = System.nanoTime();
+
+        for (var family : ChargeMode.values()) {
+            var original = originals.get(family);
+            String topic = "restore-" + UUID.randomUUID();
+            var env = new MockEnvironment().withProperty("spring.kafka.bootstrap-servers",KAFKA.bootstrap())
+                    .withProperty("recsys.ad.billing.events.group","restore-"+UUID.randomUUID());
+            try (var admin = Admin.create(Map.of("bootstrap.servers",KAFKA.bootstrap()))) {
+                admin.createTopics(List.of(new NewTopic(topic,1,(short)1))).all().get(30,TimeUnit.SECONDS);
+            }
+            var tp = new org.apache.kafka.common.TopicPartition(topic,0);
+            try (var publisher = new BillingKafkaPublisher(new KafkaProducer<>(BillingEventConfiguration.producerProperties(env)),topic);
+                 var consumer = new KafkaConsumer<String,String>(BillingEventConfiguration.consumerProperties(env))) {
+                consumer.assign(List.of(tp));
+                assertEquals(0L,consumer.beginningOffsets(List.of(tp)).get(tp));
+                assertTrue(relay(family,publisher).relayOne());
+                assertFalse(relay(family,publisher).relayOne());
+                // 事件已投影、位点未提交就崩溃，保持原位点重读，不能生成第二笔账。
+                for (int attempt=0;attempt<2;attempt++) {
+                    consumer.seek(tp,0L);
+                    var records = consumer.poll(Duration.ofSeconds(20));
+                    assertEquals(1,records.count());
+                    var record = records.iterator().next();
+                    assertEquals(original.key(),record.key());
+                    assertEquals(original.payload(),record.value());
+                    apply(family,record.key(),record.value());
+                }
+                consumer.commitSync();
+                assertEquals(1L,consumer.committed(Set.of(tp)).get(tp).offset());
+            }
+        }
+        var after = snapshots.inspect(scope);
+        assertEquals(BillingReconciliation.FundsStatus.BALANCED,after.fundsStatus());
+        assertEquals(new BigDecimal("0.600006"),after.account().chargedAmount());
+        assertEquals(new BigDecimal("0.300000"),after.account().heldAmount());
+        for (var summary : after.families()) {
+            assertEquals(1,summary.ledgerCount());
+            assertEquals(1,summary.factCount());
+            assertEquals(BillingReconciliation.ProjectionStatus.CAUGHT_UP,summary.projectionStatus());
+        }
+        var measurement = Map.of("scope","isolated-frozen-billing-only",
+                "restoreVerifiedMs",Long.toString((ready-failure)/1_000_000),
+                "drainedAndReconciledMs",Long.toString((System.nanoTime()-failure)/1_000_000),
+                "frozenSourceMissingRows","0");
+        reporter.publishEntry(measurement);
+        org.slf4j.LoggerFactory.getLogger(getClass()).info("V24 {}",measurement);
+    }
+
+    private void executePg(String... command) throws Exception {
+        var result=PG.execInContainer(command);
+        assertEquals(0,result.getExitCode(),result.getStderr());
+    }
+
+    /** 比对测试 schema 的全部业务表和行内容，不能只核对总数。 */
+    private Map<String,String> rowsByTable(String schema) {
+        var contents = new TreeMap<String,String>();
+        for (String table : f.jdbc.queryForList(
+                "SELECT tablename FROM pg_tables WHERE schemaname=?",String.class,schema)) {
+            assertTrue(table.matches("[a-z][a-z_0-9]*"));
+            contents.put(table,f.jdbc.queryForObject("SELECT coalesce(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t))::text,'[]') FROM "
+                    + table + " t",String.class));
+        }
+        assertTrue(contents.containsKey("ad_budget_account"));
+        return contents;
+    }
+
     @ParameterizedTest @ValueSource(strings = {"DEAD", "PUBLISHED"})
     void allFamiliesRecoverRealBrokerFailureAndReconcileAfterDuplicateDelivery(String startingState) throws Exception {
         for (var family : ChargeMode.values()) {
