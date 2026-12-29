@@ -93,28 +93,34 @@ def export_onnx(model, feature_cols):
         model, initial_types=initial_types, zipmap=False, target_opset=15
     )
 
+    # 部分转换器将随批次变化的标签声明为 [1]。修复输出元数据，保持树和概率计算不变。
+    for output in onnx_model.graph.output:
+        dims = output.type.tensor_type.shape.dim
+        if output.name == "label" and len(dims) == 1 and dims[0].dim_value == 1:
+            dims[0].dim_param = "batch"
+    import onnx
+    onnx.checker.check_model(onnx_model)
+    verify(feature_cols, onnx_model.SerializeToString())
     os.makedirs(MODEL_DIR, exist_ok=True)
     with open(MODEL_PATH, "wb") as f:
         f.write(onnx_model.SerializeToString())
     with open(FEATURE_ORDER_PATH, "w") as f:
         json.dump(feature_cols, f, ensure_ascii=False, indent=2)
 
-    verify(feature_cols)
 
 
-def verify(feature_cols):
-    """用 onnxruntime 回读模型,确认可加载且输出形状合理(与 Java 侧一致性自检)。"""
-    try:
-        import onnxruntime as ort
-    except Exception:
-        print("(未装 onnxruntime,跳过回读校验)")
-        return
-    sess = ort.InferenceSession(MODEL_PATH, providers=["CPUExecutionProvider"])
+def verify(feature_cols, model=MODEL_PATH):
+    """落盘前按多种批次实跑，验证标签、类别概率、行数和分布。"""
+    import onnxruntime as ort
+    sess = ort.InferenceSession(model, providers=["CPUExecutionProvider"])
     in_name = sess.get_inputs()[0].name
-    x = np.zeros((2, len(feature_cols)), dtype="float32")
-    outs = sess.run(None, {in_name: x})
-    shapes = [getattr(o, "shape", type(o).__name__) for o in outs]
-    print(f"onnxruntime 回读 OK:输入名={in_name},输出={[o.name for o in sess.get_outputs()]},形状={shapes}")
+    for n in (1, 2, 17):
+        x = np.linspace(0, 1, n * len(feature_cols), dtype=np.float32).reshape(n, -1)
+        labels, scores = sess.run(["label", "probabilities"], {in_name: x})
+        if (labels.shape != (n,) or scores.shape != (n, 2) or not np.isfinite(scores).all()
+                or (scores < 0).any() or (scores > 1).any() or not np.allclose(scores.sum(axis=1), 1, atol=1e-5)):
+            raise ValueError("ONNX 标签或概率批次不符合排序契约")
+    print("onnxruntime 已验证批次 1、2、17 的标签和概率输出")
 
 
 if __name__ == "__main__":

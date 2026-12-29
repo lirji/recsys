@@ -68,6 +68,7 @@ public class OnnxRankService implements RankService {
 
     private OrtSession session;
     private String inputName;
+    private java.util.Set<String> scoreOutput;
     private volatile boolean ready = false;
 
     public OnnxRankService(FeatureService featureService, ContentService contentService,
@@ -98,6 +99,14 @@ public class OnnxRankService implements RankService {
                     || shape[0] >= 0 || shape[1] != FeatureAssembler.dim()) {
                 throw new IllegalArgumentException("排序模型输入契约不一致");
             }
+            // LightGBM 另有整型标签输出，旧导出器把其批次误标为一。只取有语义的概率张量。
+            var outputs = session.getOutputInfo();
+            var floats = outputs.entrySet().stream().filter(e -> e.getValue().getInfo() instanceof ai.onnxruntime.TensorInfo t
+                    && t.type == ai.onnxruntime.OnnxJavaType.FLOAT).map(Map.Entry::getKey).toList();
+            if (!floats.contains("probabilities") && floats.size()!=1) {
+                throw new IllegalArgumentException("排序概率输出不唯一");
+            }
+            scoreOutput = java.util.Set.of(floats.contains("probabilities") ? "probabilities" : floats.getFirst());
             // 实际执行动态批次，避免把仅能创建会话的模型标记为可用。
             predict(new float[2][FeatureAssembler.dim()]);
             artifact = ServingBundle.digest(model);
@@ -164,9 +173,8 @@ public class OnnxRankService implements RankService {
     /** 批量推理,返回正类(点击)概率。 */
     private float[] predict(float[][] x) throws Exception {
         try (OnnxTensor in = OnnxTensor.createTensor(env, x);
-             OrtSession.Result result = session.run(Collections.singletonMap(inputName, in))) {
-            // 取第一个「浮点张量」输出作为概率;LightGBM→ONNX 通常含 label + probabilities,
-            // probabilities 形如 [N,2](zipmap=False),取正类列。
+             OrtSession.Result result = session.run(Collections.singletonMap(inputName, in), scoreOutput)) {
+            // 二分类概率为 [N,2]，取正类列。兼容已有的单列和一维制品。
             for (Map.Entry<String, OnnxValue> e : result) {
                 Object v = e.getValue().getValue();
                 if (v instanceof float[][] p) {
