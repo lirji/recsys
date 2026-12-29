@@ -21,6 +21,15 @@ public class RankProperties {
     public String getEvidenceBuild() { return evidenceBuild; }
     public void setEvidenceBuild(String build) { evidenceBuild = build; }
 
+    /** 只读目录与独立批准的清单摘要必须同时提供，配置任一项即禁用旧来源。 */
+    private String onnxBundleDir;
+    private String onnxBundleSha256;
+
+    public String getOnnxBundleDir() { return onnxBundleDir; }
+    public void setOnnxBundleDir(String value) { onnxBundleDir = value; }
+    public String getOnnxBundleSha256() { return onnxBundleSha256; }
+    public void setOnnxBundleSha256(String value) { onnxBundleSha256 = value; }
+
     /** ONNX 模型路径(strategy=onnx 时用)。 */
     private String onnxModelPath = "classpath:model/model.onnx";
 

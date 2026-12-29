@@ -1,0 +1,13 @@
+# 可选覆盖文件。挂载只供 rec-engine 使用，不改变默认排序或采集策略。
+services:
+  rec-engine:
+    environment:
+      RECSYS_RANK_ONNXBUNDLEDIR: /opt/recsys/rank
+      RECSYS_RANK_ONNXBUNDLESHA256: "${RANK_BUNDLE_SHA256:?missing approved manifest digest}"
+    volumes:
+      - type: bind
+        source: "${RANK_BUNDLE_DIR:?missing immutable rank directory}"
+        target: /opt/recsys/rank
+        read_only: true
+        bind:
+          create_host_path: false

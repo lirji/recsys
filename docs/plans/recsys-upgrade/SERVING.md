@@ -100,3 +100,20 @@
 **流程。** 普通 CI 使用授权的小型契约夹具，加入缺目录、缺权重、外部权重、错维、错误词表及不可信来源反例。受控发布任务在不推送的镜像和拟挂载目录上运行验证，通过后以已验镜像摘要晋级。每个必需策略有至少一个选定推理测试，读取本轮新生成的 XML，断言实际运行、零跳过、零错误。缺清单不能被空遍历放行。无制品权限的分支只报告覆盖范围。
 
 **验收与回退。** 模拟干净导出无模型、同名替换、仅测试目录有模型、旧报告残留，严格任务全部失败。合规包发布前完成实例探针；保留当前部署和之前合格摘要，失败不更新发布标签。
+
+## 第一批实施记录 · 2026-12-29
+
+**02、09、01 部分完成。** 首批支持 rec-engine 的五维 ONNX 排序。按 [清单示例](CONTRACTS.md#bundle) 准备只读目录，根文件为 `manifest.json`，清单仅一项 required=true 的 onnx，文件恰为 `model/model.onnx` 与 `model/feature_order.json`。清单和顺序文件各不超过 64 KiB，模型不超过 256 MiB。模型输入为动态批次的五维 float 张量 input。特征顺序是训练输出的 JSON 数组，须与 FeatureAssembler 一致。正式摘要从独立批准记录取得。目录引用和清单必须按版本冻结。
+
+在仓库根目录运行。第一条使用 clean verify 产生的本轮测试报告和最终 JAR，只测隔离夹具。第二条校验指定制品，第三条仅校验 Compose 合并结果。
+
+```sh
+python3 scripts/verify-serving-bundle.py --ci-fixture --jar recsys-rec-engine/target/recsys-rec-engine-*.jar
+python3 scripts/verify-serving-bundle.py --jar recsys-rec-engine/target/recsys-rec-engine-*.jar \
+  --directory "$RANK_BUNDLE_DIR" --sha256 "$RANK_BUNDLE_SHA256"
+docker compose -f docker/docker-compose.yml -f docker/compose.rank-bundle.yml config --quiet
+```
+
+`RANK_BUNDLE_DIR` 指宿主机上可供 UID 1001 读取的绝对路径。覆盖文件仅挂载目录并传入清单摘要，默认 v1 和采集开关不变。配置任一制品属性后，加载失败不再尝试旧 classpath 模型。全局 onnx 依赖现有 readiness，默认 v1 时坏包只导致相应请求回退。回切时停止实验新分配，换回上一对目录和摘要并重启核验。旧配置未提供这两个属性时仍可按既有路径装载。
+
+隔离验证覆盖排序模块 38 项测试、两次干净打包、非特权容器断网只读加载、替换模型后拒绝。探针模型只取输入首列，候选预测值为 0.75 与 0.25。仍缺实际业务包、逐实例验收、实验发布准入、召回和广告宿主适配以及镜像晋级检查。CI 夹具不能证明这些条件已满足。

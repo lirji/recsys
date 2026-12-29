@@ -35,9 +35,15 @@ class RankEvidenceTest {
                 .run(c -> assertThat(c).doesNotHaveBean(OnnxRankService.class));
     }
 
-    @Test void pilotServesBothArmsWhenModelAvailable() {
-        org.junit.jupiter.api.Assumptions.assumeTrue(getClass().getResource("/model/model.onnx")!=null);
-        runner.withPropertyValues("recsys.rank.evidence-enabled=true").run(c -> {
+    @Test void pilotServesBothArmsWhenModelAvailable(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws Exception {
+        // 有业务模型时保留原 classpath 测试，否则用隔离模型覆盖旧路径，不再静默跳过。
+        var pilot = runner.withPropertyValues("recsys.rank.evidence-enabled=true");
+        if (getClass().getResource("/model/model.onnx") == null) {
+            var file = java.nio.file.Files.write(dir.resolve("fixture.onnx"),
+                    java.util.Base64.getDecoder().decode(ServingBundleTest.model()));
+            pilot = pilot.withPropertyValues("recsys.rank.onnx-model-path=" + file);
+        }
+        pilot.run(c -> {
             var router=c.getBean(RankRouter.class);
             var actual=router.rankWithEvidence(1,List.of(1L,2L),"home","onnx");
             assertThat(actual.items()).hasSize(2);

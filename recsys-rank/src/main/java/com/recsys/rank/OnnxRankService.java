@@ -32,7 +32,7 @@ import java.util.Map;
  * <p>加载离线 LightGBM 训练并导出的 {@code model.onnx},用共享 {@link FeatureAssembler}
  * 装配候选特征(与训练侧 gen-samples 完全一致),onnxruntime 批量预测 CTR 后降序。
  *
- * <p>当 {@code recsys.rank.strategy=onnx} 或开启隔离打分证据时创建。模型加载失败则 {@link #isReady()} 为 false,
+ * <p>当 {@code recsys.rank.strategy=onnx}、配置独立模型包或开启隔离打分证据时创建。模型加载失败则 {@link #isReady()} 为 false,
  * 由 {@link RankRouter} 回退规则排序(架构要求:模型加载失败回退规则打分,绝不让请求挂掉)。
  */
 @Service
@@ -54,6 +54,8 @@ public class OnnxRankService implements RankService {
         static class Global {}
         @ConditionalOnProperty(name = "recsys.rank.evidence-enabled", havingValue = "true")
         static class Pilot {}
+        @ConditionalOnProperty(name = "recsys.rank.onnx-bundle-dir")
+        static class Mounted {}
     }
 
     private String artifact;
@@ -73,18 +75,32 @@ public class OnnxRankService implements RankService {
     @PostConstruct
     void load() {
         try {
-            byte[] model = readModel(props.getOnnxModelPath());
+            boolean mounted = props.getOnnxBundleDir() != null || props.getOnnxBundleSha256() != null;
+            byte[] model = mounted
+                    ? ServingBundle.load(props.getOnnxBundleDir(), props.getOnnxBundleSha256())
+                    : readModel(props.getOnnxModelPath());
             env = OrtEnvironment.getEnvironment();
-            session = env.createSession(model, new OrtSession.SessionOptions());
+            try (var options = new OrtSession.SessionOptions()) {
+                session = env.createSession(model, options);
+            }
+            if (session.getNumInputs() != 1) {
+                throw new IllegalArgumentException("排序模型只允许一个输入");
+            }
             inputName = session.getInputNames().iterator().next();
-            // 摘要与本次创建 session 的字节完全一致，文件覆盖不改变已服务版本。
-            artifact = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(model));
+            var info = (ai.onnxruntime.TensorInfo) session.getInputInfo().get(inputName).getInfo();
+            long[] shape = info.getShape();
+            if ((mounted && !"input".equals(inputName)) || shape.length != 2
+                    || shape[0] >= 0 || shape[1] != FeatureAssembler.dim()) {
+                throw new IllegalArgumentException("排序模型输入契约不一致");
+            }
+            // 实际执行动态批次，避免把仅能创建会话的模型标记为可用。
+            predict(new float[2][FeatureAssembler.dim()]);
+            artifact = ServingBundle.digest(model);
             ready = true;
-            log.info("ONNX 排序模型加载成功:{};输入名={}, 特征维度={}",
-                    props.getOnnxModelPath(), inputName, FeatureAssembler.dim());
-        } catch (Throwable t) {
-            ready = false;
-            log.warn("ONNX 模型加载失败,将回退规则排序:{}", t.toString());
+            log.info("ONNX 排序模型加载成功，版本={}", artifact);
+        } catch (Exception | LinkageError e) {
+            close();
+            log.warn("ONNX 排序模型不可用，将回退规则排序，类型={}", e.getClass().getSimpleName());
         }
     }
 
@@ -142,19 +158,35 @@ public class OnnxRankService implements RankService {
                 Object v = e.getValue().getValue();
                 if (v instanceof float[][] p) {
                     int cols = p.length > 0 ? p[0].length : 0;
+                    if (cols != 1 && cols != 2) {
+                        throw new IllegalStateException("排序输出列数异常");
+                    }
                     float[] out = new float[p.length];
                     int posCol = cols >= 2 ? cols - 1 : 0;
                     for (int i = 0; i < p.length; i++) {
                         out[i] = p[i][posCol];
                     }
-                    return out;
+                    return checked(out, x.length);
                 }
                 if (v instanceof float[] p1) {
-                    return p1;
+                    return checked(p1, x.length);
                 }
             }
             throw new IllegalStateException("ONNX 输出无可用浮点张量");
         }
+    }
+
+    /** 启动探针和在线请求执行相同校验，异常概率不参与排序。 */
+    private static float[] checked(float[] scores, int rows) {
+        if (scores.length != rows) {
+            throw new IllegalStateException("排序输出行数异常");
+        }
+        for (float score : scores) {
+            if (!Float.isFinite(score) || score < 0 || score > 1) {
+                throw new IllegalStateException("排序概率异常");
+            }
+        }
+        return scores;
     }
 
     private static byte[] readModel(String path) throws Exception {
@@ -172,12 +204,15 @@ public class OnnxRankService implements RankService {
 
     @PreDestroy
     void close() {
+        ready = false;
         try {
             if (session != null) {
                 session.close();
             }
         } catch (Exception ignore) {
-            // 关闭失败无所谓
+            log.warn("ONNX 会话关闭异常");
+        } finally {
+            session = null;
         }
     }
 }

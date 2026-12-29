@@ -32,6 +32,9 @@ jobs:
       - name: Build, test & coverage gate
         run: mvn -B -e clean verify
 
+      - name: Verify isolated ONNX inference in packaged engine
+        run: python3 scripts/verify-serving-bundle.py --jar recsys-rec-engine/target/recsys-rec-engine-*.jar --ci-fixture
+
       # ONNX 必须是单文件自包含,否则在线从 classpath 加载缺权重而崩。
       - name: ONNX self-contained check
         run: bash scripts/check_onnx_selfcontained.sh
