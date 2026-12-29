@@ -1,0 +1,29 @@
+package com.recsys.offline.persistence.mapper.dataset;
+
+import org.apache.ibatis.annotations.Param;
+import java.util.List;
+
+/** 仅供独立训练库使用。序号对应已校验文件位置，不能用事件时间代替。 */
+public interface DatasetMapper {
+    record Header(String datasetId, long cutoffSeconds, int movieCount, int ratingCount) {}
+    record Progress(int committed, boolean published) {}
+    record Movie(int rowNo, long itemId, String title, String genres) {}
+    record Rating(int rowNo, long userId, long itemId, int halfStars, long eventSeconds) {}
+
+    /** 同摘要并发创建仅一方成功。 */
+    int create(Header header);
+    /** 核对不可变头并锁定版本，串行处理同一批次。 */
+    Progress lock(Header header);
+    /** 追加尚未提交的影片区间。 */
+    int movies(@Param("id") String id, @Param("rows") List<Movie> rows);
+    /** 追加尚未提交的评分区间。 */
+    int ratings(@Param("id") String id, @Param("rows") List<Rating> rows);
+    /** 与追加写处于同一事务，按旧位置推进。 */
+    int advance(@Param("id") String id, @Param("before") int before, @Param("after") int after);
+    /** 逐页核对已落库影片。 */
+    List<Movie> readMovies(@Param("id") String id, @Param("after") int after, @Param("limit") int limit);
+    /** 逐页核对已落库评分。 */
+    List<Rating> readRatings(@Param("id") String id, @Param("after") int after, @Param("limit") int limit);
+    /** 全量核对后一次发布，历史版本继续可读。 */
+    int publish(String id);
+}

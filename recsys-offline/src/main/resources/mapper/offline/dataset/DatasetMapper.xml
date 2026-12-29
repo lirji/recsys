@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.recsys.offline.persistence.mapper.dataset.DatasetMapper">
+    <insert id="create">
+        INSERT INTO training_v1.dataset_batch(dataset_id,cutoff_seconds,movie_count,rating_count)
+        VALUES (#{datasetId},#{cutoffSeconds},#{movieCount},#{ratingCount})
+        ON CONFLICT(dataset_id) DO NOTHING
+    </insert>
+    <select id="lock" resultType="com.recsys.offline.persistence.mapper.dataset.DatasetMapper$Progress">
+        SELECT committed,state='PUBLISHED' AS published FROM training_v1.dataset_batch
+        WHERE dataset_id=#{datasetId} AND cutoff_seconds=#{cutoffSeconds}
+          AND movie_count=#{movieCount} AND rating_count=#{ratingCount} FOR UPDATE
+    </select>
+    <insert id="movies">
+        INSERT INTO training_v1.movie(dataset_id,row_no,item_id,title,genres) VALUES
+        <foreach collection="rows" item="r" separator=",">
+            (#{id},#{r.rowNo},#{r.itemId},#{r.title},#{r.genres})
+        </foreach>
+    </insert>
+    <insert id="ratings">
+        INSERT INTO training_v1.rating(dataset_id,row_no,user_id,item_id,half_stars,event_seconds) VALUES
+        <foreach collection="rows" item="r" separator=",">
+            (#{id},#{r.rowNo},#{r.userId},#{r.itemId},#{r.halfStars},#{r.eventSeconds})
+        </foreach>
+    </insert>
+    <update id="advance">
+        UPDATE training_v1.dataset_batch SET committed=#{after}
+        WHERE dataset_id=#{id} AND state='STAGING' AND committed=#{before}
+    </update>
+    <select id="readMovies" resultType="com.recsys.offline.persistence.mapper.dataset.DatasetMapper$Movie">
+        SELECT row_no,item_id,title,genres FROM training_v1.movie
+        WHERE dataset_id=#{id} AND row_no > #{after} ORDER BY row_no LIMIT #{limit}
+    </select>
+    <select id="readRatings" resultType="com.recsys.offline.persistence.mapper.dataset.DatasetMapper$Rating">
+        SELECT row_no,user_id,item_id,half_stars::integer AS half_stars,event_seconds FROM training_v1.rating
+        WHERE dataset_id=#{id} AND row_no > #{after} ORDER BY row_no LIMIT #{limit}
+    </select>
+    <update id="publish">
+        UPDATE training_v1.dataset_batch SET state='PUBLISHED',published_at=clock_timestamp()
+        WHERE dataset_id=#{id} AND state='STAGING' AND committed=movie_count+rating_count
+          AND movie_count=(SELECT count(*) FROM training_v1.movie WHERE dataset_id=#{id})
+          AND rating_count=(SELECT count(*) FROM training_v1.rating WHERE dataset_id=#{id})
+    </update>
+</mapper>

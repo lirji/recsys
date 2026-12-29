@@ -126,3 +126,31 @@ java -jar recsys-offline/target/recsys-offline-*.jar --job=dataset-preflight \
 ```
 
 已用断网容器和只读合成文件验证成功与孤儿评分失败。预检不发布数据，不代表真实训练数据已批准。下一步是隔离暂存、批次续跑、核对摘要后发布和 25 的跨实现反馈样例。旧 import-behavior 仍会清理场景，禁止把预检通过当作共享库导入许可。
+
+## 第二批实施记录 · 2026-12-29
+
+**06 已实现隔离评分导入、断点续跑与版本发布。** 新入口 [DatasetImportJob](../../../recsys-offline/src/main/java/com/recsys/offline/DatasetImportJob.java) 仅在单独指定 `dataset-import` 时启动。旧作业和在线库不变。这里的发布仅让指定版本出现在训练视图中，不会修改线上推荐、切换模型或自动选择最新数据。
+
+### 独立训练库准备
+
+- 每个环境使用独立 PostgreSQL 数据库。由迁移账号在空的目标命名空间一次性执行 [V001](../../../recsys-offline/src/main/resources/db/dataset/V001__dataset.sql)，作业不自动建表。隔离数据、正式数据不得共用库。
+- 通过受控配置注入 `DATASET_JDBC_URL`、`DATASET_DB_USER`、`DATASET_DB_PASSWORD`。连接格式为 `jdbc:postgresql://主机:端口/训练库`，没有主库默认值。凭据不放进命令行。导入账号和训练读取账号均与迁移账号分离。
+- 导入方仅需 training_v1 的 USAGE，dataset_batch、movie、rating 的 SELECT 和 INSERT，以及 dataset_batch 的 committed、state、published_at 三列 UPDATE。禁止对明细 UPDATE、DELETE 和 TRUNCATE。训练方仅需命名空间 USAGE 和 published_movie、published_rating 两个视图的 SELECT。两个视图都必须按同一 dataset_id 过滤。
+
+### 执行与恢复
+
+先运行上节预检，核对来源、范围、影片数、评分数、秒级截点与摘要。将已确认的 64 位小写十六进制摘要作为 DATASET_ID。命令只适用于获准的 MovieLens small 文件。预检和导入均受上节规模限制，导入在内存中保留一次解析的内容，须预留堆空间。
+
+```sh
+java -jar recsys-offline/target/recsys-offline-*.jar --job=dataset-import \
+  --recsys.offline.movielens-path="$APPROVED_INPUT_DIR" \
+  --cutoff-seconds="$CUTOFF_SECONDS" --dataset-id="$DATASET_ID"
+```
+
+1. 全量解析并核对摘要后才登记 STAGING。先写影片，再写评分，每批最多 1,000 条。每次锁定该摘要所在版本行，在同一事务内写明细和推进连续行数。两次相同输入可接续同一版本。
+2. 中断或提交结果不明时，复用原文件、截点与摘要重跑。文件变化须另做预检。发布前按行号逐页比对每个字段并核对总数，失败仍保持不可见。核对异常应隔离并查证，禁止手调进度或覆盖已发布版本。
+3. 发布只提交一次 PUBLISHED 状态与首次时间。训练按已批准的版本读取，保留历史版本。评分视图返回原星数与 Unix 秒，时间分区边界由下游冻结。回退只需停用问题版本，并将读取引用切回已验收版本。
+
+### 本次证据与缺口
+
+合成文件和独立 PostgreSQL 验证了第二批评分检查点失败回滚、同号重跑、并发执行、暂存内容错误、独立新版本、拒绝混跑及旧数据不变。打包后用隔离容器和分权账号从预检跑到发布，读取视图得两条评分、合计 5.5 星，读取方直查底表被拒绝。未导入真实样本，尚未在正式容量下验证。后续按 25 统一反馈定义，再接入 05 的版本化特征构建，另验时间切分和无评分来源的曝光训练分支。

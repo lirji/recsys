@@ -15,6 +15,16 @@ public class OfflineApplication {
     /** 文件预检与独立对账使用最小上下文，避免全量扫描初始化四路数据库。 */
     public static void main(String[] args) {
         var requested = new DefaultApplicationArguments(args).getOptionValues("job");
+        if (requested != null && requested.contains(DatasetImportJob.NAME)) {
+            if (requested.size() != 1) {
+                throw new com.recsys.common.error.PublicErrorException(com.recsys.common.error.ErrorCode.JOB_INVALID_ARGUMENT);
+            }
+            // 专用连接参数没有主库回退，命令也不能混入 DAG 或旧写作业。
+            var application = new SpringApplication(DatasetImportJob.class, DatasetPreflightJob.class, JobRunner.class);
+            application.setWebApplicationType(WebApplicationType.NONE);
+            application.run(args).close();
+            return;
+        }
         if (requested != null && requested.contains(DatasetPreflightJob.NAME)) {
             // 禁止混入 import-behavior 等有写入副作用的作业。
             if (requested.size() != 1) {
