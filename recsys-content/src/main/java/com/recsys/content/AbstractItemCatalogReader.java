@@ -16,6 +16,17 @@ import java.util.List;
 public abstract class AbstractItemCatalogReader implements ItemCatalogReader {
 
     protected final ItemCatalogMapper mapper;
+    private String[] aliasVersion;
+
+    /** 固定词典代不接受请求覆盖。未启用时不增加查询或改变英文排序。 */
+    @org.springframework.beans.factory.annotation.Autowired
+    void bindAliases(@org.springframework.beans.factory.annotation.Value("${recsys.search.alias-version:}") String version) {
+        if (version.isEmpty()) return;
+        if (!version.matches("[A-Za-z0-9_-]{1,48}:[A-Za-z0-9_-]{1,64}")) {
+            throw new IllegalArgumentException("检索词典版本格式无效");
+        }
+        aliasVersion = version.split(":");
+    }
 
     protected AbstractItemCatalogReader(ItemCatalogMapper mapper) {
         this.mapper = mapper;
@@ -30,18 +41,36 @@ public abstract class AbstractItemCatalogReader implements ItemCatalogReader {
                 .filter(t -> t != null && t.term() != null && !t.term().isBlank())
                 .filter(t -> Double.isFinite(t.weight()) && t.weight() > 1.0)
                 .toList();
-        if (boosted.isEmpty()) {
-            return lexicalSearch(query, limit);
-        }
+        if (boosted.isEmpty()) return lexicalSearch(query, limit);
         // IDF=1 表示中性权重；仅增量权重参与候选加分，保持旧评分尺度。
         List<String> termArray = boosted.stream().map(TermWeight::term).toList();
         Double[] boostArray = boosted.stream().map(t -> t.weight() - 1.0).toArray(Double[]::new);
-        return mapper.weightedLexicalSearch(itemTable(), query, termArray, boostArray, limit);
+        return mergeAliases(query, limit, mapper.weightedLexicalSearch(itemTable(), query, termArray, boostArray, limit));
     }
 
     @Override
     public List<ScoredId> lexicalSearch(String query, int limit) {
-        return mapper.lexicalSearch(itemTable(), query, limit);
+        return mergeAliases(query, limit, mapper.lexicalSearch(itemTable(), query, limit));
+    }
+
+    /** 同一物品保留较高相关分，词典故障只退回原有全文结果。 */
+    private List<ScoredId> mergeAliases(String query, int limit, List<ScoredId> original) {
+        if (aliasVersion == null || limit < 1) return original;
+        String norm = TitleAliasIndexer.normalize(query);
+        if (norm.isEmpty()) return original;
+        List<ScoredId> aliases;
+        try {
+            aliases = mapper.aliases(itemTable(), aliasVersion[0], aliasVersion[1], norm, Math.min(limit, 1000));
+        } catch (org.springframework.dao.DataAccessException unavailable) {
+            org.slf4j.LoggerFactory.getLogger(getClass()).debug("别名词典不可用，保留原有全文结果");
+            return original;
+        }
+        if (aliases.isEmpty()) return original;
+        var merged = new java.util.HashMap<Long, ScoredId>();
+        original.forEach(row -> merged.put(row.itemId(), row));
+        aliases.forEach(row -> merged.merge(row.itemId(), row, (a, b) -> a.score() >= b.score() ? a : b));
+        return merged.values().stream().sorted(java.util.Comparator.comparingDouble(ScoredId::score)
+                .reversed().thenComparingLong(ScoredId::itemId)).limit(limit).toList();
     }
 
     @Override

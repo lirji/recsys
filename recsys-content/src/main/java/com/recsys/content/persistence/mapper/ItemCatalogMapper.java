@@ -9,6 +9,14 @@ import java.util.List;
 /** 目录检索共享同一 SQL 契约，来源只能从封闭枚举选择。 */
 public interface ItemCatalogMapper {
 
+    /** 仅由目录侧按来源修订号写入词条。 */
+    int applyAlias(com.recsys.content.TitleAliasIndexer.Entry entry);
+
+    /** 查询当前服务固定词典内仍在目录中的物品。 */
+    List<ScoredId> aliases(@Param("source") CatalogTable source, @Param("scope") String scope,
+                           @Param("generation") String generation, @Param("norm") String norm,
+                           @Param("limit") int limit);
+
     /** 等权全文排序保持 PostgreSQL 分词及并列顺序。 */
     List<ScoredId> lexicalSearch(@Param("source") CatalogTable source, @Param("query") String query, @Param("limit") int limit);
 

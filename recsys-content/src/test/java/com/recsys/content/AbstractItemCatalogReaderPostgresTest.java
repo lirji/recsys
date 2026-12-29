@@ -37,6 +37,8 @@ class AbstractItemCatalogReaderPostgresTest {
         ItemCatalogMapper mapper = new SqlSessionTemplate(SpringSqlSessions.create(ds,
                 "classpath*:mapper/content/primary/**/*.xml")).getMapper(ItemCatalogMapper.class);
         reader = new DbItemCatalogReader(mapper);
+        new org.springframework.jdbc.datasource.init.ResourceDatabasePopulator(
+                new org.springframework.core.io.ClassPathResource("db/search/V001__aliases.sql")).execute(ds);
         jdbc.execute("""
                 CREATE TABLE item (
                     item_id BIGINT PRIMARY KEY,
@@ -57,6 +59,32 @@ class AbstractItemCatalogReaderPostgresTest {
     @BeforeEach
     void clean() {
         jdbc.execute("TRUNCATE item");
+    }
+
+    @Test void scopedAliasesNormalizeWidthAndRespectTombstones() {
+        insert(1, "Space");
+        insert(2, "Orbit");
+        var active = new DbItemCatalogReader(reader.mapper);
+        active.bindAliases("lab:v1");
+        for (var entry : List.of(
+                new TitleAliasIndexer.Entry("lab","v1",1,"zh","translation","星际旅行","test",2,false),
+                new TitleAliasIndexer.Entry("lab","v1",1,"zh","pinyin","xing ji lv xing","test",2,false),
+                new TitleAliasIndexer.Entry("lab","v1",2,"zh","title","星际旅行（２０２６）","test",2,false),
+                new TitleAliasIndexer.Entry("lab","v2",2,"zh","title","星际旅行","test",2,false),
+                new TitleAliasIndexer.Entry("other","v1",2,"zh","title","星际旅行","test",2,false),
+                new TitleAliasIndexer.Entry("lab","v1",999,"zh","title","星际旅行","test",2,false))) {
+            assertThat(TitleAliasIndexer.apply(reader.mapper, entry)).isTrue();
+        }
+        assertThat(reader.lexicalSearch("星际旅行", 10)).isEmpty();
+        assertThat(active.lexicalSearch("星 际旅行", 10)).extracting(ScoredId::itemId).containsExactly(1L, 2L);
+        assertThat(active.lexicalSearch("星际旅行 2026", 10)).extracting(ScoredId::itemId).containsExactly(2L);
+        assertThat(active.lexicalSearch("ＸＩＮＧ JI", 10)).extracting(ScoredId::itemId).containsExactly(1L);
+        assertThat(TitleAliasIndexer.apply(reader.mapper,
+                new TitleAliasIndexer.Entry("lab","v1",1,"zh","translation","星际旅行","test",2,true))).isTrue();
+        assertThat(TitleAliasIndexer.apply(reader.mapper,
+                new TitleAliasIndexer.Entry("lab","v1",1,"zh","translation","星际旅行","test",1,false))).isFalse();
+        assertThat(active.lexicalSearch("星际旅行", 10)).extracting(ScoredId::itemId).containsExactly(2L);
+        assertThat(active.lexicalSearch("space", 10)).isEqualTo(reader.lexicalSearch("space", 10));
     }
 
     @Test

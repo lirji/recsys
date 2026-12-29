@@ -19,6 +19,28 @@
 
     <sql id="tableName"><include refid="com.recsys.content.persistence.mapper.ItemMapper.tableName"/></sql>
 
+    <insert id="applyAlias">
+        INSERT INTO search_alias(scope,generation,item_id,locale,kind,norm,source,revision,deleted)
+        VALUES(#{scope},#{generation},#{itemId},#{locale},#{kind},#{norm},#{source},#{revision},#{deleted})
+        ON CONFLICT(scope,generation,item_id,kind,norm) DO UPDATE
+            SET locale=excluded.locale,source=excluded.source,revision=excluded.revision,deleted=excluded.deleted
+        WHERE excluded.revision &gt; search_alias.revision OR
+              (excluded.revision=search_alias.revision AND excluded.deleted AND NOT search_alias.deleted)
+    </insert>
+    <select id="aliases" resultMap="scoredId" timeout="1">
+        SELECT a.item_id, max(CASE WHEN a.norm=#{norm} THEN
+            CASE a.kind WHEN 'title' THEN 1.0 WHEN 'translation' THEN 0.95
+                WHEN 'alias' THEN 0.9 WHEN 'pinyin' THEN 0.8 ELSE 0.7 END
+            ELSE 0.5 * length(#{norm}) / length(a.norm) END)::float8 AS score
+        FROM search_alias a JOIN <include refid="tableName"/> i ON i.item_id=a.item_id
+        WHERE a.scope=#{scope} AND a.generation=#{generation} AND NOT a.deleted
+        <choose>
+            <when test="norm.length() &gt;= 2">AND a.norm LIKE (#{norm} || '%')</when>
+            <otherwise>AND a.norm=#{norm}</otherwise>
+        </choose>
+        GROUP BY a.item_id ORDER BY score DESC, a.item_id LIMIT #{limit}
+    </select>
+
     <select id="lexicalSearch" resultMap="scoredId">
         WITH q AS (SELECT to_tsquery('english',
             NULLIF(replace(plainto_tsquery('english', #{query})::text, '&amp;', '|'), '')) AS tsq)
