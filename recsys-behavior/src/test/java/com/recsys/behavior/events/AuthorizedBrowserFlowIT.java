@@ -49,7 +49,30 @@ class AuthorizedBrowserFlowIT {
                 System.getenv("RX_SUBJECT"),System.getenv("RECSYS_PERSONAL_CLIENT_ID"),null);
         var fixture=new VerifiedReceiptPostgresTest();
         fixture.setup(PG);
-        engine=AuthorizedEngineFixture.prepare(PG,person);
+        var connection=new org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory(
+                REDIS.getHost(),REDIS.getMappedPort(6379));
+        try {
+            connection.afterPropertiesSet();
+            engine=AuthorizedEngineFixture.prepare(PG,person,connection,dir);
+            runBrowser(dir,person,fixture);
+        } finally {
+            connection.destroy();
+        }
+        assertEquals(2,fixture.count("exposure"));
+        assertEquals(3,fixture.count("fact"));
+        assertEquals(4,fixture.count("command"));
+        assertEquals(2,fixture.count("outbox"));
+        assertEquals(2,fixture.f.jdbc.queryForObject("""
+                SELECT count(DISTINCT e.exposure_id) FROM personal_receipt_v1.exposure e
+                JOIN personal_receipt_v1.outbox o ON o.scope=e.scope AND o.aggregate_id=e.exposure_id AND o.kind='VISIBLE'
+                WHERE o.scope=? AND o.traffic='ISOLATED'
+                """,Integer.class,scope));
+        checkAttribution(dir,person,fixture);
+        PersonalChainIntegrationTest.verify(PG,KAFKA,REDIS,fixture.f,scope,7,42,2);
+        Files.createFile(dir.resolve("verified"));
+    }
+
+    private void runBrowser(Path dir,PersonalIdentity person,VerifiedReceiptPostgresTest fixture) throws Exception {
         try(var issuing=start(Issuing.class)) {
             int port=issuing.getWebServer().getPort();
             var client=new EngineProofClient(auth,URI.create("http://127.0.0.1:"+port));
@@ -66,16 +89,15 @@ class AuthorizedBrowserFlowIT {
                 await(dir,"done");
             }
         }
-        assertEquals(1,fixture.count("exposure"));
-        assertEquals(2,fixture.count("fact"));
-        assertEquals(2,fixture.count("command"));
-        assertEquals(1,fixture.count("outbox"));
+    }
+
+    private void checkAttribution(Path dir,PersonalIdentity person,VerifiedReceiptPostgresTest fixture) throws Exception {
         // 跨服务只在独占库中核账，确保回执确实属于本次登录、交付、曝光和内容。
         assertEquals(1,fixture.f.jdbc.queryForObject("""
                 SELECT count(*) FROM personal_receipt_v1.exposure a
                 JOIN personal_delivery_v1.delivery d USING(scope,subject,source,user_id,operation_id,delivery_id)
                 JOIN personal_delivery_v1.delivery_snapshot b USING(scope,delivery_id,exposure_id,receipt_ref,item_id,position)
-                WHERE a.scope=? AND a.subject=? AND a.source=? AND a.user_id=7 AND a.item_id=42
+                WHERE a.scope=? AND a.subject=? AND a.source=? AND a.user_id=7 AND a.item_id=42 AND d.scene='FEED'
                 """,Integer.class,scope,person.subject(),person.source()));
         var ids=new ObjectMapper().readTree(dir.resolve("ids.json").toFile());
         assertEquals(1,fixture.f.jdbc.queryForObject("""
@@ -89,8 +111,20 @@ class AuthorizedBrowserFlowIT {
                   AND c.kind='CLICK' AND c.receipt_id=?::uuid AND c.accepted_ms IS NOT NULL
                 """,Integer.class,ids.required("operation").asText(),ids.required("delivery").asText(),
                 ids.required("exposure").asText(),ids.required("visible").asText(),ids.required("click").asText()));
-        PersonalChainIntegrationTest.verify(PG,KAFKA,REDIS,fixture.f,scope,7,42);
-        Files.createFile(dir.resolve("verified"));
+        // 同一内容在搜索与推荐中分别记一次可见，只对实际展开的推荐计点击。
+        assertEquals(1,fixture.f.jdbc.queryForObject("""
+                SELECT count(*) FROM personal_receipt_v1.exposure a
+                JOIN personal_delivery_v1.delivery d USING(scope,subject,source,user_id,operation_id,delivery_id)
+                JOIN personal_delivery_v1.delivery_snapshot b USING(scope,delivery_id,exposure_id,receipt_ref,item_id,position)
+                JOIN personal_delivery_v1.search_attempt s USING(delivery_id)
+                JOIN personal_delivery_v1.search_rank r USING(scope,delivery_id,item_id)
+                JOIN personal_receipt_v1.fact v USING(scope,exposure_id)
+                WHERE a.scope=? AND a.subject=? AND a.source=? AND a.user_id=7 AND a.item_id=42 AND d.scene='SEARCH'
+                  AND s.lexical='OK' AND s.image='OK' AND r.lexical_rank=1 AND r.visual_rank=1
+                  AND a.operation_id=?::uuid AND a.delivery_id=?::uuid AND a.exposure_id=?::uuid
+                  AND v.kind='VISIBLE' AND v.receipt_id=?::uuid AND v.accepted_ms IS NOT NULL
+                """,Integer.class,scope,person.subject(),person.source(),ids.required("searchOperation").asText(),
+                ids.required("searchDelivery").asText(),ids.required("searchExposure").asText(),ids.required("searchVisible").asText()));
     }
 
     private static void await(Path dir,String stage) throws Exception {
@@ -106,7 +140,8 @@ class AuthorizedBrowserFlowIT {
         return (ServletWebServerApplicationContext)new SpringApplication(config).run(
                 "--spring.config.location=optional:classpath:/browser-fixture-missing.yml",
                 "--spring.cloud.nacos.config.import-check.enabled=false","--server.address=127.0.0.1","--server.port=0",
-                "--server.tomcat.threads.max=8","--recsys.personal.enabled=true");
+                "--server.tomcat.threads.max=8","--recsys.personal.enabled=true",
+                "--recsys.personal.search.enabled=true","--recsys.personal.images.enabled=true");
     }
 
     @org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(name="recsys.personal.browser",havingValue="true")
@@ -123,9 +158,11 @@ class AuthorizedBrowserFlowIT {
         }
     }
 
-    @Import({Web.class,PersonalDeliveryController.class})
+    @Import({Web.class,PersonalDeliveryController.class,PersonalSearchController.class,PersonalImageController.class})
     static class Issuing {
         @Bean PreferenceAuthority preference(){return engine.users();}
+        @Bean PersonalSearchService search(){return engine.search();}
+        @Bean ImageQueryService images(){return engine.images();}
         @Bean VerifiedNaturalDeliveryService delivery(){return engine.service();}
     }
 

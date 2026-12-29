@@ -46,12 +46,12 @@ class PersonalChainIntegrationTest {
         assertTrue(fixture.service.submit(fixture.p,seen).qualified());
         assertTrue(fixture.service.submit(fixture.p,click).qualified());
         assertTrue(fixture.service.submit(fixture.p,fixture.click()).qualified());
-        verify(PG,KAFKA,REDIS,fixture.f,fixture.p.scope(),7,42);
+        verify(PG,KAFKA,REDIS,fixture.f,fixture.p.scope(),7,42,1);
     }
 
     /** 从已提交的唯一点击开始，检查两个主题、物理重复、完整读模型和重开消费者。 */
     static void verify(PostgreSQLContainer<?> pg,BehaviorEventsKafkaTest.KafkaFixture kafka,GenericContainer<?> redisHost,
-                       BehaviorEventsFixture f,String scope,long user,long item) throws Exception {
+                       BehaviorEventsFixture f,String scope,long user,long item,int visibleCount) throws Exception {
         String topic=PersonalStreams.topic(LegacyBehaviorAccepted.LIVE_TOPIC,"ISOLATED",scope);
         String visible=PersonalStreams.topic(PersonalStreams.VISIBLE,"ISOLATED",scope);
         String group="verified-chain-"+UUID.randomUUID();
@@ -66,7 +66,8 @@ class PersonalChainIntegrationTest {
             try(var producer=new KafkaProducer<String,String>(BehaviorEventConfiguration.producerProperties(env))) {
                 var relay=new PersonalEventRelay(f.sessions.getMapper(PersonalOutboxMapper.class),
                         new PersonalOutboxMapper.Lane(scope,"ISOLATED"),producer);
-                assertEquals(PersonalEventRelay.Result.PUBLISHED,relay.relayOne());
+                for(int i=0;i<visibleCount;i++)
+                    assertEquals(PersonalEventRelay.Result.PUBLISHED,relay.relayOne());
                 assertEquals(PersonalEventRelay.Result.EMPTY,relay.relayOne());
                 for(String wrong:List.of("behavior-accepted-v1",topic+"-other",topic.replace("ISOLATED","VERIFIED_VISIBLE"))) {
                     var invalid=new BehaviorKafkaPublisher(producer,Destination.LIVE,wrong);
@@ -82,7 +83,7 @@ class PersonalChainIntegrationTest {
             var tp=new TopicPartition(topic,0);
             var vp=new TopicPartition(visible,0);
             var offsets=admin.listOffsets(Map.of(tp,OffsetSpec.latest(),vp,OffsetSpec.latest())).all().get(10,TimeUnit.SECONDS);
-            assertEquals(1L,offsets.get(vp).offset());assertEquals(2L,offsets.get(tp).offset());
+            assertEquals((long)visibleCount,offsets.get(vp).offset());assertEquals(2L,offsets.get(tp).offset());
             String schema="personal_seen_"+UUID.randomUUID().toString().replace("-","");
             f.jdbc.execute("CREATE SCHEMA "+schema);
             var engine=new DriverManagerDataSource(pg.getJdbcUrl()+(pg.getJdbcUrl().contains("?")?"&":"?")+"currentSchema="+schema,

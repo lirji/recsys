@@ -27,9 +27,15 @@ test('真实 PKCE 登录、归因、原号重试和撤权', async ({ page }) => 
   stage('start');
   await page.goto('/me/feed');
   await page.locator('#oidc-tenant').fill(process.env.CASDOOR_ORG!);
-  await page.getByRole('button', { name: '使用统一身份登录' }).click();
   stage('discovery');
-  await page.waitForURL((url) => url.origin === issuer, { timeout: 12000 });
+  const discovery = page.waitForResponse(
+    (r) => r.url() === issuer + '/.well-known/openid-configuration',
+    { timeout: 20000 },
+  );
+  await page.getByRole('button', { name: '使用统一身份登录' }).click();
+  const metadata = await accepted(await discovery, 'discovery');
+  expect(metadata.issuer).toBe(issuer);
+  await page.waitForURL((url) => url.origin === issuer, { waitUntil: 'commit', timeout: 20000 });
   const url = new URL(page.url());
   expect(url.searchParams.get('code_challenge_method')).toBe('S256');
   expect(url.searchParams.get('code_challenge')?.length).toBe(43);
@@ -118,6 +124,54 @@ test('真实 PKCE 登录、归因、原号重试和撤权', async ({ page }) => 
   expect([401, 403]).toContain(confirmed.anonymous);
   await tab.close();
   await page.bringToFront();
+  stage('search');
+  await page.goto('/me/search');
+  const input = page.getByRole('combobox', { name: '搜索片名' });
+  const suggestion = reply('suggestions', 'POST');
+  await input.fill('夜间');
+  await accepted(await suggestion, 'prefix');
+  await page.getByRole('option', { name: /夜间列车/ }).click();
+  await expect(input).toHaveValue('夜间列车');
+  await page.getByRole('button', { name: '选择样图' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: '蓝色海湾' }).click();
+  const upload = reply('images/', 'PUT');
+  await dialog.getByRole('button', { name: '确认上传' }).click();
+  const photo = await accepted(await upload, 'image');
+  await expect(page.getByText(/图片已就绪/)).toBeVisible();
+  const results = reply('deliveries/', 'PUT');
+  const qualified = reply('receipts/', 'PUT', 'VISIBLE');
+  await input.press('Enter');
+  const delivered = await results;
+  const payload = delivered.request().postDataJSON();
+  expect(
+    payload.scene === 'SEARCH' &&
+      payload.query === '夜间列车' &&
+      payload.imageRef === photo.imageRef,
+  ).toBe(true);
+  const match = await accepted(delivered, 'match');
+  expect(match.items).toHaveLength(1);
+  await expect(card.getByText('Night train')).toBeVisible();
+  const watched = await accepted(await qualified, 'search-visible');
+  expect(
+    watched.qualified &&
+      watched.exposureId === match.items[0].exposureId &&
+      watched.exposureId !== seen.exposureId,
+  ).toBe(true);
+  const cleanup = reply('images/', 'DELETE');
+  await page.getByRole('button', { name: '移除图片' }).click();
+  expect((await accepted(await cleanup, 'cleanup')).state).toBe('DELETED');
+  await expect(page.getByText('临时图片已移除。')).toBeVisible();
+  const saved = await page.evaluate(() => JSON.stringify([sessionStorage, localStorage]));
+  expect(saved.includes('夜间') || saved.includes(photo.imageRef)).toBe(false);
+  // 回到推荐页重新达到可见时长。先等新命令受理，再撤权，避免把撤权竞态误算作旧回执。
+  stage('return-feed');
+  const revisiting = reply('receipts/', 'PUT', 'VISIBLE');
+  await page.goto('/me/feed');
+  await expect(card.getByText('Night train')).toBeVisible();
+  const revisited = await accepted(await revisiting, 'revisited');
+  expect(revisited.qualified && revisited.exposureId === seen.exposureId).toBe(true);
+  await expect(page.getByRole('button', { name: '换一批' })).toBeEnabled();
   // 只在独占目录暂存核账用业务号，Java 从同一交付逐项连到行为事实。
   writeFileSync(
     dir + '/ids.json',
@@ -127,6 +181,10 @@ test('真实 PKCE 登录、归因、原号重试和撤权', async ({ page }) => 
       exposure: seen.exposureId,
       visible: seen.receiptId,
       click: receipt.receiptId,
+      searchOperation: match.operationId,
+      searchDelivery: match.deliveryId,
+      searchExposure: watched.exposureId,
+      searchVisible: watched.receiptId,
     }),
     { mode: 0o600 },
   );
@@ -138,7 +196,7 @@ test('真实 PKCE 登录、归因、原号重试和撤权', async ({ page }) => 
     await guest.goto('/me/feed');
     await guest.locator('#oidc-tenant').fill(process.env.CASDOOR_ORG!);
     await guest.getByRole('button', { name: '使用统一身份登录' }).click();
-    await guest.waitForURL((url) => url.origin === issuer, { timeout: 12000 });
+    await guest.waitForURL((url) => url.origin === issuer, { waitUntil: 'commit', timeout: 20000 });
     await guest.locator('input#username').fill(process.env.RX_OTHER!);
     await guest.locator('input#password').fill(process.env.RX_OTHER_PASS!);
     const access = guest.waitForResponse((r) => r.url() === app + '/api/me/preferences', {
@@ -171,6 +229,8 @@ test('真实 PKCE 登录、归因、原号重试和撤权', async ({ page }) => 
     await other.close();
   }
   await page.bringToFront();
+  stage('focus-feed');
+  await expect(page.getByRole('button', { name: '换一批' })).toBeEnabled();
   stage('revoke');
   writeFileSync(dir + '/revoke', '');
   await expect.poll(() => existsSync(dir + '/revoked')).toBe(true);

@@ -218,9 +218,10 @@ def processes(app, offline):
         if not discovery[endpoint].startswith(app.url + '/'):
             raise RuntimeError('unexpected OIDC endpoint')
     server = dict(common, RECSYS_INTEGRATION_SCOPE=app.scope, RECSYS_PERSONAL_ENABLED='true',
+                  RECSYS_PERSONAL_IMAGES_ENABLED='true',
                   RECSYS_INTERNAL_SECRET=app.token_key, RECSYS_PERSONAL_CLIENT_ID=app.client)
     frontend = dict(common, VITE_AUTH_MODE='oidc', VITE_CASDOOR_ISSUER=app.url, VITE_CASDOOR_CLIENT_ID=app.client,
-                    VITE_CASDOOR_ORGANIZATION=app.organization, VITE_CONSOLE_FEATURES='personal')
+                    VITE_CASDOOR_ORGANIZATION=app.organization, VITE_CONSOLE_FEATURES='personal,personal-search,personal-suggestions,personal-images')
     mvn = ['mvn', '-B', '-DuseFilter=true'] + (['-o'] if offline else [])
 
     def stop(proc):
@@ -290,6 +291,18 @@ def processes(app, offline):
         raise RuntimeError('gateway did not enforce login')
 
     until(ready, 80, 'gateway')
+
+    # 构建与容器启动可能耗时数分钟。浏览器开始前再次核对同一发现文档，避免把身份服务离线误报为页面问题。
+    def login_ready():
+        try:
+            current = local(app.url + '/.well-known/openid-configuration', timeout=3)
+        except (ValueError, OSError):
+            return False
+        if any(current.get(k) != discovery[k] for k in ('issuer', 'authorization_endpoint', 'token_endpoint', 'jwks_uri')):
+            raise RuntimeError('discovery changed during build')
+        return True
+
+    until(login_ready, 75, 'isolated issuer after build')
     print('Signed engine, behavior and gateway ready', flush=True)
     ui = launch('playwright', [browser, 'test', '--config=playwright.authorized.config.ts'],
                 dict(common, RX_DIR=str(directory), RX_LOGIN=app.username, RX_PASS=app.password, RX_SUBJECT=app.subject,
@@ -304,7 +317,7 @@ def processes(app, offline):
     done(test, 120, 'database, Kafka and Seen verification')
     if not (directory / 'verified').is_file():
         raise RuntimeError('verification did not run')
-    print('PASS: PKCE, signed delivery, visible, click, retry, revoke, PostgreSQL, Kafka duplicate and Seen restart')
+    print('PASS: PKCE, signed feed and text+image search, visible, click, retry, revoke, PostgreSQL, Kafka duplicate and Seen restart')
 
 
 def main():
