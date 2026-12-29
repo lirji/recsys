@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.recsys.offline.persistence.mapper.dataset.ReleaseCoverageMapper">
+    <select id="dataset" resultType="com.recsys.offline.persistence.mapper.dataset.ReleaseCoverageMapper$Dataset">
+        SELECT (SELECT count(*) FROM training_v1.published_movie WHERE dataset_id=b.dataset_id) AS movies,
+               b.movie_count::bigint AS expected_movies,r.ratings,b.rating_count::bigint AS expected_ratings,r.users,r.positive_users
+          FROM training_v1.dataset_batch b CROSS JOIN LATERAL (
+            SELECT count(*) ratings,count(DISTINCT user_id) AS users,
+                   count(DISTINCT user_id) FILTER (WHERE rating BETWEEN 4 AND 5) AS positive_users
+              FROM training_v1.published_rating WHERE dataset_id=b.dataset_id AND event_seconds&lt;=#{cutoff}
+          ) r WHERE b.dataset_id=#{id} AND b.state='PUBLISHED' AND b.cutoff_seconds=#{cutoff}
+    </select>
+    <select id="vectors" resultType="com.recsys.offline.persistence.mapper.dataset.ReleaseCoverageMapper$Vectors">
+        SELECT (SELECT count(*) FROM training_v1.item_vector_v2 i JOIN training_v1.published_movie m USING(item_id)
+                 WHERE m.dataset_id=v.dataset_id AND i.version=v.version AND vector_norm(i.embedding)>0) items,
+               (SELECT count(DISTINCT u.user_id) FROM training_v1.user_vector_v2 u
+                  JOIN training_v1.published_rating r USING(user_id)
+                 WHERE r.dataset_id=v.dataset_id AND u.version=v.version AND r.rating BETWEEN 4 AND 5
+                   AND r.event_seconds&lt;=#{cutoff} AND vector_norm(u.embedding)>0) users
+        FROM training_v1.vector_release v WHERE v.dataset_id=#{id} AND v.scope=#{scope}
+          AND v.version=#{version} AND v.cutoff_seconds=#{cutoff} AND v.published_at IS NOT NULL
+    </select>
+    <select id="recall" resultType="com.recsys.offline.persistence.mapper.dataset.ReleaseCoverageMapper$Recall">
+        SELECT count(t.item_id) FILTER (WHERE vector_norm(t.embedding) BETWEEN 0.9 AND 1.1) AS tower,
+               count(i.item_id) FILTER (WHERE vector_norm(i.embedding) BETWEEN 0.9 AND 1.1) AS mind,
+               count(g.item_id) FILTER (WHERE vector_norm(g.embedding) BETWEEN 0.9 AND 1.1) AS graph_items,
+               (SELECT count(DISTINCT u.user_id) FROM training_v1.recall_graph_user u
+                   JOIN training_v1.published_rating r USING(user_id)
+                 WHERE u.bundle=#{version} AND r.dataset_id=#{id} AND vector_norm(u.embedding) BETWEEN 0.9 AND 1.1) AS graph_users,
+               count(c.item_id) AS codes
+          FROM training_v1.recall_release b JOIN training_v1.published_movie m USING(dataset_id)
+          LEFT JOIN training_v1.recall_tower t USING(bundle,item_id)
+          LEFT JOIN training_v1.recall_mind i USING(bundle,item_id)
+          LEFT JOIN training_v1.recall_graph_item g USING(bundle,item_id)
+          LEFT JOIN training_v1.recall_code c USING(bundle,item_id)
+         WHERE b.scope=#{scope} AND b.dataset_id=#{id} AND b.bundle=#{version} AND b.published_at IS NOT NULL
+         GROUP BY b.bundle
+    </select>
+</mapper>

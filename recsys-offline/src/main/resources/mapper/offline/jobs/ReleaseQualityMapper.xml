@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.recsys.offline.persistence.mapper.jobs.ReleaseQualityMapper">
+    <insert id="report">
+        INSERT INTO jobs_v1.quality_report(run_id,scope,target,policy,business_window,revision,feature_release,feature_sha,
+                                          vector_version,recall_version,rank_sha,runtime_sha,expected)
+        VALUES (#{runId},#{scope},#{target},#{policy},#{businessWindow},#{revision},#{featureRelease},#{featureSha},
+                #{vectorVersion},#{recallVersion},#{rankSha},#{runtimeSha},#{expected})
+    </insert>
+    <insert id="metrics">
+        INSERT INTO jobs_v1.quality_metric(run_id,metric,strategy,source,observed_at,valid_until,numerator,denominator,
+                                           direction,threshold,required,status) VALUES
+        <foreach collection="rows" item="m" separator=",">
+            (#{id},#{m.metric},#{m.strategy},#{m.source},#{m.observedAt},#{m.validUntil},#{m.numerator},#{m.denominator},
+             #{m.direction},#{m.threshold},#{m.required},#{m.status})
+        </foreach>
+    </insert>
+    <!-- 固定行锁顺序，窗口相同仅更高的显式重算号有权改变当前状态。 -->
+    <insert id="advance">
+        INSERT INTO jobs_v1.quality_head AS h(scope,target,metric,strategy,run_id,business_window,revision,is_open,changed)
+        SELECT r.scope,r.target,m.metric,m.strategy,r.run_id,r.business_window,r.revision,
+               m.current_status!='PASSED',m.current_status!='PASSED'
+          FROM jobs_v1.quality_report r JOIN jobs_v1.quality_current m USING(run_id)
+         WHERE r.run_id=#{runId} ORDER BY m.metric,m.strategy
+        ON CONFLICT (scope,target,metric,strategy) DO UPDATE
+           SET run_id=excluded.run_id,business_window=excluded.business_window,revision=excluded.revision,
+               changed=h.is_open!=excluded.is_open,is_open=excluded.is_open
+         WHERE (h.business_window,h.revision)&lt;(excluded.business_window,excluded.revision)
+    </insert>
+    <insert id="notifyChanges">
+        INSERT INTO jobs_v1.quality_alert(run_id,metric,strategy,event)
+        SELECT run_id,metric,strategy,CASE WHEN is_open THEN 'OPEN' ELSE 'RECOVER' END
+          FROM jobs_v1.quality_head WHERE run_id=#{runId} AND changed
+        ON CONFLICT DO NOTHING
+    </insert>
+    <insert id="expire">
+        WITH expired AS (
+            UPDATE jobs_v1.quality_head h SET is_open=true,changed=true FROM jobs_v1.quality_current m
+             WHERE h.scope=#{scope} AND NOT h.is_open AND h.run_id=m.run_id AND h.metric=m.metric
+               AND h.strategy=m.strategy AND m.current_status='STALE'
+             RETURNING h.run_id,h.metric,h.strategy
+        )
+        INSERT INTO jobs_v1.quality_alert(run_id,metric,strategy,event)
+            SELECT run_id,metric,strategy,'OPEN' FROM expired ON CONFLICT DO NOTHING
+    </insert>
+    <select id="baseReady" resultType="boolean">
+        SELECT coalesce((SELECT base_ready FROM jobs_v1.quality_gate WHERE run_id=#{runId}),false)
+    </select>
+    <select id="blocked" resultType="string">
+        SELECT unnest(blocked) FROM jobs_v1.quality_gate WHERE run_id=#{runId}
+    </select>
+</mapper>

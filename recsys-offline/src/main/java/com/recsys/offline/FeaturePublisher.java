@@ -22,6 +22,7 @@ import java.util.List;
 final class FeaturePublisher {
     private static final int PAGE = 128;
     private static final Duration RETENTION = Duration.ofDays(7);
+    static final long MANIFEST_TTL = RETENTION.toSeconds() - 3600;
     private static final DefaultRedisScript<Long> PUBLISH = new DefaultRedisScript<>("""
             local current = redis.call('GET', KEYS[1]) or 'none'
             if current ~= ARGV[1] or redis.call('EXISTS', KEYS[2]) ~= 0 then return 0 end
@@ -45,7 +46,7 @@ final class FeaturePublisher {
         require(Boolean.TRUE.equals(redis.opsForValue().setIfAbsent(claim, dataset, RETENTION)));
         Long millis = redis.execute((RedisCallback<Long>) c -> c.serverCommands().time());
         require(millis != null);
-        long expires = millis / 1000 + RETENTION.toSeconds() - 3600;
+        long expires = millis / 1000 + MANIFEST_TTL;
         String manifest = process(release, dataset, cutoff, data, true);
         // 仅单机隔离小批次使用。最后一次原子核对精确键集，覆盖早期页回读后被逐出的情况。
         var keys = new ArrayList<>(List.of(release.pointer(), release.manifest(), claim));

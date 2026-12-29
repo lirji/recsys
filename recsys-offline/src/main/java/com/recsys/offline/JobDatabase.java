@@ -18,7 +18,7 @@ final class JobDatabase {
     JobDatabase(DataSource source) throws Exception {
         tx = new TransactionTemplate(new DataSourceTransactionManager(source));
         tx.setTimeout(10);
-        sql = new SqlSessionTemplate(SpringSqlSessions.create(source, "classpath*:mapper/offline/jobs/*.xml"));
+        sql = SpringSqlSessions.postgres(SpringSqlSessions.create(source, "classpath*:mapper/offline/jobs/*.xml"));
     }
 
     static JobDatabase connect(String url, String user, String password) throws Exception {
