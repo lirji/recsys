@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.*;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import com.recsys.common.error.PublicErrorException;
 import com.recsys.offline.FrozenAdCvrSamples.*;
+import com.recsys.offline.CvrSnapshotExportJob.*;
 import com.recsys.offline.persistence.mapper.primary.AdCvrInputMapper;
 import com.recsys.offline.persistence.model.AdEventSource;
 import com.recsys.persistence.spring.SpringSqlSessions;
@@ -61,6 +62,43 @@ class FrozenAdCvrPostgresTest {
                 "--cvr-output=" + dir.resolve(target), "--cvr-batch=2");
     }
 
+    /** 先独立签准事件摘要、观察点和分片检查，再让导出器从真实来源物化。 */
+    private void verifyExport(CvrSnapshotExportJob exporter,FrozenAdCvrSamples job,AdEventSource source,
+                              List<Row> rows,Map<String,String> checks,JdbcTemplate db) throws Exception {
+        var w=new Window(source.code(),"fixture","v1","+08:00",BASE,BASE.plusSeconds(100),
+                BASE.plusSeconds(200),BASE.plusSeconds(190),10,List.of());
+        var events=new ArrayList<Evidence>();
+        for(Row r:rows) events.add(new Evidence(r.id(),CvrSnapshotExportJob.rowHash(r),r.visibleAt(),r.feature(),2,900L+events.size()));
+        var proof=new Proof(1,"SYNTHETIC","lab",DB.getDatabaseName(),"public",BASE.plusSeconds(230),w,
+                FeatureAssembler.FEATURE_ORDER,checks,List.of(new Slice(2,900,900L+events.size())),events);
+        Path root=Files.createTempDirectory(dir,"private");
+        Path file=root.resolve("proof.json");
+        var clock=Clock.fixed(BASE.plusSeconds(220),ZoneOffset.UTC);
+        var pin=FrozenAdCvrSamples.digest(Files.readAllBytes(Files.write(file,json.writeValueAsBytes(proof))));
+        assertThrows(PublicErrorException.class,()->exporter.export(root,"0".repeat(64),"fixture",clock));
+        assertThrows(PublicErrorException.class,()->exporter.export(root,pin,"other",clock));
+        assertThrows(PublicErrorException.class,()->exporter.export(root,pin,"fixture",Clock.offset(clock,Duration.ofSeconds(10))));
+        var original=events.set(1,events.getFirst());
+        var dup=FrozenAdCvrSamples.digest(Files.readAllBytes(Files.write(file,json.writeValueAsBytes(proof))));
+        assertThrows(PublicErrorException.class,()->exporter.export(root,dup,"fixture",clock));
+        events.set(1,original);
+        Files.write(file,json.writeValueAsBytes(proof));
+        db.update("UPDATE "+source.code()+" SET request_id='changed' WHERE id=2");
+        assertThrows(PublicErrorException.class,()->exporter.export(root,pin,"fixture",clock));
+        db.update("UPDATE "+source.code()+" SET request_id='x' WHERE id=2");
+        db.update("INSERT INTO "+source.code()+" (id,event_type,ts) VALUES(1,'CLICK','2026-01-01 08:00:01')");
+        assertThrows(PublicErrorException.class,()->exporter.export(root,pin,"fixture",clock));
+        db.update("DELETE FROM "+source.code()+" WHERE id=1");
+        assertFalse(Files.exists(root.resolve("frozen")));
+        Receipt receipt=exporter.export(root,pin,"fixture",clock);
+        assertEquals(events.size(),receipt.events());
+        assertEquals(checks,receipt.shardChecks());
+        assertThrows(PublicErrorException.class,()->exporter.export(root,pin,"fixture",clock));
+        job.generate(new DefaultApplicationArguments("--cvr-snapshot="+root.resolve("frozen/snapshot.json"),
+                "--cvr-snapshot-sha256="+receipt.snapshotSha256(),"--cvr-output="+dir.resolve(source.code()+"-export"),
+                "--cvr-batch=2"),source);
+    }
+
     @Test void sourceParityMaturityAndSnapshotBinding() throws Exception {
         var ds = new DriverManagerDataSource(DB.getJdbcUrl(), DB.getUsername(), DB.getPassword());
         var jdbc = new JdbcTemplate(ds);
@@ -70,14 +108,14 @@ class FrozenAdCvrPostgresTest {
         script("14_ad_event_log.sql");
         DB.copyFileToContainer(MountableFile.forHostPath(Path.of("../scripts/check-cvr-shard.sql").toAbsolutePath()),
                 "/tmp/check-cvr-shard.sql");
+        var checks=new TreeMap<String,String>();
         for (String database : List.of(DB.getDatabaseName(), "recsys_ds1")) {
             var audit = DB.execInContainer("psql", "-U", DB.getUsername(), "-d", database, "-f", "/tmp/check-cvr-shard.sql");
             assertEquals(0, audit.getExitCode(), audit.getStderr());
             assertTrue(audit.getStdout().contains("matches bootstrap contract"));
+            checks.put("ds_"+checks.size(),FrozenAdCvrSamples.digest(audit.getStdout().getBytes(java.nio.charset.StandardCharsets.UTF_8)));
         }
-        jdbc.execute("ALTER TABLE ad_creative DROP COLUMN review_status");
-        assertNotEquals(0, DB.execInContainer("psql", "-U", DB.getUsername(), "-d", DB.getDatabaseName(),
-                "-f", "/tmp/check-cvr-shard.sql").getExitCode());
+
         var mapper = new SqlSessionTemplate(SpringSqlSessions.create(ds,
                 "classpath*:mapper/offline/primary/**/*.xml")).getMapper(AdCvrInputMapper.class);
         var job = new FrozenAdCvrSamples(ds, mapper);
@@ -95,6 +133,7 @@ class FrozenAdCvrPostgresTest {
                         r.id(), r.kind(), r.requestId(), r.userId(), r.adId(), LocalDateTime.ofInstant(r.at(), ZoneOffset.ofHours(8)));
             }
             jdbc.update("INSERT INTO " + table + "(id,event_type,ts) VALUES (100,'CLICK','2026-01-02')");
+            verifyExport(new CvrSnapshotExportJob(ds,mapper),job,source,rows,checks,jdbc);
             var run = args(source, rows, table, "SYNTHETIC");
             job.generate(run, source);
             assertThrows(PublicErrorException.class, () -> job.generate(run, source));
@@ -106,8 +145,11 @@ class FrozenAdCvrPostgresTest {
                     "invalidIdentity","late","lateConversion","unavailableFeature","validPositive","trainPositive")) assertEquals(1, q.get(key).asInt(), key);
             assertEquals(2, q.get("crossing").asInt());
             assertTrue(Files.readString(dir.resolve(table + "/lineage.jsonl")).contains("[4,5,"));
-            for (String name : List.of("samples.csv", "lineage.jsonl", "manifest.json"))
+            for (String name : List.of("samples.csv", "lineage.jsonl", "manifest.json")) {
                 assertEquals(-1, Files.mismatch(dir.resolve(table + "/" + name), dir.resolve(table + "2/" + name)));
+                if(!name.equals("manifest.json")) assertEquals(-1,Files.mismatch(dir.resolve(table+"/"+name),
+                        dir.resolve(table+"-export/"+name)));
+            }
             assertThrows(PublicErrorException.class, () -> job.generate(args(source, rows, "unapproved", "APPROVED"), source));
             jdbc.update("INSERT INTO " + table + "(id,event_type,ts) VALUES (1,'CLICK','2026-01-01 08:00:01')");
             assertThrows(PublicErrorException.class, () -> job.generate(args(source, rows, "late", "SYNTHETIC"), source));
@@ -115,12 +157,15 @@ class FrozenAdCvrPostgresTest {
             jdbc.update("UPDATE " + table + " SET ts=NULL WHERE id=1");
             assertThrows(PublicErrorException.class, () -> job.generate(args(source, rows, "null-time", "SYNTHETIC"), source));
         }
+        jdbc.execute("ALTER TABLE ad_creative DROP COLUMN review_status");
+        assertNotEquals(0, DB.execInContainer("psql", "-U", DB.getUsername(), "-d", DB.getDatabaseName(),
+                "-f", "/tmp/check-cvr-shard.sql").getExitCode());
         for (String name : List.of("samples.csv", "lineage.jsonl"))
             assertEquals(-1, Files.mismatch(dir.resolve("ad_event/" + name), dir.resolve("ad_event_log/" + name)));
         if (System.getProperty("cvr.test.samples") != null) {
             Path output = Files.createDirectory(Path.of(System.getProperty("cvr.test.samples")));
             for (String name : List.of("samples.csv", "lineage.jsonl", "manifest.json"))
-                Files.copy(dir.resolve("ad_event/" + name), output.resolve(name));
+                Files.copy(dir.resolve("ad_event-export/" + name), output.resolve(name));
         }
     }
 }

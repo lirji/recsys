@@ -177,3 +177,38 @@
 核对授权码 S256、用户、签发方、组织、组织派生受众和基础应用。两名用户均经真实回调。第二人无法读取原交付、原回执或代交点击。原用户的第二标签用原命令重试，撤权后新请求和旧交付均拒绝。用浏览器的操作号、交付号、曝光号和两份回执号核对送达表、可见事实、用户行为与发送记录。结果为一个可见、一个点击、一个逻辑事件。隔离 Kafka 的分区 0 投递两份点击，已提交位置 2，重启消费者后 Redis 只见一项。未签发 sid，不在该批宣称真实会话信号通过。
 
 诊断仅显示阶段与汇总，记录号只保存于本次临时目录。退出停止子进程，按容器 ID 与本次标签清理临时资源。专用实例不接收存量库地址或共享登录凭据。未连接生产或共享组织。
+
+<a id="cvr-export"></a>
+## 受限转化快照与两个评分宿主 · 2026-12-30
+
+**导出入口。** `--job=export-cvr-snapshot` 以独立最小上下文运行，沿用 `DATASET_JDBC_URL`、`DATASET_DB_USER`、`DATASET_DB_PASSWORD` 指向获批的只读来源。另从执行器读取 `RECSYS_CVR_EXPORT_DIR`、`RECSYS_CVR_EXPORT_SHA256`、`RECSYS_CVR_SOURCE_ID`，拒绝命令行另选源或路径。独占绝对目录须为 0700，放置由来源审核方预先冻结的 proof.json，摘要绑定整个文件。按 [S22 输入契约](../runtime-correctness/CVR_RESULT.md) 提供 schemaVersion 1、mode、approvalRef、window、featureOrder。额外字段如下。
+
+|字段|核对方式|
+|---|---|
+|database、schema、validUntil|在只读可重复读事务中核对实际库和解析后的表归属，只接受持久表。审批到期后不允许提交|
+|shardChecks|ds_0、ds_1 两个键分别保存 `scripts/check-cvr-shard.sql` 成功回执的 SHA-256，证明提供方负责两片核对，作业不申请分片写入权限|
+|slices|逐分区提供 partition、first、next，针对源端已筛选的专用导出流，前闭后开。不能把未筛选 Kafka 位点或最大业务号当连续区间|
+|events|每项提供 id、rowSha256、visibleAt、feature、partition、offset。每个源位点恰好一条，原号唯一。原始字段按 id、kind、requestId、userId、adId、UTC Instant 的顺序编码成紧凑 UTF-8 JSON 数组，再取 SHA-256。时间格式与 `CvrSnapshotExportJob.rowHash` 一致，转换项的 feature 显式为 null|
+
+导出在同一事务中按时间与 ID 逐页重读原库或读仓，空时刻、增删改、位点冲突、来源变化或未清补洞都会拒绝。成功后仅新增 frozen/snapshot.json 和 frozen/receipt.json。保留既有训练入口的独立快照和训练计划审批。导出授权本身不授予训练或上线权限。同目录不覆盖，进程意外中止留下的 .writing 需要保全并用新目录重做。
+
+**隔离复验。** 在安装训练依赖的 Python 下执行 `python -B scripts/check_local_cvr.py --output "$NEW_DIRECTORY" --offline`，保留 JVM 测试日志、样本、整包、两端三段计数器和汇总。先用两片实际建表与审核脚本核对，覆盖低位晚提交、变更、重复位点、过期、无时间、未来特征和双源逐字节一致。合成训练采用每类最少 1 条、2 轮、验证 NLL 上限 10，只验证可执行性。测试代码通过候选校验入口装载合成模型，正式服务仍拒绝同一包。两个宿主分别经 MockMvc 和回环 gRPC 进入实际 AdPipeline，固定候选与特征，核对竞价入参后返回空获胜集，不写曝光、预算或生产存储。指标分别核对关闭、启用、关闭，不能拿此结果替代生产评分准入。
+
+独立 JAR 已按只读事务分页导出 2,500 条隔离输入，逐行核对摘要。两片审核脚本、原库与读仓、成熟窗口、样本生成、计数器检查和 Java 宿主另用小型合成真值。训练为 1 正 2 负、验证为 1 正 1 负，样本 SHA-256 为 `5c7e999109f4b69180a454b9d14df4dd3e10d7d79c4074494a00953db876c4fb`。本机探针为 0.48072153，验证 NLL 0.54384249。两个宿主各三轮，每轮 2 个候选，启用时全部使用 DFM，关闭后恢复旧分数。生产身份验证仍会拒绝该合成制品。
+
+<a id="verified-experiment"></a>
+## 12　单次读数和 A/A 先验检查
+
+运行 `--job=verified-experiment --trial-dir="$ABS_DIR" --trial-sha256="$TRIAL_SHA"`。这是独立的只读统计入口。旧 ab-evidence 保留 DIAGNOSTIC_ONLY。复用 [可见事实和点击血缘](QUALITY.md#frozen-feedback)。输入均不允许符号链接。完整字段和样例由 `VerifiedExperimentJob` 的类型与 `VerifiedExperimentJobTest` 共同定义。
+
+|冻结文件|要求|
+|---|---|
+|design.json|第一期开始前登记的试验与审批号、数据、场景、可见政策、宿主及非排序层摘要、两期版本与窗口、控制比例、历史基线、聚类膨胀系数、单次双侧显著性、功效、绝对最小效应、A/A 等效界、点击窗、CUPED 覆盖和保护阈值|
+|aa.json 与 ab.json|各用一份冻结观测。A/A 使用 v1 和 placebo，二者都必须请求 v1、实际执行规则并匹配构建号。A/B 使用 v1 和 onnx，回退保留首组分母。前一期结束和点击观察窗均不得侵入下一期。用户同刻由曝光号裁决|
+|trial.json|锁定事前设计、两期输入摘要、运行号、封存时刻、部署摘要、共同有效区间、实例名单和完整请求台账。每个请求绑定用户、时间、版本、非排序层、分组、耗时、成功标志与实际可见曝光号。失败和零曝光请求也入保护指标|
+
+真实来源额外要求 `RECSYS_VERIFIED_DESIGN_SHA256`、`RECSYS_VERIFIED_EXPERIMENT_SHA256`、`RECSYS_VERIFIED_AA_OBSERVATIONS_SHA256` 和 `RECSYS_VERIFIED_OBSERVATIONS_SHA256` 与四份输入一致。部署与指标证据由授权端冻结，摘要不是审批替代品。报告不输出用户、请求或曝光标识。固定读数原子生成 report.json，原文重放结果一致才允许返回，重签用新目录。报告本身不修改分流或发布报表。
+
+分别计算首个分配用户和首个合格可见用户的分组比例检验，原始差异及区间按用户聚类，CUPED 只取先于本期且已成熟的协变量。样本量按登记基线、绝对效应、实际计划配比、双侧检验和设计效应保守取整。A/A 既要通过显著性检查又要求区间完整落入预设等效界。延迟、错误、覆盖、跨桶、名义模型与实际模型不匹配、部署间断或水位不足会阻断。真实可复核读数只允许原始 CTR 差值区间给出方向，区间包含零时保留不显著。基线为零不显示相对提升，隔离数据永远不出收益判断。
+
+**复验。** 在离线模块测试指定 `-Dtest=VerifiedExperimentJobTest -Dexperiment.test.export="$NEW_DIRECTORY" -Dsurefire.failIfNoSpecifiedTests=false` 可导出四个合成输入文件，取 trial.json 的 SHA-256 供 JAR 使用。实测每期 400 位用户，A/A 两组均 25%，A/B 的 25% 与 50% 为构造真值，1 个实际回退保留在实验组，原始差 0.25、约 95% 区间 [0.1581, 0.3419]。实际连续两次执行输出相同，状态 ISOLATED_ONLY，结论 WITHHELD。

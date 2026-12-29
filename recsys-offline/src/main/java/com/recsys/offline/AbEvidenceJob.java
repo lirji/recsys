@@ -111,6 +111,12 @@ public class AbEvidenceJob implements OfflineJob {
 
     /** 验证过来源与可见资格的冻结数据才允许使用新的可见口径。 */
     static Result calculate(Input input, boolean visible) {
+        return calculate(input, visible, false);
+    }
+
+    /** A/A 的第二组单独编码，要求两个组都实际使用相同的基线，不能把它计入模型命中。 */
+    static Result calculate(Input input, boolean visible, boolean placebo) {
+        String second=placebo?"placebo":"onnx";
         Plan p = input.plan;
         require((visible ? Set.of("VERIFIED_VISIBLE", "SANDBOX") : Set.of("SYNTHETIC","SANDBOX","LEGACY_DELIVERY")).contains(p.source)
                 && token(p.scope) && token(p.scene) && token(p.version) && token(p.build)
@@ -124,7 +130,7 @@ public class AbEvidenceJob implements OfflineJob {
         m.put("status","DIAGNOSTIC_ONLY");
         m.put("method","USER_ITT_RATIO_CLUSTER_Z");
         m.put("baseline","v1");
-        m.put("treatment","onnx");
+        m.put("treatment",second);
         var blocked = new TreeSet<String>();
         if (!p.holesClosed) blocked.add("SOURCE_GAPS");
         if (p.watermark < p.end) blocked.add("IMMATURE");
@@ -144,7 +150,7 @@ public class AbEvidenceJob implements OfflineJob {
                 // 预实验点击必须在实验开始前已完整成熟。
                 if (e.at + p.horizon > p.start) { count(m,"pre_overlap"); continue; }
             } else {
-                if (!"v1".equals(e.arm) && !"onnx".equals(e.arm)) { count(m,"invalid_arm"); continue; }
+                if (!"v1".equals(e.arm) && !second.equals(e.arm)) { count(m,"invalid_arm"); continue; }
                 post++;
                 if (e.at + p.horizon > p.watermark) blocked.add("IMMATURE");
                 boolean onnx = "onnx".equals(e.arm);
@@ -152,7 +158,7 @@ public class AbEvidenceJob implements OfflineJob {
                 boolean fellBack = onnx && rule && ("not_ready".equals(e.reason) || "empty".equals(e.reason));
                 boolean served = "ok".equals(e.reason) && (onnx
                         ? "onnx".equals(e.served) && p.modelSha.equals(e.artifact) : rule);
-                if (!p.version.equals(e.version) || !e.arm.equals(e.requested) || !(served || fellBack)) missing++;
+                if (!p.version.equals(e.version) || !(placebo?"v1":e.arm).equals(e.requested) || !(served || fellBack)) missing++;
                 else if (onnx) { requested++; if (fellBack) fallback++; }
             }
             eligible.put(e.id,e);
@@ -209,7 +215,7 @@ public class AbEvidenceJob implements OfflineJob {
         if (crossed > p.maxContamination * units.size()) blocked.add("CONTAMINATION");
 
         var base = observations(units,"v1");
-        var test = observations(units,"onnx");
+        var test = observations(units,second);
         if (base.isEmpty()) blocked.add("NO_BASELINE");
         if (Math.min(base.size(),test.size()) < p.minUsers) blocked.add("LOW_SAMPLE");
         var all = new ArrayList<>(base);
@@ -220,7 +226,7 @@ public class AbEvidenceJob implements OfflineJob {
         if (!model.applied()) blocked.add("NO_CUPED");
         var b = AbStats.summarizeCuped(base,model);
         var t = AbStats.summarizeCuped(test,model);
-        arm(m,"v1",b); arm(m,"onnx",t);
+        arm(m,"v1",b); arm(m,second,t);
         compare(m,"raw",b,t,false,p.alpha);
         if (model.applied()) compare(m,"cuped",b,t,true,p.alpha);
         m.put("blockers",String.join("|",blocked));

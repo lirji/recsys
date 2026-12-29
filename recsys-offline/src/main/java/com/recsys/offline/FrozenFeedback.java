@@ -52,6 +52,10 @@ final class FrozenFeedback {
     }
 
     static FrozenFeedback read(ApplicationArguments args, String authorized) {
+        return read(args,authorized,false);
+    }
+
+    static FrozenFeedback read(ApplicationArguments args,String authorized,boolean placebo) {
         String location = JobArguments.text(args, "observations", "");
         String pin = JobArguments.text(args, "observations-sha256", "");
         require(pin.matches("[a-f0-9]{64}"));
@@ -66,14 +70,18 @@ final class FrozenFeedback {
                     && s.visible != null && s.actions != null && s.order != null && s.contexts != null);
             require("SANDBOX".equals(s.plan.source())
                     || "VERIFIED_VISIBLE".equals(s.plan.source()) && pin.equals(authorized));
-            return new FrozenFeedback(s, pin);
+            return new FrozenFeedback(s, pin, placebo);
         } catch (IOException | IllegalArgumentException | NullPointerException invalid) {
             // 外部输入异常可能包含片段，不把原始字节或主体信息带入运行日志。
             throw new PublicErrorException(ErrorCode.JOB_INPUT_INVALID);
         }
     }
 
-    private FrozenFeedback(Snapshot s, String digest) {
+    String dataset() { return snapshot.dataset; }
+    String policy() { return snapshot.policy; }
+    long issued(String exposure) { return receipts.get(exposure).issued(); }
+
+    private FrozenFeedback(Snapshot s, String digest,boolean placebo) {
         snapshot = s;
         hash = digest;
         var p = s.plan;
@@ -90,7 +98,7 @@ final class FrozenFeedback {
         List<Exposure> qualified = receipts.values().stream().filter(Visible::qualified).map(Visible::fact).toList();
         var events = new HashMap<String, Action>();
         var clicks = new ArrayList<Click>();
-        int other = 0, repeated = 0;
+        int other = 0, repeated = 0, invalidClicks = 0;
         for (var action : s.actions) {
             require(action != null && action.fact != null && token(action.fact.id()) && token(action.action));
             var prior = events.putIfAbsent(action.fact.id(), action);
@@ -98,11 +106,12 @@ final class FrozenFeedback {
             if (!p.scope().equals(action.scope) || !p.scene().equals(action.scene) || !s.policy.equals(action.policy)
                     || !p.version().equals(action.version) || !"CLICK".equals(action.action)) {
                 other++;
+                if ("CLICK".equals(action.action)) invalidClicks++;
                 continue;
             }
             clicks.add(action.fact);
         }
-        result = AbEvidenceJob.calculate(new Input(p, qualified, clicks), true);
+        result = AbEvidenceJob.calculate(new Input(p, qualified, clicks), true, placebo);
         var m = result.metrics();
         long visible = result.eligible().values().stream().filter(e -> e.at() >= p.start()).count();
         long hits = result.clicked().stream().filter(id -> result.eligible().get(id).at() >= p.start()).count();
@@ -113,13 +122,14 @@ final class FrozenFeedback {
         m.put("unqualified", receipts.size() - qualified.size());
         m.put("action_replays", repeated);
         m.put("excluded_actions", other);
+        if(invalidClicks>0) m.put("foreign_clicks",invalidClicks);
         m.put("unique_visible", visible);
         m.put("unique_clicked", hits);
         m.put("visible_ctr", !mature || visible == 0 ? null : (double) hits / visible);
         m.put("window_state", !mature ? "INCOMPLETE" : visible == 0 ? "NO_DATA" : "MATURE");
         if (!mature) {
             // 旧五列表格只认分臂 CTR，也不得把延迟水位下的临时值展示成完整统计。
-            for (String arm : List.of("v1", "onnx")) m.put(arm + "_ctr", null);
+            for (String arm : List.of("v1", placebo?"placebo":"onnx")) m.put(arm + "_ctr", null);
             String blocked = m.get("blockers").toString();
             m.put("blockers", (blocked.isEmpty() ? "" : blocked + "|") + "INCOMPLETE_WINDOW");
         }

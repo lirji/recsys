@@ -25,7 +25,8 @@ import java.util.*;
 /** 将获批的点击时特征、可见时间与数据库逐行绑定。没有当时证据时绝不回读当前特征。 */
 @Component
 final class FrozenAdCvrSamples {
-    private static final ObjectMapper JSON = new ObjectMapper().registerModule(new JavaTimeModule())
+    /** 导出端与消费端共用同一严格的时间格式和反序列化规则。 */
+    static final ObjectMapper JSON = new ObjectMapper().registerModule(new JavaTimeModule())
             .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS)
             .enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS)
             .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
@@ -216,12 +217,12 @@ final class FrozenAdCvrSamples {
         return quality.toString();
     }
 
-    private static String digest(byte[] bytes) throws Exception {
+    static String digest(byte[] bytes) throws Exception {
         return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
     }
 
     private static boolean present(String value) { return value != null && !value.isBlank(); }
-    private static void require(boolean ok) {
+    static void require(boolean ok) {
         if (!ok) throw new PublicErrorException(ErrorCode.JOB_INVALID_ARGUMENT);
     }
 }

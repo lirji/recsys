@@ -43,6 +43,14 @@
             <arg name="ts" column="ts" javaType="java.time.LocalDateTime"/>
         </constructor>
     </resultMap>
+    <select id="origin" resultType="com.recsys.offline.persistence.mapper.primary.AdCvrInputMapper$Origin" useCache="false">
+        SELECT current_database() AS "databaseName",n.nspname AS "schemaName",
+               current_setting('transaction_isolation')='repeatable read' AS "repeatableRead",
+               current_setting('transaction_read_only')='on' AS "readOnly"
+        FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+        WHERE c.oid=to_regclass(<choose><when test="source.name() == 'AD_EVENT_LOG'">'ad_event_log'</when><otherwise>'ad_event'</otherwise></choose>)
+          AND c.relkind IN ('r','p') AND c.relpersistence='p'
+    </select>
     <select id="hasUndated" resultType="boolean" useCache="false">
         SELECT EXISTS(SELECT 1 FROM <include refid="sourceTable"/>
                       WHERE event_type IN ('CLICK','CONVERSION') AND ts IS NULL)

@@ -34,6 +34,14 @@ public class OfflineApplication {
             application.run(args).close();
             return;
         }
+        if (requested != null && (requested.contains(CvrSnapshotExportJob.NAME) || requested.contains(VerifiedExperimentJob.NAME))) {
+            ReleaseAuditPlan.require(requested.size()==1);
+            Class<?> job=requested.contains(CvrSnapshotExportJob.NAME)?CvrSnapshotExportJob.class:VerifiedExperimentJob.class;
+            var application=new SpringApplication(job,JobRunner.class);
+            application.setWebApplicationType(WebApplicationType.NONE);
+            application.run(args).close();
+            return;
+        }
         if (requested != null && requested.contains(ObjectiveSamplesJob.NAME)) {
             ReleaseAuditPlan.require(requested.size()==1);
             var application = new SpringApplication(ObjectiveSamplesJob.class, JobRunner.class);

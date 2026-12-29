@@ -21,6 +21,10 @@ public interface AdCvrInputMapper {
     /** 冻结窗口内的原始身份，不能将缺失的数值折成有效键。 */
     record Event(long id, String kind, String requestId, Long userId, Long adId, java.time.LocalDateTime ts) {}
 
+    /** 防止搜索路径优先级或同名临时表把冻结查询导向另一来源。 */
+    record Origin(String databaseName,String schemaName,boolean repeatableRead,boolean readOnly) {}
+    Origin origin(@Param("source") AdEventSource source);
+
     /** 无日期的点击或转化无法证明位于窗口外。 */
     boolean hasUndated(@Param("source") AdEventSource source);
 
