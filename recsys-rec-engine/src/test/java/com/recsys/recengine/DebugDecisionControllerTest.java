@@ -18,10 +18,12 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.*;
 
 class DebugDecisionControllerTest {
+    private final com.recsys.platform.security.ResourceAccess access = mock(com.recsys.platform.security.ResourceAccess.class);
     private final FeatureService features = mock(FeatureService.class);
     private final ContentService content = mock(ContentService.class);
     private final ApplicationContextRunner runner = new ApplicationContextRunner()
             .withUserConfiguration(DebugDecisionController.class, MethodSecurityConfig.class)
+            .withBean(com.recsys.platform.security.ResourceAccess.class, () -> access)
             .withBean(FeatureService.class, () -> features)
             .withBean(ContentService.class, () -> content)
             .withBean(RuleRankService.class, () -> mock(RuleRankService.class))
@@ -46,10 +48,17 @@ class DebugDecisionControllerTest {
                         assertThrows(AccessDeniedException.class, () -> controller.compare(ids));
                         verifyNoInteractions(features, content);
                         login("ROLE_ADMIN");
+                        when(access.scope()).thenReturn("other", "demo");
+                        assertThrows(com.recsys.platform.web.PublicHttpException.class, () -> controller.compare(ids));
+                        verifyNoInteractions(features, content);
                         assertThat(controller.compare(ids).reason()).isEqualTo("missing_inputs");
                         verify(features).userFeatures(7L);
                         verify(features).itemFeatures(ids);
                         verify(content).findByIds(ids);
+                        verify(access).require("observation", "rank-decision/7", "view");
+                        doThrow(new com.recsys.platform.web.PublicHttpException(com.recsys.common.error.ErrorCode.FORBIDDEN))
+                                .when(access).require("observation", "rank-decision/7", "view");
+                        assertThrows(com.recsys.platform.web.PublicHttpException.class, () -> controller.compare(ids));
                         verifyNoMoreInteractions(features, content);
                     } finally {
                         SecurityContextHolder.clearContext();

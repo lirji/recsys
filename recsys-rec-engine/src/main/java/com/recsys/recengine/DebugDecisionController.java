@@ -3,6 +3,9 @@ package com.recsys.recengine;
 import com.recsys.common.feature.FeatureService;
 import com.recsys.content.ContentService;
 import com.recsys.rank.*;
+import com.recsys.platform.security.ResourceAccess;
+import com.recsys.common.error.ErrorCode;
+import com.recsys.platform.web.PublicHttpException;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -21,12 +24,15 @@ public class DebugDecisionController {
     private final RuleRankService rule;
     private final ObjectProvider<OnnxRankService> model;
     private final long subject;
+    private final ResourceAccess access;
+    private final String scope;
 
     public DebugDecisionController(FeatureService features, ContentService content, RuleRankService rule,
-                                   ObjectProvider<OnnxRankService> model,
+                                   ObjectProvider<OnnxRankService> model, ResourceAccess access,
                                    @Value("${recsys.debug.decisions.test-user}") long subject,
                                    @Value("${recsys.feature.release}") String release) {
-        com.recsys.common.constant.FeatureRelease.parse(release);
+        scope = com.recsys.common.constant.FeatureRelease.parse(release).scope();
+        this.access = access;
         this.features = features;
         this.content = content;
         this.rule = rule;
@@ -37,6 +43,9 @@ public class DebugDecisionController {
     /** 输入仅为有序物品号数组。不可比较时仍保留可用侧，不转发推荐请求。 */
     @PostMapping(value = "/api/debug/decisions", consumes = "application/json")
     public RankComparison.Result compare(@RequestBody List<Long> candidates) {
+        // 每次重查授权，绑定部署范围和固定测试主体，不沿用上次结果。
+        if (!scope.equals(access.scope())) throw new PublicHttpException(ErrorCode.FORBIDDEN);
+        access.require("observation", "rank-decision/" + subject, "view");
         return RankComparison.compare(subject, candidates, features, content, rule, model.getIfAvailable());
     }
 }

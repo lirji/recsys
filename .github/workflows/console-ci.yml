@@ -73,3 +73,10 @@ jobs:
 
       - name: Browser interactions and compressed JS budgets
         run: npm run test:performance
+
+      - name: Frozen ranking comparison with isolated HTTP responses
+        env:
+          VITE_DEBUG_DECISIONS_ENABLED: 'true'
+        run: |
+          npm run build
+          npx playwright test e2e/serving-evidence.spec.ts --workers=2
