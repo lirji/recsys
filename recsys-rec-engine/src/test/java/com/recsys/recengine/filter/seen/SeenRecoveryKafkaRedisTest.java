@@ -17,7 +17,7 @@ class SeenRecoveryKafkaRedisTest {
     @Container static final GenericContainer<?> REDIS=new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
     SeenRecoveryFixture f;String topic,group;
     @AfterAll static void closeObserverClient(){closeObserver();}
-    @BeforeEach void setup() throws Exception {f=new SeenRecoveryFixture(PG);topic=topic();group=group();topic(KAFKA.bootstrap(),topic,2);awaitCoordinator();}
+    @BeforeEach void setup() throws Exception {f=new SeenRecoveryFixture(PG);topic=topic();group=group();topic(KAFKA.bootstrap(),topic,2);awaitCoordinator(KAFKA.bootstrap(), group);}
     SeenRecoveryFixture.Runtime runtime() {return f.runtime(KAFKA.bootstrap(),topic,group,REDIS.getHost(),REDIS.getMappedPort(6379));}
     @Test void legacyAllPositiveInvocationsLongIdsZeroAddAndNoEffectUseActualListener() throws Exception {
         try(var r=runtime()) {
@@ -209,18 +209,6 @@ class SeenRecoveryKafkaRedisTest {
         var process=builder.redirectErrorStream(true).redirectOutput(log.toFile()).start();
         try {assertTrue(process.waitFor(60,java.util.concurrent.TimeUnit.SECONDS),"独立JVM未退出 "+log);assertEquals(73,process.exitValue(),"断点未命中 "+log);}
         finally {if(process.isAlive()){process.destroyForcibly();process.waitFor(5,java.util.concurrent.TimeUnit.SECONDS);}}
-    }
-    private void awaitCoordinator() throws Exception {
-        // Kafka进程started不等于首次组协调器已可用；只读等待测试组，不写offset或放宽产品超时。
-        long deadline=System.nanoTime()+java.time.Duration.ofSeconds(20).toNanos();
-        while(true) {
-            try(var a=admin(KAFKA.bootstrap())) {a.describeConsumerGroups(List.of(group)).all().get(5,java.util.concurrent.TimeUnit.SECONDS);return;}
-            catch(java.util.concurrent.ExecutionException failure) {
-                if(failure.getCause() instanceof org.apache.kafka.common.errors.GroupIdNotFoundException)return;
-                System.out.println("TEST_GROUP_READINESS "+failure.getCause().getClass().getSimpleName()+" "+failure.getCause().getMessage());
-                assertTrue(System.nanoTime()<deadline,"测试Kafka协调器未就绪");Thread.sleep(300);
-            }
-        }
     }
     @Test void actualRedisPauseAndStopNeverCommitFailedPositive() throws Exception {
         for(String outage:List.of("pause")) {

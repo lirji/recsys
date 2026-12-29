@@ -181,7 +181,7 @@ class RecommendIntegrationTest {
         }
     }
 
-    private RecommendResponse recommend(long userId, int size) throws Exception {
+    RecommendResponse recommend(long userId, int size) throws Exception {
         String json = mockMvc.perform(get("/api/recommend")
                         .param("userId", String.valueOf(userId))
                         .param("size", String.valueOf(size)))

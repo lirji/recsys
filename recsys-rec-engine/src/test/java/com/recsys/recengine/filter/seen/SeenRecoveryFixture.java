@@ -61,9 +61,26 @@ class SeenRecoveryFixture {
     static void topic(String bootstrap,String topic,int partitions) throws Exception {
         try(var a=admin(bootstrap)){a.createTopics(List.of(new NewTopic(topic,partitions,(short)1).configs(Map.of("cleanup.policy","delete","retention.ms","-1","max.message.bytes","1048576")))).all().get(10,TimeUnit.SECONDS);}
     }
-    static void send(String bootstrap,String topic,int partition,byte[] key,byte[] value) throws Exception {
+    /** broker 进程就绪早于组协调器。只读检查独占测试组，不重试被测写入。 */
+    static void awaitCoordinator(String bootstrap, String group) throws Exception {
+        long deadline = System.nanoTime() + Duration.ofSeconds(20).toNanos();
+        while (true) {
+            try (var client = admin(bootstrap)) {
+                client.describeConsumerGroups(List.of(group)).all().get(5, TimeUnit.SECONDS);
+                return;
+            } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException failure) {
+                if (failure.getCause() instanceof org.apache.kafka.common.errors.GroupIdNotFoundException) return;
+                System.out.println("TEST_GROUP_READINESS " + failure);
+                assertTrue(System.nanoTime() < deadline, "测试 Kafka 协调器未就绪");
+                Thread.sleep(300);
+            }
+        }
+    }
+
+    static long send(String bootstrap,String topic,int partition,byte[] key,byte[] value) throws Exception {
         try(var p=new KafkaProducer<byte[],byte[]>(Map.of("bootstrap.servers",bootstrap,"key.serializer",ByteArraySerializer.class,"value.serializer",ByteArraySerializer.class,"acks","all","max.block.ms",5000))) {
             p.send(new ProducerRecord<>(topic,partition,key,value)).get(10,TimeUnit.SECONDS);
+            return System.currentTimeMillis();
         }
     }
     static byte[] positive(long user,long item) {return ("{\"userId\":"+user+",\"itemId\":"+item+",\"action\":\"CLICK\"}").getBytes(StandardCharsets.UTF_8);}

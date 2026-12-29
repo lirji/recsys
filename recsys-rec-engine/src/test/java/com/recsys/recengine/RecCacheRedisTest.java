@@ -77,6 +77,41 @@ class RecCacheRedisTest {
         assertEquals(2,metrics.counter("recsys.recommend.result.cache.events","reason","invalid").count());
     }
 
+    /** 记录现有 TTL 策略的竞态边界：正反馈已经可见，旧计算仍能写入同代结果。 */
+    @Test void delayedWriteAfterPositiveFeedbackRemainsVisibleWithinTtl() throws Exception {
+        var cache = new RecCache(template, new ObjectMapper(), props, metrics);
+        var scope = new RecCache.Scope(81, "feed", 3, null);
+        var source = new com.recsys.recengine.filter.ReplicaSeenItemsSource(template);
+        var key = com.recsys.common.constant.RedisKeys.seenItems(81);
+        var computed = new CountDownLatch(1);
+        var feedback = new CountDownLatch(1);
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            var old = pool.submit(() -> {
+                var original = items(3);
+                assertTrue(source.seenItems(81).isEmpty());
+                computed.countDown();
+                assertTrue(feedback.await(5, TimeUnit.SECONDS));
+                cache.put(scope, original, "first");
+                return true;
+            });
+            try {
+                assertTrue(computed.await(5, TimeUnit.SECONDS));
+                template.opsForSet().add(key, "1");
+                assertTrue(source.seenItems(81).contains(1L));
+                assertNull(cache.get(scope));
+            } finally {
+                feedback.countDown();
+            }
+            old.get(5, TimeUnit.SECONDS);
+        }
+        assertEquals(1L, cache.get(scope).items().getFirst().itemId());
+        assertTrue(template.getExpire(scope.key()) > 0);
+        // 读源故障独立观察，不能作为有效的已看空集样本。
+        template.opsForValue().set(key, "wrong-type");
+        assertTrue(source.seenItems(81).isEmpty());
+        assertEquals("wrong-type", template.opsForValue().get(key));
+    }
+
     @Test void expiryAndUnavailableRedisDoNotBreakDelivery() throws Exception {
         var cache = new RecCache(template, new ObjectMapper(), props, metrics);
         var scope = new RecCache.Scope(9,"feed",3,null);
