@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.recsys.recengine.persistence.mapper.primary.LegacyDeliveryMapper">
+    <select id="binding" resultType="string" useCache="false" flushCache="true">
+        SELECT source_id::text FROM legacy_delivery_v1.binding
+        WHERE singleton AND scope=#{scope} AND (active OR NOT #{active}) FOR SHARE
+    </select>
+    <insert id="batch">
+        INSERT INTO legacy_delivery_v1.batch
+          (scope,source_id,delivery_id,event_id,user_id,bucket,scene,issued_ms,digest,payload)
+        VALUES (#{b.scope},#{b.sourceId}::uuid,#{b.deliveryId}::uuid,#{b.eventId}::uuid,#{b.userId},
+                #{b.bucket},#{b.scene},#{b.issuedMs},#{e.digest},#{e.payload})
+    </insert>
+    <insert id="exposures">
+        INSERT INTO legacy_delivery_v1.exposure(scope,event_id,exposure_id,position,item_id,scored) VALUES
+        <foreach collection="slots" item="slot" separator=",">
+            (#{scope},#{eventId}::uuid,#{slot.exposureId},#{slot.position},#{slot.itemId},#{slot.scored})
+        </foreach>
+    </insert>
+    <select id="proof" resultType="com.recsys.platform.web.DeliveryProjection" useCache="false" flushCache="true">
+        SELECT b.bucket,b.scene,b.issued_ms AS issuedMs
+        FROM legacy_delivery_v1.exposure e JOIN legacy_delivery_v1.batch b USING(scope,event_id)
+        WHERE e.scope=#{scope} AND b.source_id=#{sourceId}::uuid AND e.exposure_id=#{exposureId}
+          AND b.user_id=#{userId} AND e.item_id=#{itemId}
+    </select>
+    <select id="now" resultType="long" flushCache="true" useCache="false">
+        SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint
+    </select>
+    <insert id="enqueue">
+        INSERT INTO legacy_delivery_v1.outbox(scope,event_id) VALUES(#{scope},#{eventId}::uuid)
+    </insert>
+    <select id="claim" resultType="com.recsys.recengine.persistence.mapper.primary.LegacyDeliveryMapper$Claim"
+            affectData="true" useCache="false" flushCache="true">
+        WITH winner AS (
+            SELECT event_id FROM legacy_delivery_v1.outbox
+            WHERE scope=#{scope} AND state IN ('READY','SENDING') AND due_at&lt;=clock_timestamp() AND attempts&lt;8
+            ORDER BY due_at,event_id LIMIT 1 FOR UPDATE SKIP LOCKED
+        )
+        UPDATE legacy_delivery_v1.outbox o
+        SET state='SENDING',due_at=clock_timestamp()+interval '15 seconds',fence=o.fence+1,attempts=o.attempts+1
+        FROM winner w,legacy_delivery_v1.batch b
+        WHERE o.scope=#{scope} AND o.event_id=w.event_id AND b.event_id=o.event_id AND b.scope=o.scope
+        RETURNING o.scope,o.event_id::text AS eventId,b.delivery_id::text AS deliveryId,b.digest,b.payload,o.fence,o.attempts
+    </select>
+    <update id="pauseExpired">
+        UPDATE legacy_delivery_v1.outbox SET state='PAUSED',reason='LEASE'
+        WHERE scope=#{scope} AND state='SENDING' AND attempts=8 AND due_at&lt;=clock_timestamp()
+    </update>
+    <update id="finish">
+        UPDATE legacy_delivery_v1.outbox SET state=#{state},reason=#{reason},
+            published_at=CASE WHEN #{state}='PUBLISHED' THEN clock_timestamp() END,
+            due_at=clock_timestamp()+make_interval(secs=>least(120,power(2,attempts)::int))
+        WHERE scope=#{c.scope} AND event_id=#{c.eventId}::uuid AND state='SENDING'
+          AND fence=#{c.fence} AND due_at>clock_timestamp()
+    </update>
+    <update id="resume">
+        UPDATE legacy_delivery_v1.outbox SET state='READY',attempts=0,reason='RECOVERED',due_at=clock_timestamp()
+        WHERE scope=#{scope} AND event_id=#{eventId}::uuid AND fence=#{fence} AND state='PAUSED'
+    </update>
+</mapper>

@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.recsys.behavior.persistence.mapper.primary.LegacyInboxMapper">
+    <select id="binding" resultType="string" useCache="false" flushCache="true">
+        SELECT source_id::text FROM legacy_inbox_v1.binding
+        WHERE singleton AND scope=#{scope} AND (active OR NOT #{active}) FOR SHARE
+    </select>
+    <insert id="batch">
+        INSERT INTO legacy_inbox_v1.batch
+          (scope,source_id,delivery_id,event_id,user_id,bucket,scene,issued_ms,digest)
+        VALUES (#{b.scope},#{b.sourceId}::uuid,#{b.deliveryId}::uuid,#{b.eventId}::uuid,#{b.userId},
+                #{b.bucket},#{b.scene},#{b.issuedMs},#{e.digest})
+        <!-- 事件号和交付号均唯一。并发重投可能先遇到任一索引，冲突后另条语句核对双方及摘要。 -->
+        ON CONFLICT DO NOTHING
+    </insert>
+    <insert id="exposures">
+        INSERT INTO legacy_inbox_v1.exposure(scope,event_id,exposure_id,position,item_id,scored) VALUES
+        <foreach collection="slots" item="slot" separator=",">
+            (#{scope},#{eventId}::uuid,#{slot.exposureId},#{slot.position},#{slot.itemId},#{slot.scored})
+        </foreach>
+    </insert>
+    <select id="proof" resultType="com.recsys.platform.web.DeliveryProjection" useCache="false" flushCache="true">
+        SELECT b.bucket,b.scene,b.issued_ms AS issuedMs
+        FROM legacy_inbox_v1.exposure e JOIN legacy_inbox_v1.batch b USING(scope,event_id)
+        WHERE e.scope=#{scope} AND b.source_id=#{sourceId}::uuid AND e.exposure_id=#{exposureId}
+          AND b.user_id=#{userId} AND e.item_id=#{itemId}
+    </select>
+    <select id="digest" resultType="string" useCache="false" flushCache="true">
+        SELECT digest FROM legacy_inbox_v1.batch
+        WHERE scope=#{scope} AND event_id=#{eventId}::uuid AND delivery_id=#{deliveryId}::uuid
+    </select>
+    <insert id="project">
+        INSERT INTO user_behavior(user_id,item_id,action,value,scene,bucket,position,exposure_id,ts)
+        SELECT b.user_id,e.item_id,'IMPRESSION',e.position,b.scene,b.bucket,e.position,e.exposure_id,
+               to_timestamp(b.issued_ms/1000.0)::timestamp
+        FROM legacy_inbox_v1.exposure e JOIN legacy_inbox_v1.batch b USING(scope,event_id)
+        WHERE b.scope=#{scope} AND b.event_id=#{eventId}::uuid ORDER BY e.position
+    </insert>
+    <insert id="evidence">
+        INSERT INTO rank_delivery_evidence(exposure_id,experiment_version,requested,served,reason,artifact) VALUES
+        <foreach collection="ids" item="id" separator=",">
+            (#{id},#{b.experimentVersion},#{b.ranking.requested},#{b.ranking.served},#{b.ranking.reason},#{b.ranking.artifact})
+        </foreach>
+    </insert>
+</mapper>

@@ -199,3 +199,16 @@ java -jar "$OFFLINE_JAR" --job=release-audit --action=CONTROL
 
 
 `PersonalChainIntegrationTest` 在独占 PostgreSQL、Kafka 和 Redis 中检查了一个合格可见、一个点击、一个逻辑事件。跨目标主题的发送全部失败。正确的 LIVE 主题在分区 0 收到两份同字节消息，消费组提交偏移量 2，数据库记两次物理应用，Redis 已看集合只有一个物品。重开消费者后集合相同。此用例直接注入隔离交付资格，浏览器和正式来源另验。
+
+<a id="legacy-outbox"></a>
+
+## 旧交付持久化与归因 · 2026-12-30
+
+30a 保留原 GET 调用及曝光 ID 字符串契约，每次请求独立签发。旧模式仍使用 UUID。受控迁移模式使用 `ld1.<scope>.<uuid>` 保留空间，前端将整个值原样回传。每批保存服务端交付号、固定事件号、接收库来源号、分桶、场景、数据库时间、位置、实际评分路径和可核对的消息摘要。没有可见、个人训练或计费资格。
+
+1. 只在获准的独占来源迁移。行为端先完成可靠行为迁移及 `db/rank-evidence/V001__rank_evidence.sql`，执行行为包的 `db/legacy-delivery/V001__delivery_inbox.sql`。引擎单独执行 `db/legacy-delivery/V001__delivery_outbox.sql`。不能同时启用个人试点。两端在各自 `binding` 中登记相同 `scope`、实际 `behavior_event_source.source_id` 和批准依据，默认未激活。停旧来源、排空异步写后再激活，接收端触发器会拒绝未登记的曝光。
+2. 两端启用安全链、非默认内部密钥、同一 `recsys.integration.scope` 和 `recsys.legacy-delivery.enabled`。行为端需 `recsys.behavior.events.capture-enabled` 及 `recsys.legacy-delivery.engine-url`。引擎配置 `recsys.legacy-delivery.behavior-url`，分别开启 `recsys.legacy-delivery.relay` 和 `recsys.legacy-delivery.capture`。所有新开关默认关闭。内部地址只含服务根地址，服务间校验独立角色。网关无内部路由。
+3. 返回前在同一事务冻结整批、所有曝光与发送义务。提交失败返回 503，拒绝旧异步补写。可靠模式为记录实际打分旁路旧候选缓存。行为端把 Inbox、曝光、兼容明细和实际打分证据一次提交，按事件号、批次及摘要去重。快速点击先查接收库，再通过签名 HTTP 回查权威。分桶和场景来自交付，精确 Redis 键最多恢复至原期限。
+4. 发送租约 15 秒，领取代单调递增。超时按同号重试，最多八次，错配确认和无效消息进入暂停。复核时查看 `legacy_delivery_v1.outbox` 的状态、原因、到期时间和 fence，按原事件号及当前 fence 恢复。排空时停新签发、保留回查与发送器，核对全部原事件投影完成才可切回旧写。切换后保留受权的历史回查能力和原始记录，禁止抹除未确认义务。
+
+**隔离验证。** `LegacyDeliveryIntegrationTest` 用两套独立 PostgreSQL、回环 HTTP 和服务签名校验。六个并发发送者重放同一批，收件投影只产生一次。先点击后投影、应答丢失、单条物品约束导致整批事务失败、陈旧发送者、八次失败、暂停恢复和异号重放均按原记录核对。兼容端以同一份签发记录恢复授权，不依赖连上共享环境。

@@ -127,6 +127,27 @@ class NaturalCandidatesTest {
         verify(cache,never()).put(any(),anyList(),anyString());
     }
 
+    @Test void durableCompatibilityUsesIndependentKeysAndReturnsNoSuccessIfCommitFails() {
+        var store=mock(com.recsys.recengine.legacy.LegacyDeliveryStore.class);
+        when(store.scope()).thenReturn("trial");
+        orchestrator.deliverySource(store);
+        when(experiments.assign(1,"feed")).thenReturn(new ExperimentDecision());
+        when(recall.recall(any())).thenReturn(List.of(new RecallItem(1,1,RecallChannel.HOT)));
+        when(pre.preRank(anyLong(),anyList(),anyMap(),anyString())).thenReturn(List.of(1L));
+        var choice=new RankRouter.Decision(List.of(new RankedItem(1,.5,Map.of())),"onnx","rule","not_ready",null);
+        when(ranks.rankWithEvidence(anyLong(),anyList(),anyString(),nullable(String.class))).thenReturn(choice);
+        when(reranks.rerank(anyString(),anyList(),any())).thenReturn(List.of(new RecommendItem(1,.5,List.of("HOT"),"reason")));
+        var first=orchestrator.recommend(request);
+        var second=orchestrator.recommend(request);
+        assertTrue(com.recsys.common.behavior.LegacyDelivery.matches("trial",first.items().getFirst().exposureId()));
+        assertNotEquals(first.items().getFirst().exposureId(),second.items().getFirst().exposureId());
+        verify(exposures).logWithEvidence(eq(1L),eq("feed"),anyString(),eq(first.items()),isNull(),eq(choice));
+        doThrow(com.recsys.platform.web.PersonalRequests.unavailable()).when(exposures)
+                .logWithEvidence(eq(1L),eq("feed"),anyString(),anyList(),isNull(),eq(choice));
+        var failure=assertThrows(com.recsys.platform.web.PublicHttpException.class,()->orchestrator.recommend(request));
+        assertEquals(503,failure.getStatusCode().value());
+        verifyNoInteractions(cache);
+    }
     @Test void dependencyExceptionPropagatesForDurablePathAndLegacyFallbackStaysCompatible() {
         when(experiments.assign(1,"feed")).thenThrow(new IllegalStateException("test outage"));
         assertThrows(IllegalStateException.class,()->orchestrator.naturalCandidates(request));

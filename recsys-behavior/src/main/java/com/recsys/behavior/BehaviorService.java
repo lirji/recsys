@@ -46,6 +46,12 @@ public class BehaviorService {
             EnumSet.of(ActionType.CLICK, ActionType.LIKE, ActionType.PLAY);
 
     private final BehaviorMapper behavior;
+    private com.recsys.behavior.legacy.LegacyDeliveryInbox deliveryInbox;
+
+    /** 受控部署才允许处理有独立交付权威的曝光号。 */
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    public void configureDelivery(com.recsys.behavior.legacy.LegacyDeliveryInbox inbox) { deliveryInbox=inbox; }
+
     private com.recsys.behavior.events.BehaviorEventRepository reliableCapture;
 
     /** 默认兼容模式无此仓储；relay-only不会悄悄开启新写捕获。 */
@@ -93,7 +99,8 @@ public class BehaviorService {
                 com.recsys.behavior.events.BehaviorEventRepository.PERSONAL_PREFIX)) {
             throw new com.recsys.common.error.PublicErrorException(com.recsys.common.error.ErrorCode.VALIDATION_FAILED);
         }
-        BehaviorEvent ev = resolveExposureBucket(normalized);
+        BehaviorEvent ev = reserved(normalized.exposureId())?verifiedDelivery(normalized,normalized.exposureId())
+                :resolveExposureBucket(normalized);
         if (reliableCapture!=null) {
             var accepted=reliableCapture.accept(ev);
             if (accepted==com.recsys.behavior.events.BehaviorEventRepository.Acceptance.INSERTED) recordClickMetric(ev);
@@ -205,6 +212,8 @@ public class BehaviorService {
         } catch (Exception e) {
             log.debug("回查曝光归因失败(忽略) user={} item={}: {}", ev.userId(), ev.itemId(), e.getMessage());
         }
+        // 老客户端缺少曝光号时可以使用最近提示，但仍须回查同一权威，缓存不能宣告归因成立。
+        if(reserved(exposureId)) return verifiedDelivery(ev,exposureId);
         // 客户端 ID 只有经 Redis 或权威 IMPRESSION 行校验后才能进入全局唯一键；固定伪造 ID 不能误伤他人点击。
         if (ev.exposureId() != null && !exactVerified && !exactMismatch) {
             var dbAttribution = findDbAttribution(normalizeExposureId(ev.exposureId()), ev.userId(), ev.itemId());
@@ -252,6 +261,29 @@ public class BehaviorService {
         } catch (Exception e) {
             log.warn("序列化/投递异常(事件已在 DB): {}", e.getMessage());
         }
+    }
+
+    private static boolean reserved(String id) {
+        return id!=null && id.startsWith(com.recsys.common.behavior.LegacyDelivery.PREFIX);
+    }
+
+    /** 快速点击使用投影或权威核对，未知状态由客户端原号重试，禁止清空 ID 后写入第二份行为。 */
+    private BehaviorEvent verifiedDelivery(BehaviorEvent event,String id) {
+        if(deliveryInbox==null || reliableCapture==null || !CLICK_ACTIONS.contains(event.action())) {
+            throw com.recsys.platform.web.PersonalRequests.denied();
+        }
+        var proof=deliveryInbox.proof(id,event.userId(),event.itemId());
+        // 可重建的提示键只使用原有效期，迟到点击不能把过期曝光重新激活。
+        long ttl=java.time.Duration.ofHours(2).toMillis();
+        long remaining=proof.issuedMs()+ttl-System.currentTimeMillis();
+        if(remaining>0 && remaining<=ttl) {
+            try {
+                redis.opsForValue().set(RedisKeys.exposure(id),
+                        new ExposureAttribution(event.userId(),event.itemId(),proof.bucket()).encode(),
+                        java.time.Duration.ofMillis(remaining));
+            } catch(RuntimeException cacheDown) { meterRegistry.counter("recsys.delivery.hint.failures").increment(); }
+        }
+        return new BehaviorEvent(event.userId(),event.itemId(),event.action(),event.value(),proof.scene(),proof.bucket(),event.ts(),id);
     }
 
     private static String normalizeExposureId(String exposureId) {

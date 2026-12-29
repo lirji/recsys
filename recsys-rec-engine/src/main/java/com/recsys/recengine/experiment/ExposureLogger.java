@@ -1,6 +1,8 @@
 package com.recsys.recengine.experiment;
 
 import com.recsys.rank.RankRouter;
+import com.recsys.recengine.legacy.LegacyDeliveryStore;
+import com.recsys.platform.web.PersonalRequests;
 import com.recsys.common.constant.ActionType;
 import com.recsys.common.constant.RedisKeys;
 import com.recsys.common.dto.RecommendItem;
@@ -44,6 +46,13 @@ public class ExposureLogger {
     private static final Duration ATTRIBUTION_TTL = Duration.ofHours(2);
 
     private final EngineBehaviorMapper mapper;
+    private LegacyDeliveryStore reliable;
+
+    /** 迁移模式与原异步入库互斥，不允许提交失败后再走旧路径。 */
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    public void useReliableStore(LegacyDeliveryStore store) { reliable=store; }
+
+
     private final StringRedisTemplate redis;
     private final MeterRegistry meterRegistry;
     private final ExecutorService executor =
@@ -71,6 +80,19 @@ public class ExposureLogger {
         if (items == null || items.isEmpty()) {
             return;
         }
+        if(reliable==null && items.stream().anyMatch(item->item.exposureId()!=null
+                && item.exposureId().startsWith(com.recsys.common.behavior.LegacyDelivery.PREFIX))) {
+            throw PersonalRequests.unavailable();
+        }
+        // 交付提交之前不允许写可归因键或递增计数器。任何存储故障都显式失败。
+        if(reliable!=null) {
+            try { reliable.commit(userId,scene,bucket,items,version,scoring); }
+            catch(RuntimeException failure) {
+                meterRegistry.counter("recsys.delivery.commit.failures").increment();
+                log.warn("兼容交付未确认，停止响应 type={}",failure.getClass().getSimpleName());
+                throw PersonalRequests.unavailable();
+            }
+        }
         // 同步打点(计数器线程安全,主链路开销可忽略),避免与异步任务竞争
         BucketTags tags = BucketTags.parse(bucket);
         meterRegistry.counter("recsys.exposure",
@@ -84,6 +106,7 @@ public class ExposureLogger {
                 .toList();
         // 必须在 log 返回前建立精确归因；否则推荐响应刚到客户端就点击，会永久落成 bucket=null。
         attribute(userId, bucket, deliveries);
+        if(reliable!=null) return;
         List<String> ids = scoring == null ? List.of() : deliveries.stream()
                 .filter(row -> row.exposureId() != null && scoring.items().stream().anyMatch(i -> i.itemId() == row.itemId()))
                 .map(ExposureWrite::exposureId).toList();

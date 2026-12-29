@@ -108,6 +108,13 @@ public class RecommendOrchestrator {
     private final ExperimentService experimentService;
     private final RerankRouter rerankRouter;
     private final ExposureLogger exposureLogger;
+    private String reliableDeliveryScope;
+
+    /** 在装配阶段固定兼容曝光来源。未计算出交付之前不接触曝光记录器。 */
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    public void deliverySource(com.recsys.recengine.legacy.LegacyDeliveryStore store) {
+        reliableDeliveryScope=store.scope();
+    }
     private final ColdStartDetector coldStartDetector;
     private final SeenItemsFilter seenItemsFilter;
     private final QueryUnderstandingService queryService;
@@ -240,8 +247,9 @@ public class RecommendOrchestrator {
             org.slf4j.MDC.put("userId", String.valueOf(req.userId()));
             org.slf4j.MDC.put("scene", req.scene() == null ? "" : req.scene());
             // 查询、策略对比和解释既不能借用普通结果，也不能回写。版本只取本次冻结值。
-            boolean capture = legacyExposure && !req.hasQuery() && !explain && override == null
-                    && rankRouter.evidenceEnabled();
+            String deliveryScope=legacyExposure?reliableDeliveryScope:null;
+            boolean capture = legacyExposure && (deliveryScope!=null || !req.hasQuery() && !explain && override == null
+                    && rankRouter.evidenceEnabled());
             RecCache.Scope scope = personal==null && (!isolatedInputs || snapshotNamespace != null) && !capture && !req.hasQuery() && !explain && override == null
                     && props.getCache().accepts(req.size(), req.scene())
                     ? new RecCache.Scope(req.userId(), req.scene(), req.size(), cacheVersion) : null;
@@ -269,7 +277,7 @@ public class RecommendOrchestrator {
                     }
                 }
                 if (cached != null) {
-                    List<RecommendItem> delivered = deliveryItems(cached.items(), legacyExposure);
+                    List<RecommendItem> delivered = deliveryItems(cached.items(), legacyExposure,deliveryScope);
                     RecommendResponse response = new RecommendResponse(
                             req.userId(), req.scene(), delivered, traceId, null);
                     if (legacyExposure) exposureLogger.log(req.userId(), req.scene(), cached.bucketTag(), delivered);
@@ -464,7 +472,7 @@ public class RecommendOrchestrator {
             boolean full = rankedItems.size() == req.size();
             if (!full) cacheEvent(rankedItems.size() > req.size() ? "overflow" : "short");
             List<RecommendItem> items = deliveryItems(
-                    rankedItems.subList(0, Math.min(req.size(), rankedItems.size())), legacyExposure);
+                    rankedItems.subList(0, Math.min(req.size(), rankedItems.size())), legacyExposure,deliveryScope);
 
             // explain:用上面本已算出的真实局部量组装逐阶段计数 / 去重前每路原始召回 / 去重后每路贡献 / 打分分解。
             RecommendExplain explainObj = explain
@@ -486,6 +494,8 @@ public class RecommendOrchestrator {
             return new NaturalCandidates(resp,bucketTag,cacheVersion,personal==null?null:scoring);
         } catch (Exception e) {
             outcome = "error";
+            // 兼容新模式已承诺先提交，不能把交付失败包装为成功空集。
+            if (legacyExposure && e instanceof com.recsys.platform.web.PublicHttpException failure) throw failure;
             if(personal==null) log.error("推荐失败 user={} trace={}: {}", req.userId(), traceId, e.getMessage(), e);
             else log.warn("本人候选计算失败 trace={} type={}",traceId,e.getClass().getSimpleName());
             // 新持久化交付不能把依赖未知固化成成功空结果；旧 API 兼容期保留原降级。
@@ -514,12 +524,13 @@ public class RecommendOrchestrator {
     }
 
     /** 旧路径每次交付重新生成 ID；新候选清除缓存 ID，资格由持久化交付另行签发。 */
-    private static List<RecommendItem> deliveryItems(List<RecommendItem> items, boolean legacyExposure) {
+    private static List<RecommendItem> deliveryItems(List<RecommendItem> items, boolean legacyExposure,String scope) {
         if (items == null || items.isEmpty()) {
             return List.of();
         }
         return items.stream()
-                .map(item -> item.withExposureId(legacyExposure ? UUID.randomUUID().toString() : null))
+                .map(item -> item.withExposureId(!legacyExposure?null:scope==null?UUID.randomUUID().toString()
+                        :com.recsys.common.behavior.LegacyDelivery.exposure(scope)))
                 .toList();
     }
 

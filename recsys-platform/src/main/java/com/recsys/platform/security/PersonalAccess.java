@@ -43,11 +43,16 @@ public final class PersonalAccess {
 
     /** 回查仅接受指定内部服务身份。旧 edge 和本人令牌都不能充当服务。 */
     public void service(String caller,PersonalIdentity acting) {
+        requireService(auth,caller);
+        if(acting==null || !scope.equals(acting.scope())) throw denied();
+    }
+
+    /** 验证单一服务身份。网关转发、个人身份与匿名请求均不可用。 */
+    public static void requireService(AuthProperties auth,String caller) {
         var a=SecurityContextHolder.getContext().getAuthentication();
         if(!auth.isEnabled() || a==null || !a.isAuthenticated() || !"internal".equals(a.getDetails())
                 || !caller.equals(a.getName()) || a.getAuthorities().size()!=1
-                || !"ROLE_SERVICE".equals(a.getAuthorities().iterator().next().getAuthority())
-                || acting==null || !scope.equals(acting.scope())) throw denied();
+                || !"ROLE_SERVICE".equals(a.getAuthorities().iterator().next().getAuthority())) throw denied();
     }
 
     private static PublicHttpException denied() { return new PublicHttpException(ErrorCode.FORBIDDEN); }
