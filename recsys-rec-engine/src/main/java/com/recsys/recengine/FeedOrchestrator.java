@@ -18,8 +18,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import com.recsys.ad.AdLane;
+import jakarta.annotation.PreDestroy;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -46,11 +47,10 @@ public class FeedOrchestrator {
     private final AdProperties adProps;
     // 小线程池:让"取广告(召回+竞价+频控)"与"取自然结果"重叠执行,而非串行。
     // 广告链路失败已 fail-soft 返回空,不影响自然流;队列满/异常退纯自然流。
-    private final ExecutorService adPool = Executors.newFixedThreadPool(4, r -> {
-        Thread t = new Thread(r, "feed-ads");
-        t.setDaemon(true);
-        return t;
-    });
+    private final AdLane adPool = new AdLane("feed-ads", 4, 0);
+
+    @PreDestroy
+    void shutdown() { adPool.close(); }
 
     public FeedOrchestrator(RecommendOrchestrator recommendOrchestrator,
                             SearchAdsOrchestrator searchAdsOrchestrator,
@@ -70,15 +70,20 @@ public class FeedOrchestrator {
         // 1+2. 自然结果与广告是两条相互独立的重链路 → 并行。广告(召回+竞价+频控)提交到线程池,
         //       自然结果在当前线程算,二者重叠;feed 端到端 ≈ max(自然, 广告) 而非二者之和。
         boolean adEnabled = query != null && !query.isBlank() && adProps.getAdLoad().isEnabled();
-        CompletableFuture<AdResult> adFuture = adEnabled
-                ? CompletableFuture.supplyAsync(() -> loadAds(userId, query, sc), adPool)
-                : CompletableFuture.completedFuture(AdResult.EMPTY);
+        CompletableFuture<AdResult> adFuture = CompletableFuture.completedFuture(AdResult.EMPTY);
+        if (adEnabled) {
+            try {
+                adFuture = adPool.submit(userId, () -> loadAds(userId, query, sc));
+            } catch (RejectedExecutionException busy) {
+                log.debug("混排广告提交被拒绝，保留自然结果");
+            }
+        }
 
         RecommendResponse organic =
                 recommendOrchestrator.recommend(new RecommendRequest(userId, size, sc, query));
         int target = size > 0 ? size : organic.items().size();
 
-        // 3. 汇合广告结果(loadAds 内部已 fail-soft;join 再兜一层防线程池拒绝/中断)
+        // 3. 汇合广告结果(loadAds 内部已 fail-soft;已提交的旧扣费请求不可超时遗弃)
         AdResult adResult = AdResult.EMPTY;
         try {
             adResult = adFuture.join();

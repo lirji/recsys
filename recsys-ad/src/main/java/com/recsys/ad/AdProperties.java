@@ -379,6 +379,17 @@ public class AdProperties {
     /** 召回配额 + 相关性门槛。 */
     public static class Recall {
         private int kw = 200;
+        private int timeoutMs = 1000;
+
+        /** 四路共享等待预算，单位毫秒。 */
+        public int getTimeoutMs() { return timeoutMs; }
+
+        /** 避免配置错误使等待失去上限。 */
+        public void setTimeoutMs(int value) {
+            if (value < 1 || value > 10000) throw new IllegalArgumentException(
+                    com.recsys.common.error.ErrorCode.VALIDATION_FAILED.displayMessage());
+            timeoutMs = value;
+        }
         private int semantic = 100;
         /** U2A 定向召回配额(用户长期向量 → ad_embedding ANN)。 */
         private int u2a = 80;

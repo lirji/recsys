@@ -21,9 +21,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.*;
 import java.util.function.Supplier;
 
 /**
@@ -50,13 +48,11 @@ public class JdbcAdRecallService implements AdRecallService {
     private final AdRepository repo;
     private final StringRedisTemplate redis;
     private final AdProperties props;
-    // 小线程池:四路召回相互独立 → 并行执行(而非串行四路之和)。HOT 全表扫因此与 keyword/u2a 重叠,
-    // 不再叠加到关键词路后面。每路 fail-soft(异常当空),兑现类契约"任一路失败不影响整体"。
-    private final ExecutorService pool = Executors.newFixedThreadPool(4, r -> {
-        Thread t = new Thread(r, "ad-recall");
-        t.setDaemon(true);
-        return t;
-    });
+    // 四路隔离，慢向量查询不会占用关键词和热门通道。
+    private final AdLane kw = new AdLane("ad-keyword", 1, 2);
+    private final AdLane semantic = new AdLane("ad-semantic", 1, 2);
+    private final AdLane u2a = new AdLane("ad-u2a", 1, 2);
+    private final AdLane hot = new AdLane("ad-hot", 1, 2);
 
     public JdbcAdRecallService(AdRepository repo, StringRedisTemplate redis, AdProperties props) {
         this.repo = repo;
@@ -66,7 +62,7 @@ public class JdbcAdRecallService implements AdRecallService {
 
     @PreDestroy
     void shutdown() {
-        pool.shutdownNow();
+        List.of(kw, semantic, u2a, hot).forEach(AdLane::close);
     }
 
     @Override
@@ -76,30 +72,51 @@ public class JdbcAdRecallService implements AdRecallService {
         // 四路并行发起(各自内部判 enable,不启用则返回空);随后按固定顺序 keyword→semantic→u2a→hot
         // 合并——mergeKeep 冲突解析只看 channel 优先级/取 max,与合并顺序无关;LinkedHashMap 插入顺序也
         // 与串行一致,故输出(集合 + 顺序)与原串行逐项相等,纯粹是把四路的等待重叠起来。
-        CompletableFuture<List<AdCandidate>> fKw = supply(() -> keywordPath(ctx, q));
-        CompletableFuture<List<AdCandidate>> fSem = supply(() -> semanticPath(ctx, q));
-        CompletableFuture<List<AdCandidate>> fU2a = supply(() -> u2aPath(ctx));
-        CompletableFuture<List<AdCandidate>> fHot = supply(() -> hotPath(ctx));
-
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(props.getRecall().getTimeoutMs());
+        var parts = List.of(
+                supply(kw, ctx, deadline, () -> keywordPath(ctx, q)),
+                supply(semantic, ctx, deadline, () -> semanticPath(ctx, q)),
+                supply(u2a, ctx, deadline, () -> u2aPath(ctx)),
+                supply(hot, ctx, deadline, () -> hotPath(ctx)));
+        try {
+            CompletableFuture.allOf(parts.toArray(CompletableFuture[]::new))
+                    .get(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return List.of();
+        } catch (TimeoutException timeout) {
+            log.debug("广告召回达到共享时限");
+        } catch (ExecutionException failed) {
+            log.debug("广告召回通道异常", failed);
+        }
         Map<Long, AdCandidate> merged = new LinkedHashMap<>();
-        for (List<AdCandidate> part : List.of(fKw.join(), fSem.join(), fU2a.join(), fHot.join())) {
-            for (AdCandidate c : part) {
-                mergeKeep(merged, c);
+        for (var part : parts) {
+            if (!part.isCompletedExceptionally()) {
+                for (var candidate : part.getNow(List.of())) mergeKeep(merged, candidate);
             }
         }
         return new ArrayList<>(merged.values());
     }
 
-    /** 提交一路召回到线程池,fail-soft:该路异常/降级时返回空,不拖累其余路(架构铁律)。 */
-    private CompletableFuture<List<AdCandidate>> supply(Supplier<List<AdCandidate>> path) {
-        return CompletableFuture.supplyAsync(() -> {
-            try {
-                return path.get();
-            } catch (Exception e) {
-                log.debug("广告召回某路失败,跳过: {}", e.getMessage());
-                return List.of();
-            }
-        }, pool);
+    /** 只丢弃纯候选。过期排队任务不再查询，已执行的任务继续占用通道。 */
+    private CompletableFuture<List<AdCandidate>> supply(AdLane lane, AdRecallContext ctx, long deadline,
+                                                         Supplier<List<AdCandidate>> path) {
+        if (deadline - System.nanoTime() <= 0) return CompletableFuture.completedFuture(List.of());
+        try {
+            return lane.submit(ctx.userId(), () -> {
+                if (deadline - System.nanoTime() <= 0) return List.of();
+                try {
+                    var result = path.get();
+                    return deadline - System.nanoTime() > 0 ? result : List.of();
+                } catch (Exception failure) {
+                    log.debug("广告召回通道执行失败", failure);
+                    return List.of();
+                }
+            });
+        } catch (RejectedExecutionException busy) {
+            log.debug("广告召回通道拒绝提交");
+            return CompletableFuture.completedFuture(List.of());
+        }
     }
 
     /** 1. 关键词路(原始词项 + 改写词)。 */
