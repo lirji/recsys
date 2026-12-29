@@ -10,6 +10,7 @@ test('完整追踪需主动查询，未留存可重试，服务端截断和并�
   await page.route('**/api/console/traces/' + traceId, (route) => {
     reads++;
     // Playwright 路由会改写 WebKit 缓存头。真实请求头由 trace-cache.spec.ts 在接收端断言。
+    if (reads === 5) return route.fulfill({ status: 403, json: { code: 'FORBIDDEN' } });
     if (reads === 1) return route.fulfill({ status: 404, json: { code: 'NOT_FOUND' } });
     const span = (id: string, parent: string | null, start: number, duration: number) => ({
       spanId: id.repeat(16),
@@ -61,6 +62,16 @@ test('完整追踪需主动查询，未留存可重试，服务端截断和并�
   await expect(drawer).toContainText('3 个调用段 · 总时长 50 ms');
   await expect(drawer).not.toContainText('服务端已截断');
   expect(reads).toBe(3);
+  await drawer.getByRole('button', { name: '重新核验并分析' }).click();
+  await expect(drawer).toContainText('单次请求分析');
+  await expect(drawer).toContainText('5 ms 未被直接子调用覆盖');
+  await expect(drawer).toContainText('错误段 2222222222222222');
+  expect(reads).toBe(4);
+  await screens(page, 'assistant');
+  await drawer.getByRole('button', { name: '重新核验并分析' }).click();
+  await expect(drawer).toContainText('FORBIDDEN');
+  await expect(drawer).not.toContainText('单次请求分析');
+  expect(reads).toBe(5);
   await page.keyboard.press('Escape');
   await expect(drawer).toHaveCount(0);
 });

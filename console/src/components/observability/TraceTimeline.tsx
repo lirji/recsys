@@ -5,6 +5,8 @@ import { getTrace, type TimelineRow } from '../../api/traces';
 import { toApiError } from '../../api/errors';
 import type { ExposureIdentity } from '../../api/exposure';
 import ScopedPanel from '../ScopedPanel';
+import { features } from '../../config/features';
+import AssistantPanel from './AssistantPanel';
 import { ACCENTS, BRAND } from '../../theme/tokens';
 
 export default function TraceTimeline({ id }: { id: string }) {
@@ -40,6 +42,8 @@ function Timeline({
   onRetry: () => void;
 }) {
   const { md } = Grid.useBreakpoint();
+  const [analyzed, setAnalyzed] = useState<Awaited<ReturnType<typeof getTrace>>>();
+
   const query = useQuery({
     queryKey: ['trace', identity, id],
     queryFn: ({ signal }) => getTrace(id, identity, signal),
@@ -143,6 +147,26 @@ function Timeline({
         </span>
         <span>各段使用同一时钟起点。并行时长不可相加。</span>
       </div>
+      {features.traceAssistant && (
+        <>
+          <div>
+            <Button
+              loading={query.isFetching}
+              onClick={async () => {
+                setAnalyzed(undefined);
+                const current = await query.refetch();
+                if (current.isSuccess) setAnalyzed(current.data);
+                else onRetry();
+              }}
+            >
+              重新核验并分析
+            </Button>
+          </div>
+          {analyzed && analyzed === query.data && !query.isFetching && (
+            <AssistantPanel trace={analyzed} />
+          )}
+        </>
+      )}
       {!!warnings.length && (
         <Alert type="warning" message="调用树不完整" description={warnings.join('。')} />
       )}

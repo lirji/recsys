@@ -6,6 +6,7 @@ export function consoleFeatures(keys = '', build = '', rate = '') {
   const buildId = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,47}$/.test(build) ? build : '';
   return {
     traces: has('traces'),
+    traceAssistant: has('traces') && has('trace-assistant'),
     series: has('series'),
     vitals: has('vitals'),
     experienceRead: has('experience-read'),
