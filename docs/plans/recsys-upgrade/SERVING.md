@@ -154,3 +154,49 @@ java -jar recsys-offline/target/recsys-offline-*.jar --job=dataset-import \
 ### 本次证据与缺口
 
 合成文件和独立 PostgreSQL 验证了第二批评分检查点失败回滚、同号重跑、并发执行、暂存内容错误、独立新版本、拒绝混跑及旧数据不变。打包后用隔离容器和分权账号从预检跑到发布，读取视图得两条评分、合计 5.5 星，读取方直查底表被拒绝。未导入真实样本，尚未在正式容量下验证。后续按 25 统一反馈定义，再接入 05 的版本化特征构建，另验时间切分和无评分来源的曝光训练分支。
+
+<a id="local-checks"></a>
+
+## 本地文件与版本核验 · 2026-12-29
+
+根目录 .env 的 MOVIELENS_PATH 是相对 offline 模块的路径。项目原目录里有数据、模型和训练导出文件，干净工作树缺少这些忽略文件。脚本的 project 参数指向带文件的原目录，当前代码从脚本所在仓库构建。输入、模型、密钥、测试缓存均不提交。无需载入整份 .env，也不调用外部向量服务。
+
+```sh
+PY="$PROJECT/recsys-offline/train/.venv/bin/python"
+"$PY" scripts/check_local_recall.py --project "$PROJECT"
+"$PY" scripts/check_local_serving.py --project "$PROJECT"
+mvn -B -pl recsys-offline -am test -Dtest=DatasetVectorsIT -Dsurefire.failIfNoSpecifiedTests=false
+```
+
+- MovieLens small 截至 1537799250 秒，版本 30475b0983e793953d9cc179b3d1898509f5d43bea59a42acb01e19963810bf8。9,742 部影片、100,836 条评分、610 名用户。9,724 部影片有评分，6,298 部进入正反馈热榜。测试使用独立容器，退出即销毁。
+- 物品 1～5 的参考分依次为 0.30665475、0.30275393、0.30833380、0.30264062、0.30833380。Python 独立计算五维特征，Java 经已发布视图和 Redis 读取特征，内容类别取自同一文件。RankRouter 实际执行 onnx，核对误差不超过 1e-6。最终引擎 JAR 加载的模型 SHA256 为 ddbce0eefd07c51809b637fb70bc9c16bdcc80653eb6ea9f85a0e434dba33795。临时清单只用于隔离复现，不能替代来源审批。
+- 双塔和 TIGER 各覆盖 9,105 部影片，MIND 与 LightGCN 各 5,226 部，图用户 521 名。分母分别为全部影片和全部用户。TIGER 贪心三级命中数为 294、15、7。检查使用本地 CPU 推理和内存向量检索，尚未证明线上召回、增量删除及混合负载表现。
+
+### 构建与核对
+
+沿用独立训练库 DATASET_JDBC_URL、DATASET_DB_USER 和 DATASET_DB_PASSWORD。特征任务另需独立单机 Redis 的 DATASET_REDIS_HOST、DATASET_REDIS_PORT 和可选 DATASET_REDIS_PASSWORD。先发布训练集，再显式选取该版本和不晚于来源的秒级截点。首次 EXPECTED_RELEASE 传 none，之后传预期旧版本的完整 scope:uuid。并发指针变化会让发布失败。
+
+```sh
+java -jar recsys-offline/target/recsys-offline-*.jar --job=dataset-features \
+  --scope="$SCOPE" --dataset-id="$DATASET_ID" --cutoff-seconds="$CUTOFF_SECONDS" --expected-release="$EXPECTED_RELEASE"
+java -jar recsys-offline/target/recsys-offline-*.jar --job=dataset-features \
+  --scope="$SCOPE" --dataset-id="$DATASET_ID" --cutoff-seconds="$CUTOFF_SECONDS" --verify-release="$FEATURE_RELEASE"
+```
+
+验证命令只读，逐个核对预期物品、用户的所有字段、热榜数量与分数、过期时间及摘要。对结果注入错误后核对失败，不修写。采用单机 Redis 的 Lua 和管线，分区数据保留七天，发布指针和清单提前一小时过期。隔离实例启动时固定 recsys.feature.release 和 recsys.feedback.policy=v2。读取期间不会自动追随新代，须在数据过期前显式更新或回切仍有效的旧代。清单只能证明发布时的校验，若运行期间丢键需重新核对。尚未支持 Redis Cluster。
+
+### 本地向量
+
+独立训练库按序应用 V001__dataset.sql 和 [V002__vectors.sql](../../../recsys-offline/src/main/resources/db/dataset/V002__vectors.sql)，需 pgvector 支持 HNSW、vector_norm 与 l2_normalize。作业只需训练集头和发布视图的读取权限、三个向量表的读和追加权限以及向量头 published_at 列的更新权限。每库一个物理索引和版本，换版使用另一独立库，保留原库回退。默认模型与词表位于 ~/.recsys/models/bge-base-en-v1.5，支持 BGE_MODEL_PATH 与 BGE_VOCAB_PATH。
+
+```sh
+java -jar recsys-offline/target/recsys-offline-*.jar --job=dataset-vectors \
+  --recsys.embedding.provider=local --scope="$SCOPE" --dataset-id="$DATASET_ID" \
+  --cutoff-seconds="$CUTOFF_SECONDS" --item-budget=100
+```
+
+版本包含模型与词表字节摘要、预处理、范围、来源和截点。预算用尽可能正常退出，此时检查 published 标志，未发布用原参数续跑。按 4～5 星物品均值归一化生成用户画像。真实 BGE 和隔离 pgvector 在三部合成影片上验证了首轮仅写一条、续跑补齐、旧行未改、同空间最近邻、无历史和跨版本拒绝。还需全量回填、索引计划核验及在线读取切换。
+
+### 复测边界
+
+同机并行启动多组 Testcontainers 时，有一轮 LocalServingIT 进入不可比较分支，原断言未记录具体原因。原生独立数据库复验通过。补充失败原因、特征读取错误计数断言后，使用原 100 ms 读取预算与真实容器独占复跑通过，未发生特征降级。不能据此判定混合负载稳定或证明上次失败的根因。现有本地 ONNX 的 label 输出声明固定为 1，批量运行有形状警告。本次实际消费的 probabilities 形状及五个参考分核对通过，未改写原模型。
