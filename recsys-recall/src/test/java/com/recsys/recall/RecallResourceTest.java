@@ -174,13 +174,16 @@ class RecallResourceTest {
         assertTrue(rrf.get(0).recallScore() < rrf.get(1).recallScore()); assertEquals(1, rrf.get(1).recallScore());
     }
 
-    @Test void distinguishNoRouteFailureNullAndReturnedEmpty() {
+    @Test void distinguishNoRouteFailureNullAndReturnedEmpty() throws Exception {
         var service = service(List.of(
                 channel(RecallChannel.HOT, ctx -> List.of()),
                 channel(RecallChannel.TAG, ctx -> { throw new IllegalStateException(); }),
                 channel(RecallChannel.VECTOR, ctx -> null)), UNUSED_SEEDS);
         for (var name : List.of(RecallChannel.GRAPH, RecallChannel.HOT, RecallChannel.TAG, RecallChannel.VECTOR)) {
             assertTrue(service.recall(new RecallContext(42, 3, "feed", List.of(name), Map.of())).isEmpty());
+            // Future.get 可早于 Task.run 的 finally 返回。同用户下一例必须等前一例真正释放配额，
+            // 否则测到的是 user_rejected，无法验证失败、空值和空集合的独立分类。
+            await(() -> execution.activeRequests() == 0);
         }
         assertEquals(1, meters.get("recsys.recall.requests").tag("outcome", "no_channel").counter().count());
         assertEquals(1, meters.get("recsys.recall.requests").tag("outcome", "returned_empty").counter().count());
