@@ -72,11 +72,13 @@ public class RecommendOrchestrator {
 
     private boolean isolatedInputs;
     private String snapshotNamespace;
+    private final CandidateFlights flights=new CandidateFlights(128,32);
 
     @org.springframework.beans.factory.annotation.Autowired
     void selectInputs(@org.springframework.beans.factory.annotation.Value("${recsys.feature.release:}") String release,
                       @org.springframework.beans.factory.annotation.Value("${recsys.feedback.policy:legacy}") String policy,
                       @org.springframework.beans.factory.annotation.Value("${recsys.cache.snapshot-namespace:}") String namespace,
+                      @org.springframework.beans.factory.annotation.Value("${recsys.integration.scope:}") String scope,
                       java.util.Optional<com.recsys.recall.PublishedVectorIndex> vectors,
                       java.util.Optional<com.recsys.recall.PublishedRecall> recall,
                       org.springframework.beans.factory.ObjectProvider<org.springframework.data.redis.core.StringRedisTemplate> redis) {
@@ -96,9 +98,16 @@ public class RecommendOrchestrator {
                 throw new IllegalStateException("特征与召回来源、范围或时间不一致");
             }
         }
+        if(props.getCache().isFeedbackGenerations() && (namespace.isEmpty() || !props.getFilter().isSeenEnabled()
+                || !com.recsys.common.behavior.LegacyDelivery.validScope(scope))) {
+            throw new IllegalStateException("反馈代缓存需要独立范围、命名空间和已看过滤");
+        }
+        if(props.getCache().isStrictFreshness() && !props.getFilter().isSeenEnabled()) {
+            throw new IllegalStateException("严格新鲜度必须启用已看过滤");
+        }
         if (!namespace.isEmpty()) {
             if (!namespace.matches("[a-zA-Z0-9_-]{1,64}")) throw new IllegalArgumentException("缓存范围格式不合法");
-            snapshotNamespace = namespace + "/" + policy + "/" + release
+            snapshotNamespace = namespace + "/" + (props.getCache().isFeedbackGenerations()?"generation/"+scope+"/":"") + policy + "/" + release
                     + vectors.map(index -> "/vector/" + index.revision().version()).orElse("")
                     + recall.map(index -> "/recall/" + index.artifacts().digest()).orElse("");
         }
@@ -242,6 +251,7 @@ public class RecommendOrchestrator {
         String rankTag = "na";
         boolean coldTag = false;
         String outcome = "ok";
+        CandidateFlights.Ticket ticket=null;
         try {
             // 结构化日志:把业务上下文放 MDC(traceId/spanId 由 micrometer-tracing 自动注入);finally 清理
             org.slf4j.MDC.put("userId", String.valueOf(req.userId()));
@@ -254,7 +264,18 @@ public class RecommendOrchestrator {
                     && props.getCache().accepts(req.size(), req.scene())
                     ? new RecCache.Scope(req.userId(), req.scene(), req.size(), cacheVersion) : null;
             Set<Long> checkedSeen = null;
-            if (scope != null && snapshotNamespace != null) {
+            com.recsys.recengine.filter.SeenGeneration generation=null;
+            var settings=props.getCache();
+            if(scope!=null && settings.isFeedbackGenerations()) {
+                generation=seenItemsFilter.generation(req.userId()).orElse(null);
+                if(generation==null || snapshotNamespace==null) {
+                    unknownFeedback();
+                    scope=null;
+                } else {
+                    // 本人偏好通道始终旁路结果缓存。旧兼容通道没有偏好许可，明确分域。
+                    scope=scope.freeze(snapshotNamespace+"/legacy/no-preferences/"+generation.keyPart(),Set.of());
+                }
+            } else if (scope != null && snapshotNamespace != null) {
                 var snapshot = props.getFilter().isSeenEnabled()
                         ? seenItemsFilter.snapshot(req.userId()) : java.util.Optional.<Set<Long>>empty();
                 if (snapshot.isPresent() && snapshot.get().size() <= 10000 && snapshot.get().stream().allMatch(id -> id != null && id > 0)) {
@@ -268,12 +289,40 @@ public class RecommendOrchestrator {
                 cacheEvent("bypass");
             } else {
                 RecCache.CacheEntry cached = recCache.get(scope);
-                // 结果缓存可能早于点击，也可能由旧请求迟写。只在新交付命中时核对同一已看源。
-                if (cached != null && props.getFilter().isSeenEnabled()) {
-                    if (checkedSeen == null) checkedSeen = seenItemsFilter.seenItems(req.userId());
-                    if (containsSeen(cached.items(), checkedSeen)) {
+                // 可以合并的只有普通候选。等待结果仍按当前主体核对，不能借走首个请求的交付。
+                if(cached==null && generation!=null && legacyExposure) {
+                    ticket=flights.enter(scope);
+                    if(!ticket.leader()) {
+                        cached=ticket.await(settings.getCoalesceWaitMs());
+                        // 同代内首请求已经执行已看过滤与全看兜底。等待期间换代时必须拒绝原结果。
+                        if(!generation.equals(seenItemsFilter.generation(req.userId()).orElse(null))) {
+                            cacheEvent("join_changed");
+                            throw com.recsys.platform.web.PersonalRequests.unavailable();
+                        }
+                        cacheEvent("joined");
+                    } else {
+                        // 首次未命中到取得槽位之间，上一位计算者可能刚刚回填完成。
+                        cached=recCache.get(scope);
+                    }
+                }
+                if(cached!=null && (ticket==null || ticket.leader()) && props.getFilter().isSeenEnabled()) {
+                    boolean changed;
+                    if(settings.isCandidateChecks()) {
+                        var ids=cached.items().stream().map(RecommendItem::itemId).toList();
+                        var overlap=seenItemsFilter.intersects(req.userId(),ids);
+                        if(overlap.isEmpty()) { unknownFeedback();scope=null; }
+                        changed=overlap.orElse(true);
+                        if(generation!=null && !generation.equals(seenItemsFilter.generation(req.userId()).orElse(null))) {
+                            changed=true;scope=null;
+                        }
+                    } else {
+                        if(checkedSeen==null) checkedSeen=seenItemsFilter.seenItems(req.userId());
+                        changed=containsSeen(cached.items(),checkedSeen);
+                    }
+                    if(changed) {
                         cacheEvent("seen_changed");
-                        cached = null;
+                        checkedSeen=null;
+                        cached=null;
                     }
                 }
                 if (cached != null) {
@@ -281,6 +330,7 @@ public class RecommendOrchestrator {
                     RecommendResponse response = new RecommendResponse(
                             req.userId(), req.scene(), delivered, traceId, null);
                     if (legacyExposure) exposureLogger.log(req.userId(), req.scene(), cached.bucketTag(), delivered);
+                    if(ticket!=null && ticket.leader()) ticket.complete(cached);
                     meterRegistry.counter("recsys.recommend.cache", "result", "hit").increment();
                     outcome = "cache";
                     return new NaturalCandidates(response, cached.bucketTag());
@@ -336,10 +386,16 @@ public class RecommendOrchestrator {
             if (recalled.isEmpty()) {
                 meterRegistry.counter("recsys.recommend.empty", "stage", "recall").increment();
                 outcome = "empty";
+                if(ticket!=null) ticket.complete(new RecCache.CacheEntry(List.of(),bucketTag));
                 return new NaturalCandidates(new RecommendResponse(req.userId(), req.scene(), List.of(), traceId), bucketTag,cacheVersion,null);
             }
 
             // 已看过滤:剔除用户已正反馈过的物品。冷启动用户行为本就 < 阈值,过滤是空操作。
+            if(checkedSeen==null && settings.isCandidateChecks() && props.getFilter().isSeenEnabled()) {
+                var current=seenItemsFilter.snapshot(req.userId());
+                if(current.isEmpty()) { unknownFeedback();scope=null; }
+                checkedSeen=current.orElseGet(Set::of);
+            }
             Set<Long> seen = checkedSeen != null ? checkedSeen : (props.getFilter().isSeenEnabled()
                     ? seenItemsFilter.seenItems(req.userId()) : Set.of());
 
@@ -488,7 +544,12 @@ public class RecommendOrchestrator {
             } else if (legacyExposure) {
                 exposureLogger.log(req.userId(), req.scene(), bucketTag, items);
             }
-            if (legacyExposure && scope != null && full) recCache.put(scope, items, bucketTag);
+            if (legacyExposure && scope != null && full) {
+                if(generation==null) recCache.put(scope,items,bucketTag);
+                else recCache.put(scope,items,bucketTag,generation.changedMs());
+            }
+            if(ticket!=null && ticket.leader()) ticket.complete(new RecCache.CacheEntry(
+                    items.stream().map(i->i.withExposureId(null)).toList(),bucketTag));
             log.debug("推荐完成 user={} cold={} bucket=[{}] trace={} items={}",
                     req.userId(), cold, bucketTag, traceId, items.size());
             return new NaturalCandidates(resp,bucketTag,cacheVersion,personal==null?null:scoring);
@@ -502,6 +563,7 @@ public class RecommendOrchestrator {
             if (!legacyExposure) throw new IllegalStateException("自然候选计算失败", e);
             return new NaturalCandidates(new RecommendResponse(req.userId(), req.scene(), List.of(), traceId), "");
         } finally {
+            if(ticket!=null) ticket.close();
             sample.stop(Timer.builder("recsys.recommend.duration")
                     .description("推荐编排端到端耗时")
                     .tag("rank", rankTag)
@@ -517,6 +579,11 @@ public class RecommendOrchestrator {
     /** 最终列表命中任一已看项就重算整页，避免直接删行丢失必要补位。 */
     static boolean containsSeen(List<RecommendItem> items, Set<Long> seen) {
         return !seen.isEmpty() && items.stream().anyMatch(item -> seen.contains(item.itemId()));
+    }
+
+    private void unknownFeedback() {
+        cacheEvent("feedback_unknown");
+        if(props.getCache().isStrictFreshness()) throw com.recsys.platform.web.PersonalRequests.unavailable();
     }
 
     private void cacheEvent(String reason) {

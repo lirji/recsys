@@ -8,6 +8,10 @@ import java.util.List;
 public interface EngineBehaviorMapper {
     /** 去重正反馈物品，保留原SQL对NULL item_id的结果。 */
     List<Long> seenItems(@Param("userId") long userId);
+    /** 限定当前候选，禁止为了核对命中项拉取全部历史。 */
+    boolean seenIntersection(@Param("userId") long userId,@Param("ids") List<Long> ids);
+    /** 只在部署显式反馈迁移后读取。 */
+    com.recsys.recengine.filter.SeenGeneration seenGeneration(@Param("userId") long userId);
     /** 冷启动计数排除系统曝光，避免仅请求推荐就脱冷。 */
     long positiveBehaviorCount(@Param("userId") long userId);
     /** v2 冷启动只统计可用于种子召回的兴趣事件。 */

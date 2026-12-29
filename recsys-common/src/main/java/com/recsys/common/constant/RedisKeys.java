@@ -90,6 +90,11 @@ public final class RedisKeys {
         return "seen:" + userId;
     }
 
+    /** 与原 seen 键同槽，集合和反馈代可在同一条 Lua 命令中更新。 */
+    public static String seenGeneration(long userId) {
+        return "seen:generation:{"+seenItems(userId)+"}";
+    }
+
     /** 文本→向量缓存 String:emb:cache:{hash} */
     public static String embCache(String textHash) {
         return "emb:cache:" + textHash;

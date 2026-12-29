@@ -16,6 +16,13 @@ public class SeenProjectionService {
     private final SeenMessageDecoder decoder;
     private final StringRedisTemplate redis;
     private final Probe probe;
+    private boolean generations;
+
+    /** 仅显式启用原子反馈代。兼容模式沿用原 SADD 与已有投影。 */
+    @org.springframework.beans.factory.annotation.Autowired
+    void enableGenerations(@org.springframework.beans.factory.annotation.Value("${recsys.cache.feedback-generations:false}") boolean enabled) {
+        this.generations=enabled;
+    }
     /** 产品默认无故障断点，真实Redis和持久仓储缺一不可。 */
     public SeenProjectionService(SeenRecoveryRepository repository, SeenMessageDecoder decoder, StringRedisTemplate redis) {
         this(repository,decoder,redis,(phase,record)->{});
@@ -50,7 +57,9 @@ public class SeenProjectionService {
     public void applyRedis(SeenMessageDecoder.Decoded decoded) {
         if(!SeenRecord.Classification.POSITIVE.name().equals(decoded.classification())) throw new SeenRecord.Failure(INVALID_COMMAND);
         try {
-            Long added=redis.opsForSet().add(RedisKeys.seenItems(decoded.userId()),Long.toString(decoded.itemId()));
+            Long added=generations
+                    ?com.recsys.recengine.filter.SeenRedis.add(redis,decoded.userId(),decoded.itemId())
+                    :redis.opsForSet().add(RedisKeys.seenItems(decoded.userId()),Long.toString(decoded.itemId()));
             if(added==null || (added!=0 && added!=1)) throw new SeenRecord.Failure(DEPENDENCY_UNAVAILABLE);
         } catch(DataAccessException dependency) { throw new SeenRecord.Failure(DEPENDENCY_UNAVAILABLE); }
     }

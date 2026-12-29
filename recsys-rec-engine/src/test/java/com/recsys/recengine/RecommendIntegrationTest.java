@@ -150,6 +150,38 @@ class RecommendIntegrationTest {
         }
     }
 
+    @Autowired RecEngineProperties engineSettings;
+
+    /** 源端已看一旦可读，首次命中、半程、即将到期、过期和迟写都不能让被点物品重回新页。 */
+    @Test void boundedCandidateCheckAgainstRealDbAndLateRedisWrites() throws Exception {
+        long user=998875L;
+        var settings=engineSettings.getCache();
+        boolean enabled=settings.isCandidateChecks();
+        settings.setCandidateChecks(true);
+        try {
+            var first=recommend(user,5);
+            String key=com.recsys.common.constant.RedisKeys.recommendResult(user,"feed",5,null);
+            String old=redis.opsForValue().get(key);
+            assertThat(old).isNotBlank();
+            long clicked=first.items().getFirst().itemId();
+            jdbc.update("INSERT INTO user_behavior(user_id,item_id,action,value) VALUES (?,?,'IMPRESSION',1)",user,clicked);
+            assertThat(recommend(user,5).items()).extracting(RecommendItem::itemId).contains(clicked);
+            jdbc.update("INSERT INTO user_behavior(user_id,item_id,action,value) VALUES (?,?,'CLICK',1),(?,?,'CLICK',1)",
+                    user,clicked,user,clicked);
+            long begin=System.nanoTime();
+            for(int ttl:new int[]{300,150,1,0,300}) {
+                if(ttl>0) redis.opsForValue().set(key,old,java.time.Duration.ofSeconds(ttl));
+                else redis.delete(key);
+                var fresh=recommend(user,5);
+                assertThat(fresh.items()).hasSize(5).extracting(RecommendItem::itemId).doesNotContain(clicked);
+                if(ttl==300) {
+                    if(begin>0) System.out.println("FEEDBACK_FIRST_DB changed_us="+(System.nanoTime()-begin)/1000);
+                    begin=0;
+                }
+            }
+        } finally { settings.setCandidateChecks(enabled); }
+    }
+
     @Test
     void cacheHitCreatesFreshDeliveryExposureIds() throws Exception {
         RecommendResponse first = recommend(999_998L, 5);

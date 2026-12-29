@@ -32,6 +32,19 @@ public class DbSeenItemsSource implements SeenItemsSource {
         return snapshot(userId).orElseGet(Set::of);
     }
 
+    /** 旧库与新库都可按候选求交。失败旁路缓存，不虚构已看状态。 */
+    @Override public java.util.Optional<Boolean> intersects(long userId,List<Long> candidates) {
+        if(candidates.isEmpty()) return java.util.Optional.of(false);
+        try { return java.util.Optional.of(mapper.seenIntersection(userId,candidates)); }
+        catch(RuntimeException unavailable) { return java.util.Optional.empty(); }
+    }
+
+    /** 缺表、损坏或不完整代都不得纳入缓存键。 */
+    @Override public java.util.Optional<SeenGeneration> generation(long userId) {
+        try { return java.util.Optional.ofNullable(mapper.seenGeneration(userId)); }
+        catch(RuntimeException unavailable) { return java.util.Optional.empty(); }
+    }
+
     @Override public java.util.Optional<Set<Long>> snapshot(long userId) {
         try {
             List<Long> ids = mapper.seenItems(userId);

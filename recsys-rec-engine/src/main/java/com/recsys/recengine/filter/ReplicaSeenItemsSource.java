@@ -37,6 +37,16 @@ public class ReplicaSeenItemsSource implements SeenItemsSource {
         return read(userId, false).orElseGet(Set::of);
     }
 
+    /** 只读取本批次命中，Redis 失败不得当成无已看。 */
+    @Override public java.util.Optional<Boolean> intersects(long userId,java.util.List<Long> candidates) {
+        return SeenRedis.intersects(redis,userId,candidates);
+    }
+
+    /** 已看集合及其代号必须在同一命令中核对。 */
+    @Override public java.util.Optional<SeenGeneration> generation(long userId) {
+        return SeenRedis.generation(redis,userId);
+    }
+
     @Override public java.util.Optional<Set<Long>> snapshot(long userId) {
         return read(userId, true);
     }

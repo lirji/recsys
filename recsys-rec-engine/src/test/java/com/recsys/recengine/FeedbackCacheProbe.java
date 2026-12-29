@@ -1,0 +1,101 @@
+package com.recsys.recengine;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.recsys.common.dto.*;
+import com.recsys.common.query.QueryUnderstandingService;
+import com.recsys.common.rank.RankedItem;
+import com.recsys.common.recall.*;
+import com.recsys.platform.web.PublicHttpException;
+import com.recsys.rank.*;
+import com.recsys.recengine.content.ContentGateway;
+import com.recsys.recengine.coldstart.ColdStartDetector;
+import com.recsys.recengine.experiment.*;
+import com.recsys.recengine.filter.*;
+import com.recsys.recengine.rerank.*;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import org.springframework.data.redis.core.StringRedisTemplate;
+
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.LongStream;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+/** 固定四个来源候选，以实际编排、Redis 和并发请求区分候选合并与交付合并。 */
+final class FeedbackCacheProbe {
+    static void run(StringRedisTemplate redis) throws Exception {
+        long user=90007;
+        var req=new RecommendRequest(user,3,"feed");
+        var source=new ReplicaSeenItemsSource(redis);
+        var props=new RecEngineProperties();
+        props.getCache().setFeedbackGenerations(true);
+        props.getCache().setCoalesceWaitMs(2000);
+        props.getCache().setStrictFreshness(true);
+        var metrics=new SimpleMeterRegistry();
+        var cache=new RecCache(redis,new ObjectMapper(),props,metrics);
+        var recall=mock(RecallService.class);
+        var pre=mock(PreRankService.class);
+        var rank=mock(RankRouter.class);
+        var rerank=mock(RerankRouter.class);
+        var experiments=mock(ExperimentService.class);
+        var exposures=mock(ExposureLogger.class);
+        var count=new AtomicInteger();
+        var entered=new CountDownLatch(1);
+        var resume=new CountDownLatch(1);
+        when(experiments.assign(user,"feed")).thenAnswer(call->new ExperimentDecision());
+        when(recall.recall(any())).thenAnswer(call->{
+            if(count.incrementAndGet()==1) { entered.countDown();assertTrue(resume.await(10,TimeUnit.SECONDS)); }
+            return LongStream.rangeClosed(1,4).mapToObj(i->new RecallItem(i,1,RecallChannel.HOT)).toList();
+        });
+        when(pre.preRank(eq(user),anyList(),anyMap(),eq("feed"))).thenAnswer(call->call.getArgument(1));
+        when(rank.rank(eq(user),anyList(),eq("feed"),nullable(String.class))).thenAnswer(call->
+                call.<List<Long>>getArgument(1).stream().map(i->new RankedItem(i,.5,Map.of())).toList());
+        when(rerank.rerank(anyString(),anyList(),any())).thenAnswer(call->
+                call.<List<RerankCandidate>>getArgument(1).stream().map(RerankCandidate::itemId).sorted().limit(3)
+                        .map(i->new RecommendItem(i,.5,List.of("HOT"),"test")).toList());
+        var orchestrator=new RecommendOrchestrator(recall,rank,pre,mock(ShadowRankRunner.class),mock(ContentGateway.class),
+                cache,props,experiments,rerank,exposures,mock(ColdStartDetector.class),new SeenItemsFilter(source),
+                mock(QueryUnderstandingService.class),mock(PersonalizationScorer.class),mock(RecScoreCalibrator.class),
+                mock(FtrlScorer.class),mock(BanditScorer.class),mock(DynamicTuningService.class),mock(TraceIds.class),metrics);
+        assertThrows(IllegalStateException.class,()->orchestrator.selectInputs("","legacy","","test",Optional.empty(),Optional.empty(),null));
+        orchestrator.selectInputs("","legacy","cache-test","test",Optional.empty(),Optional.empty(),null);
+        assertEquals(503,assertThrows(PublicHttpException.class,()->orchestrator.recommend(req)).getStatusCode().value());
+        SeenRedis.add(redis,user,21L);
+        var exposuresSeen=new HashSet<String>();
+        try(var pool=Executors.newVirtualThreadPerTaskExecutor()) {
+            var results=new ArrayList<Future<RecommendResponse>>();
+            for(int i=0;i<8;i++) results.add(pool.submit(()->orchestrator.recommend(req)));
+            assertTrue(entered.await(10,TimeUnit.SECONDS));
+            resume.countDown();
+            for(var result:results) {
+                var page=result.get(10,TimeUnit.SECONDS);
+                assertEquals(List.of(1L,2L,3L),ids(page));
+                for(var item:page.items()) assertTrue(exposuresSeen.add(item.exposureId()));
+            }
+        }
+        assertEquals(24,exposuresSeen.size());assertEquals(1,count.get());
+        verify(exposures,times(8)).log(eq(user),eq("feed"),anyString(),anyList());
+        assertEquals(List.of(1L,2L,3L),ids(orchestrator.recommend(req)));
+        assertEquals(1,count.get());
+        SeenRedis.add(redis,user,1);
+        long applied=System.nanoTime();
+        assertEquals(List.of(2L,3L,4L),ids(orchestrator.recommend(req)));
+        long replaced=System.nanoTime();
+        assertEquals(2,count.get());
+        SeenRedis.add(redis,user,1);
+        assertEquals(List.of(2L,3L,4L),ids(orchestrator.recommend(req)));
+        assertEquals(2,count.get());
+        // 再切换到全看完的兼容兜底，不可泄漏旧页或卡死在等待槽。
+        for(int i=2;i<=4;i++) SeenRedis.add(redis,user,i);
+        assertEquals(3,orchestrator.recommend(req).items().size());
+        redis.delete(com.recsys.common.constant.RedisKeys.seenGeneration(user));
+        assertThrows(PublicHttpException.class,()->orchestrator.recommend(req));
+        props.getCache().setStrictFreshness(false);
+        assertEquals(3,orchestrator.recommend(req).items().size());
+        System.out.println("FEEDBACK_CACHE concurrent=8 exposures=24 computations=1 changed_us="+(replaced-applied)/1000);
+    }
+    private static List<Long> ids(RecommendResponse page) {
+        return page.items().stream().map(RecommendItem::itemId).toList();
+    }
+}

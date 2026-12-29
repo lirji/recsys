@@ -89,19 +89,27 @@ public class RecCache {
 
     /** 单次写入并设置过期，不续期，不在失败时删除并发请求的结果。 */
     public void put(Scope scope, List<RecommendItem> items, String bucketTag) {
+        put(scope,items,bucketTag,0);
+    }
+
+    /** 活跃代使用更短有效期；版本与写入目标在进入计算之前冻结。 */
+    public void put(Scope scope,List<RecommendItem> items,String bucketTag,long changedMs) {
         try {
             var entry = new CacheEntry(items.stream().map(i -> i.withExposureId(null)).toList(), bucketTag);
             if (!valid(scope, entry)) return;
             redis.opsForValue().set(scope.key(), mapper.writeValueAsString(new Envelope(scope.schema(), scope, entry)),
-                    Duration.ofSeconds(ttl(scope)));
+                    Duration.ofSeconds(ttl(scope,changedMs)));
         } catch (Exception unavailable) {
             event("write_error");
         }
     }
 
     /** 抖动仅缩短有效期，不延长配置的最大过期时间。 */
-    private long ttl(Scope scope) {
+    private long ttl(Scope scope,long changedMs) {
         long limit = props.getCache().getRecTtlSeconds();
+        if(changedMs>0 && changedMs>=System.currentTimeMillis()-300000L) {
+            limit=Math.min(limit,props.getCache().getActiveTtlSeconds());
+        }
         return scope.schema() == 2 ? limit : limit - java.util.concurrent.ThreadLocalRandom.current().nextLong(limit / 5 + 1);
     }
 

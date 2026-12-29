@@ -46,6 +46,54 @@ class RecCacheRedisTest {
                 new RecommendItem(id, .5, List.of("HOT"), "ok", "one-use")).toList();
     }
 
+    @Test void newPageIsFreshAndOriginalFlightsNeverShareExposureIds() throws Exception {
+        FeedbackCacheProbe.run(template);
+    }
+    @Test void projectionUpdatesMembersAndGenerationAtomically() {
+        var source=new com.recsys.recengine.filter.ReplicaSeenItemsSource(template);
+        long user=2007,item=Long.MAX_VALUE-2;
+        var projection=new com.recsys.recengine.filter.seen.SeenProjectionService(null,null,template);
+        org.springframework.test.util.ReflectionTestUtils.invokeMethod(projection,"enableGenerations",true);
+        var decoded=new com.recsys.recengine.filter.seen.SeenMessageDecoder.Decoded("POSITIVE",null,user,item);
+        assertTrue(source.generation(user).isEmpty());
+        projection.applyRedis(decoded);
+        var current=source.generation(user).orElseThrow();
+        assertEquals(1,current.members());assertEquals(1,current.generation());
+        for(int i=0;i<6;i++) projection.applyRedis(decoded);
+        assertEquals(current,source.generation(user).orElseThrow());
+        assertTrue(source.intersects(user,List.of(1L,item)).orElseThrow());
+        assertFalse(source.intersects(user,List.of(1L,item-1,3L)).orElseThrow());
+        var scope=new RecCache.Scope(user,"feed",3,null).freeze(current.keyPart(),java.util.Set.of());
+        var cache=new RecCache(template,new ObjectMapper(),props,metrics);
+        cache.put(scope,items(3),"before",current.changedMs());
+        assertTrue(template.getExpire(scope.key())>0 && template.getExpire(scope.key())<=30);
+        long t=System.nanoTime();
+        projection.applyRedis(new com.recsys.recengine.filter.seen.SeenMessageDecoder.Decoded("POSITIVE",null,user,1));
+        long applied=System.nanoTime();
+        var updated=source.generation(user).orElseThrow();
+        assertEquals(2,updated.generation());assertEquals(2,updated.members());
+        assertTrue(source.intersects(user,List.of(1L)).orElseThrow());
+        assertNull(cache.get(new RecCache.Scope(user,"feed",3,null).freeze(updated.keyPart(),java.util.Set.of())));
+        System.out.println("FEEDBACK_REDIS applied_us="+(applied-t)/1000+" visible_after_us="+(System.nanoTime()-applied)/1000);
+        String key=com.recsys.common.constant.RedisKeys.seenItems(user);
+        var meta=com.recsys.common.constant.RedisKeys.seenGeneration(user);
+        for(var entry:java.util.Map.of("generation","-2","members","02","epoch","abc","changed","1.5").entrySet()) {
+            var original=template.opsForHash().get(meta,entry.getKey());
+            template.opsForHash().put(meta,entry.getKey(),entry.getValue());
+            assertTrue(source.generation(user).isEmpty());
+            assertThrows(com.recsys.recengine.filter.seen.SeenRecord.Failure.class,()->projection.applyRedis(
+                    new com.recsys.recengine.filter.seen.SeenMessageDecoder.Decoded("POSITIVE",null,user,9)));
+            assertFalse(template.opsForSet().isMember(key,"9"));
+            template.opsForHash().put(meta,entry.getKey(),original);
+        }
+        template.delete(key);
+        assertTrue(source.generation(user).isEmpty());
+        assertThrows(com.recsys.recengine.filter.seen.SeenRecord.Failure.class,()->projection.applyRedis(decoded));
+        assertFalse(Boolean.TRUE.equals(template.hasKey(key)));
+        template.opsForValue().set(key,"wrong-type");
+        assertTrue(source.intersects(user,List.of(1L)).isEmpty());
+        assertTrue(source.generation(user).isEmpty());
+    }
     @Test void v3SeparatesLateWritesScopesAndVersions() {
         var cache = new RecCache(template, new ObjectMapper(), props, metrics);
         var original = new RecCache.Scope(82, "feed", 3, null);

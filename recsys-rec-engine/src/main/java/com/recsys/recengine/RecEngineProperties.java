@@ -226,6 +226,31 @@ public class RecEngineProperties {
 
     public static class Cache {
         private long recTtlSeconds = 300;
+        private boolean feedbackGenerations;
+        private boolean candidateChecks;
+        private boolean strictFreshness;
+        private int coalesceWaitMs=400;
+        private int activeTtlSeconds=30;
+
+        /** 持久反馈代模式仅用于配置独立缓存命名空间的实例。 */
+        public boolean isFeedbackGenerations(){ return feedbackGenerations; }
+        public void setFeedbackGenerations(boolean value){ feedbackGenerations=value; }
+        /** 仅命中时核对本批物品，可独立于反馈迁移启用。 */
+        public boolean isCandidateChecks(){ return candidateChecks || feedbackGenerations || strictFreshness; }
+        public void setCandidateChecks(boolean value){ candidateChecks=value; }
+        /** 开启时，无法核实反馈不能当作合法空历史。 */
+        public boolean isStrictFreshness(){ return strictFreshness; }
+        public void setStrictFreshness(boolean value){ strictFreshness=value; }
+        public int getCoalesceWaitMs(){ return coalesceWaitMs; }
+        public void setCoalesceWaitMs(int value) {
+            if(value<10 || value>2000) throw new IllegalArgumentException("等待时间须在10至2000毫秒内");
+            coalesceWaitMs=value;
+        }
+        public int getActiveTtlSeconds(){ return activeTtlSeconds; }
+        public void setActiveTtlSeconds(int value) {
+            if(value<1 || value>3600) throw new IllegalArgumentException("活跃用户有效期须在1至3600秒内");
+            activeTtlSeconds=value;
+        }
         private boolean resultEnabled = true;
         private List<Integer> resultSizes = List.of(3, 5, 10, 12);
         private List<String> resultScenes = List.of("feed", "search", "detail-related");

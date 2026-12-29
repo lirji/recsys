@@ -23,6 +23,16 @@ public class SeenItemsFilter {
         this.source = source;
     }
 
+    /** 交付前按本批有限 ID 一次核对。 */
+    public java.util.Optional<Boolean> intersects(long userId,java.util.List<Long> candidates) {
+        if(candidates.isEmpty()) return java.util.Optional.of(false);
+        if(candidates.size()>1000 || candidates.stream().anyMatch(i->i==null || i<1)) return java.util.Optional.empty();
+        return source.intersects(userId,candidates);
+    }
+
+    /** 仅权威或原子副本可以提供本代。 */
+    public java.util.Optional<SeenGeneration> generation(long userId) { return source.generation(userId); }
+
     /** 读失败不可被缓存为空集合。 */
     public java.util.Optional<Set<Long>> snapshot(long userId) {
         return source.snapshot(userId);

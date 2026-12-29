@@ -4,6 +4,16 @@
     <select id="seenItems" resultType="java.lang.Long">
         SELECT DISTINCT item_id FROM user_behavior WHERE user_id=#{userId} AND action IN ('CLICK','LIKE','PLAY','RATING')
     </select>
+    <select id="seenIntersection" resultType="boolean" useCache="false" flushCache="true">
+        SELECT EXISTS(SELECT 1 FROM user_behavior WHERE user_id=#{userId}
+          AND action IN ('CLICK','LIKE','PLAY','RATING') AND item_id IN
+          <foreach collection="ids" item="id" open="(" close=")" separator=",">#{id}</foreach>)
+    </select>
+    <select id="seenGeneration" resultType="com.recsys.recengine.filter.SeenGeneration" useCache="false" flushCache="true">
+        SELECT s.epoch::text AS epoch,coalesce(v.generation,0) AS generation,coalesce(v.members,0) AS members,
+            coalesce(v.changed_ms,0) AS changedMs
+        FROM feedback_v1.source s LEFT JOIN feedback_v1.revision v ON v.user_id=#{userId} WHERE s.singleton
+    </select>
     <select id="positiveBehaviorCount" resultType="long">
         SELECT count(*) FROM user_behavior WHERE user_id=#{userId} AND action IN ('CLICK','LIKE','PLAY','RATING')
     </select>

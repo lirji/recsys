@@ -120,7 +120,11 @@ class EngineInputsPostgresTest {
     }
     @Test void primaryAndDerivedFailuresKeepOriginalOpenFallbacks() {
         primary.execute("ALTER TABLE user_behavior RENAME TO unavailable_behavior");
-        try { assertThat(seen().seenItems(7)).isEmpty(); assertThat(cold().isCold(7)).isFalse(); }
+        try {
+            assertThat(seen().seenItems(7)).isEmpty();
+            assertThat(seen().intersects(7,List.of(1L))).isEmpty();
+            assertThat(cold().isCold(7)).isFalse();
+        }
         finally { primary.execute("ALTER TABLE unavailable_behavior RENAME TO user_behavior"); }
         derived.execute("ALTER TABLE user_embedding RENAME TO unavailable_embedding");
         try { assertThat(cold().isCold(7)).isFalse(); assertThat(scorer().affinity(7,List.of(1L))).isEmpty(); }

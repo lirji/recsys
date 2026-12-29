@@ -17,6 +17,14 @@ public interface SeenItemsSource {
     /** 该用户正反馈(CLICK/LIKE/PLAY/RATING)过的物品 id 集合;失败返回空集(fail-open,不过滤)。 */
     Set<Long> seenItems(long userId);
 
+    /** 只查询有限候选。empty 表示结果未知，不能作为交集为空的证据。 */
+    default java.util.Optional<Boolean> intersects(long userId,java.util.List<Long> candidates) {
+        return snapshot(userId).map(seen->candidates.stream().anyMatch(seen::contains));
+    }
+
+    /** 读取已提交反馈代。没有部署该能力时不得推断版本。 */
+    default java.util.Optional<SeenGeneration> generation(long userId) { return java.util.Optional.empty(); }
+
     /** 只有可区分来源故障与有效空集的实现才能参与版本缓存。 */
     default java.util.Optional<Set<Long>> snapshot(long userId) {
         return java.util.Optional.empty();
