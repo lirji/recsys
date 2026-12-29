@@ -254,3 +254,20 @@ mvn -pl recsys-rec-engine -am test -Dtest=LocalIndexesIT -Dsurefire.failIfNoSpec
 - 评分统计覆盖截点内所有记录。只有 4～5 星进入热榜和协同计算，每用户截取最新 500 个不同物品，同秒按原行号倒序。IUF、IIF、Swing 的默认参数与原作业一致，每个索引保留前 50 项。Swing 按完整用户号去重，避免算术合并两个编号时冲突。
 - IDF 使用冻结标题和首分类，按 PostgreSQL english 词干在多少篇不同文档出现计算，保留原词别名。键内每条分数和词权均需核对，同时校验数量、TTL 和确定性摘要。单机 Redis 在同一脚本内检查旧指针、建造标记及所有预期键，再写清单和指针。仅用于当前规模的小批次，不在在线 Redis 执行全库扫描。
 - 本地 100,836 条评分生成 9,724 组物品特征、610 组用户特征、6,298 个热榜物品、6,191 个 i2i、609 个 u2u、3,629 个 Swing 倒排。9,742 篇文档对应 8,397 组词干、11,766 个兼容词项。只读全量重算一致，内容摘要 `de9c66aed8d38c3111a598ff695930eb2084d3d2f2d0935126c46c3c36c00ec8`。注入截点外评分、稀疏分区、过期发布条件、错误类型、分数篡改和旧键污染，分别验证拒绝、指针不动及读方隔离。
+
+<a id="rank-admission"></a>
+
+## 多实例准入与镜像核对 · 2026-12-30
+
+依次在独立实验库执行 V001 与 [V002](../../../recsys-rec-engine/src/main/resources/db/experiment-version/V002__rank_admission.sql)。在同一范围配置唯一有效的接流批次、成员名、心跳间隔和只读特征代。从规则基线初始化，确认全部成员升级后才启用实验命令。已有 ONNX 实验须先按原流程退回规则基线，避免没有历史绑定就强行迁入。成员名和实例启动号同时核对，失效旧进程在观察期内会阻止新晋级。
+
+- 使用 [独立参考脚本](../../../scripts/check_local_serving.py) 的 `--project`、`--export`、`--feature-release` 与 `--feature-manifest` 导出新隔离目录。最后一项是从固定代读取的一行特征清单文件。启用向量时另传 `--vector-version`。脚本只生成本地验收材料，运行方另行固定模型清单与参考文件的摘要。Compose 原配置加 [排序挂载](../../../docker/compose.rank-bundle.yml)、[准入](../../../docker/compose.model-admission.yml)。按需加 [向量和召回挂载](../../../docker/compose.published-recall.yml)。覆盖文件不打开命令、采集和生产流量。
+- 复用实验心跳，从在线读取器取指定候选和五维特征，每个实例以真实会话重算独立参考分，误差上限 1e-5。模型、向量、目录、数据、范围、清单、探针和特征代冲突均不予准入。缺员、过期、额外进程、同名双启动、部分模型失败时拒绝新 ONNX 臂，保留原号回执。新版本与依据同事务提交。退回 ONNX 版本须匹配原绑定，退回规则无模型依赖。保留旧库、旧目录及上一版应用用于整体恢复。
+- 只读 GET `/api/console/readiness` 经网关到引擎，当前支持 host=rec-engine、strategy=onnx、可选 asOf 为 UTC 毫秒。沿用边缘管理员及实时 experiment/current/view 权限，读取记审计，按范围显示当前或历史批次成员、最近成功时间、版本摘要和缺失原因。无期望成员时覆盖率为空。未启用版本与准入开关不注册此接口。
+- [双实例验收](../../../recsys-rec-engine/src/test/java/com/recsys/recengine/experiment/LocalRankAdmissionIT.java) 使用本次导出的 PROBE_BUNDLE、PROBE_MANIFEST、PROBE_REFERENCE_SHA256、PROBE_FEATURE_RELEASE 和隔离 Redis，独立实验库由测试创建。两套 Spring 上下文各自加载模型，五个固定分类由夹具提供，权限边界用替身。分别验证只读 403、缺席 409、两实例均一致后成功。该结果不覆盖真实组织、外部目录访问或跨主机网络。
+
+### 镜像与工作流
+
+- 源码 CI 标记构建开始时间，严格核对两个排序套件中的指定推理和失败用例、实际执行及零跳过。镜像构建目标 prebuilt 只复制本次已检 JAR，复用默认镜像的运行层。通过 `scripts/verify-serving-bundle.py --image "$IMAGE_ID" --directory "$RANK_BUNDLE_DIR" --sha256 "$RANK_BUNDLE_SHA256" --build-start "$MARKER"` 验收。镜像 ID 必须来自本地构建，默认用户必须为 appuser 或 1001。关闭网络，根文件系统和挂载只读，JNI 临时目录单独提供。
+- GitHub 发布的规则模式只验隔离夹具。指定仓库变量 RECSYS_RELEASE_RANK_MODE=onnx 时还需 RECSYS_RANK_SOURCE_TAG 和 RECSYS_RANK_BUNDLE_SHA256，来源为同仓已批准的独立 Release 中 manifest.json、model.onnx、feature_order.json。缺配置、模式冲突、报告过旧、跳过测试、错误挂载及摘要不符均在推送引擎镜像前失败。扫描与最终标签使用同一构建 ID。发布工作流仅修改和静态核对，未触发远端发布。
+- 干净打包通过 32 项网关、排序、实验与实际索引测试。独立 JAR 和本地 arm64 镜像实际加载排序模型 `ddbce0eefd07c51809b637fb70bc9c16bdcc80653eb6ea9f85a0e434dba33795`，另外核对隔离夹具、错误摘要和旧报告拒绝。Compose 覆盖文件通过配置解析。未启用任何共享库迁移或生产切换。

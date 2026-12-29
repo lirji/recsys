@@ -30,10 +30,15 @@ jobs:
       # + verify 阶段触发 JaCoCo 契约类覆盖率门槛(契约编码器覆盖率跌破 50% 即失败)。
       # ubuntu runner 自带 Docker,E2 的 Testcontainers 集成测试可直接运行。
       - name: Build, test & coverage gate
-        run: mvn -B -e clean verify
+        run: |
+          touch "$RUNNER_TEMP/engine-build-start"
+          mvn -B -e clean verify
 
       - name: Verify isolated ONNX inference in packaged engine
-        run: python3 scripts/verify-serving-bundle.py --jar recsys-rec-engine/target/recsys-rec-engine-*.jar --ci-fixture
+        run: |
+          python3 scripts/verify-serving-bundle.py --jar recsys-rec-engine/target/recsys-rec-engine-*.jar \
+            --ci-fixture --build-start "$RUNNER_TEMP/engine-build-start"
+          python3 scripts/test_serving_release.py
 
       # ONNX 必须是单文件自包含,否则在线从 classpath 加载缺权重而崩。
       - name: ONNX self-contained check

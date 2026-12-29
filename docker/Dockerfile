@@ -1,8 +1,27 @@
 # 参数化多模块镜像(E4)。一个 Dockerfile 服务所有 Spring Boot [app]:
 #   docker build --build-arg MODULE=recsys-rec-engine --build-arg PORT=8081 -t recsys/rec-engine .
 #   docker build --build-arg MODULE=recsys-advertiser  --build-arg PORT=8083 -t recsys/advertiser .
-# 说明:多模块 reactor 用 `-pl <module> -am` 只构建目标模块及其依赖;ONNX 模型作为资源已打进 fat jar。
+# 说明:多模块 reactor 用 `-pl <module> -am` 只构建目标模块及其依赖;业务模型由单独核准的只读目录提供。
 # 注:recsys-streaming(Flink)需额外 --add-opens,走 run-streaming.sh,不在本镜像范围。
+
+# ---------- 运行阶段 ----------
+FROM eclipse-temurin:21-jre AS runtime
+ARG PORT=8080
+WORKDIR /app
+# 非 root 运行。-r 系统账户默认不建 home,但 Nacos 客户端 logback 会往 ${user.home}/logs/nacos/ 写日志,
+# 目录不存在会让 Spring Boot 判 logback 配置错误致命而启动失败 → 显式建可写 home + logs 目录并授权给 uid 1001。
+RUN useradd -r -u 1001 appuser \
+    && mkdir -p /home/appuser/logs \
+    && chown -R 1001 /home/appuser
+ENV JAVA_OPTS="" SERVER_PORT=${PORT}
+EXPOSE ${PORT}
+USER appuser
+# k8s readiness/liveness 探针打 /actuator/health/{readiness,liveness}
+ENTRYPOINT ["sh", "-c", "exec java $JAVA_OPTS -jar /app/app.jar"]
+
+# 受控发布和隔离验证从已验收 JAR 构建，使用与正常构建完全相同的非 root 运行层。
+FROM runtime AS prebuilt
+COPY app.jar /app/app.jar
 
 # ---------- 构建阶段 ----------
 FROM maven:3.9-eclipse-temurin-21 AS build
@@ -11,6 +30,7 @@ WORKDIR /build
 COPY pom.xml ./
 COPY recsys-common/pom.xml recsys-common/
 COPY recsys-platform/pom.xml recsys-platform/
+COPY recsys-persistence/pom.xml recsys-persistence/
 COPY recsys-ad-common/pom.xml recsys-ad-common/
 COPY recsys-proto/pom.xml recsys-proto/
 COPY recsys-gateway/pom.xml recsys-gateway/
@@ -38,18 +58,5 @@ COPY . .
 RUN mvn -B -q -pl ${MODULE} -am -DskipTests package \
     && cp ${MODULE}/target/${MODULE}-*.jar /build/app.jar
 
-# ---------- 运行阶段 ----------
-FROM eclipse-temurin:21-jre
-ARG PORT=8080
-WORKDIR /app
-# 非 root 运行。-r 系统账户默认不建 home,但 Nacos 客户端 logback 会往 ${user.home}/logs/nacos/ 写日志,
-# 目录不存在会让 Spring Boot 判 logback 配置错误致命而启动失败 → 显式建可写 home + logs 目录并授权给 uid 1001。
-RUN useradd -r -u 1001 appuser \
-    && mkdir -p /home/appuser/logs \
-    && chown -R 1001 /home/appuser
-COPY --from=build /build/app.jar app.jar
-ENV JAVA_OPTS="" SERVER_PORT=${PORT}
-EXPOSE ${PORT}
-USER appuser
-# k8s readiness/liveness 探针打 /actuator/health/{readiness,liveness}
-ENTRYPOINT ["sh", "-c", "java $JAVA_OPTS -jar /app/app.jar"]
+FROM runtime AS application
+COPY --from=build /build/app.jar /app/app.jar

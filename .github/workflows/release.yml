@@ -36,35 +36,93 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
+      # 引擎使用本轮干净构建的同一份 JAR，严禁把业务模型放入构建上下文或上传缓存。
+      - uses: actions/setup-java@v4
+        if: matrix.module == 'recsys-rec-engine'
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - name: Build the engine and require fresh inference tests
+        if: matrix.module == 'recsys-rec-engine'
+        run: |
+          touch "$RUNNER_TEMP/engine-build-start"
+          mvn -B -pl recsys-rec-engine -am clean package \
+            -Dtest=RankEvidenceTest,ServingBundleTest,ExperimentVersionPostgresTest \
+            -Dsurefire.failIfNoSpecifiedTests=false
+          mkdir .release-engine
+          cp recsys-rec-engine/target/recsys-rec-engine-*.jar .release-engine/app.jar
+
+      - name: Build local candidate
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.module == 'recsys-rec-engine' && '.release-engine' || '.' }}
+          file: docker/Dockerfile
+          target: ${{ matrix.module == 'recsys-rec-engine' && 'prebuilt' || 'application' }}
+          build-args: |
+            MODULE=${{ matrix.module }}
+            PORT=${{ matrix.port }}
+          load: true
+          push: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Verify the exact engine image with its runtime user
+        if: matrix.module == 'recsys-rec-engine'
+        env:
+          IMAGE: ${{ steps.build.outputs.imageid }}
+          MODE: ${{ vars.RECSYS_RELEASE_RANK_MODE || 'rule' }}
+          SOURCE_TAG: ${{ vars.RECSYS_RANK_SOURCE_TAG }}
+          PIN: ${{ vars.RECSYS_RANK_BUNDLE_SHA256 }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          check=(python3 scripts/verify-serving-bundle.py --image "$IMAGE" --build-start "$RUNNER_TEMP/engine-build-start")
+          "${check[@]}" --ci-fixture
+          case "$MODE" in
+            rule)
+              [[ -z "$SOURCE_TAG" && -z "$PIN" ]]
+              echo "Rule-only image. No business model was verified." >> "$GITHUB_STEP_SUMMARY"
+              ;;
+            onnx)
+              [[ "$SOURCE_TAG" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$ && "$PIN" =~ ^[a-f0-9]{64}$ ]]
+              dir="$RUNNER_TEMP/approved-rank"
+              mkdir -p "$dir/model"
+              gh release download "$SOURCE_TAG" -R "$GITHUB_REPOSITORY" -D "$dir" -p manifest.json
+              gh release download "$SOURCE_TAG" -R "$GITHUB_REPOSITORY" -D "$dir/model" -p model.onnx -p feature_order.json
+              "${check[@]}" --directory "$dir" --sha256 "$PIN"
+              echo "Verified engine $IMAGE with rank manifest $PIN" >> "$GITHUB_STEP_SUMMARY"
+              ;;
+            *) exit 1 ;;
+          esac
+
+      # 沿用项目扫描策略。验证和扫描都针对本地 ID，成功之后才打远端标签。
+      - name: Trivy image scan
+        uses: aquasecurity/trivy-action@v0.24.0
+        with:
+          image-ref: ${{ steps.build.outputs.imageid }}
+          format: table
+          exit-code: '0'
+          ignore-unfixed: true
+          severity: 'CRITICAL,HIGH'
+
       - name: Log in to GHCR
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Build & push image
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: docker/Dockerfile
-          build-args: |
-            MODULE=${{ matrix.module }}
-            PORT=${{ matrix.port }}
-          tags: |
-            ghcr.io/${{ github.repository }}/${{ matrix.module }}:${{ github.ref_name }}
-            ghcr.io/${{ github.repository }}/${{ matrix.module }}:latest
-          push: true
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-
-      # 镜像漏洞扫描。教学默认 exit-code=0(报告不阻断,避免基础镜像常驻 CVE 卡发布);
-      # 生产改 exit-code=1 + severity=CRITICAL,HIGH 即成硬门槛。
-      - name: Trivy image scan
-        uses: aquasecurity/trivy-action@v0.24.0
-        with:
-          image-ref: ghcr.io/${{ github.repository }}/${{ matrix.module }}:${{ github.ref_name }}
-          format: table
-          exit-code: '0'
-          ignore-unfixed: true
-          severity: 'CRITICAL,HIGH'
+      - name: Publish the verified local image without rebuilding
+        env:
+          IMAGE: ${{ steps.build.outputs.imageid }}
+          REPO: ghcr.io/${{ github.repository }}/${{ matrix.module }}
+          VERSION: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,127}$ ]]
+          [[ "$(docker image inspect --format '{{.Id}}' "$IMAGE")" == "$IMAGE" ]]
+          for tag in "$VERSION" latest; do
+            docker tag "$IMAGE" "$REPO:$tag"
+            docker push "$REPO:$tag"
+          done

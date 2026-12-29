@@ -14,3 +14,7 @@ scratchpad/
 # 大模型权重(BGE 等)不入镜像;排序 ONNX 作为 resources 会随 mvn package 打进 jar
 **/models/
 *.log
+# 运行时配置由编排层提供，本地凭据不可进入构建缓存
+**/.env
+**/.env.*
+**/*.env

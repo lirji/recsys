@@ -20,7 +20,8 @@
 
 |范围|当前可复现|仍待完成|
 |---|---|---|
-|01～06、09、33、47|[本地文件和版本](SERVING.md#local-checks)可复现实际打分、隔离导入、[特征与协同索引核对](SERVING.md#cf-release)、[全量 BGE 续建及四路实际召回](SERVING.md#published-indexes)|生产向量与索引切换、多实例版本准入、质量告警与特征目录|
+|01～06、09、33、47|[本地文件和版本](SERVING.md#local-checks)可复现实际打分、隔离导入、[特征与协同索引核对](SERVING.md#cf-release)、[全量 BGE 续建及四路实际召回](SERVING.md#published-indexes)|生产向量与索引切换、质量告警与特征目录|
+|01、02、09、20|[双实例实际打分与只读镜像](SERVING.md#rank-admission)覆盖成员变更、拒绝、回退、历史查询和新报告检查|独立环境跨进程准入与受控发布工作流验收|
 |07、24～29、31|[反馈、缓存与调试](QUALITY.md#integrated-checks)覆盖近期种子、已看变化、诊断对照、超时和拒绝。[冻结点击与训练](QUALITY.md#frozen-feedback)统一归因|全链路反馈代、正式可见来源联调、全部调试入口、混合负载与资金未决回查|
 |08|[冷启动目录门槛](SERVING.md#cold-readiness)区分空池、依赖异常、超时和成功，强制模式失败可恢复。[两个容量窗口](SERVING.md#capacity-pair)各 600 次满额|并行压力下单路故障和尾延迟、峰值和停压恢复|
 |10、11、23|[本地广告输入核对](INTEGRATION.md#local-ad-inference)验证 DFM 和 Uplift 数值输出|冻结来源、训练准入、真实分组与独立效果验证|
