@@ -23,6 +23,12 @@ public class CatalogRuntimeConfiguration {
     @Bean public InitializingBean catalogSwitchGuard(CatalogProperties p,Environment env) {
         return ()->{
             if(p.any() && !p.enabled())throw new IllegalStateException("目录子开关需要enabled");
+            // 仅开启分页时也要禁止输出搜索词、授权范围及查询参数。
+            if (p.enabled() || env.getProperty("recsys.ad.catalog.pages-enabled", Boolean.class, false)) {
+                var logging=org.springframework.boot.logging.LoggingSystem.get(getClass().getClassLoader());
+                logging.setLogLevel("ShardingSphere-SQL",org.springframework.boot.logging.LogLevel.OFF);
+                logging.setLogLevel("com.recsys.advertiser.persistence.mapper",org.springframework.boot.logging.LogLevel.OFF);
+            }
             if(!p.enabled())return;
             if(!"jdbc:shardingsphere:classpath:sharding-catalog-reliable.yaml?placeholder-type=environment".equals(env.getProperty("spring.datasource.url")))
                 throw new IllegalStateException("可靠目录必须选择显式可靠分片资源");
@@ -30,10 +36,6 @@ public class CatalogRuntimeConfiguration {
             if(p.sourceId()==null || p.writerName()==null || p.writerName().isBlank() || p.writerName().length()>100
                     || p.writerId()==null || p.writerId()<0 || p.writerId()>1023
                     || !p.writerId().toString().equals(env.getProperty("CATALOG_WRITER_ID")))throw new IllegalStateException("可靠目录需要显式源和唯一writer登记");
-            // 除profile关闭实际SQL外，禁止MyBatis调试参数输出；默认关闭路径不会执行此日志变更。
-            var logging=org.springframework.boot.logging.LoggingSystem.get(getClass().getClassLoader());
-            logging.setLogLevel("ShardingSphere-SQL",org.springframework.boot.logging.LogLevel.OFF);
-            logging.setLogLevel("com.recsys.advertiser.persistence.mapper",org.springframework.boot.logging.LogLevel.OFF);
         };
     }
 

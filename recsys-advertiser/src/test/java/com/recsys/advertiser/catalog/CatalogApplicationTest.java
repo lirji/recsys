@@ -24,6 +24,30 @@ class CatalogApplicationTest {
     @Container static final GenericContainer<?> REDIS=CatalogInitializationTest.REDIS;
     @TempDir(cleanup=org.junit.jupiter.api.io.CleanupMode.NEVER) Path directory;
     CatalogInitializationTest fixture;
+    private com.sun.net.httpserver.HttpServer authorization;
+
+    /** 独占回环判权替身只验证协议接线；真实权限验收通过覆盖地址访问独立权限服务。 */
+    private String localAuthorization() throws Exception {
+        if (authorization == null) {
+            authorization = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+            authorization.createContext("/v1/", exchange -> {
+                try (exchange) {
+                    exchange.getRequestBody().readAllBytes();
+                    String response = switch (exchange.getRequestURI().getPath()) {
+                        case "/v1/check" -> "{\"allowed\":true}";
+                        case "/v1/relationships" -> "{\"token\":\"fixture\"}";
+                        default -> "{}";
+                    };
+                    byte[] bytes = response.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                    exchange.sendResponseHeaders(200, bytes.length);
+                    exchange.getResponseBody().write(bytes);
+                }
+            });
+            authorization.start();
+        }
+        return "http://127.0.0.1:" + authorization.getAddress().getPort();
+    }
+
     final List<Process> children=new ArrayList<>();
     final String secret=UUID.randomUUID().toString();
     final HttpClient http=HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
@@ -39,6 +63,7 @@ class CatalogApplicationTest {
     }
     @AfterEach void stopChildren() throws Exception {
         for(var child:children)if(child.isAlive()){child.destroy();if(!child.waitFor(10,TimeUnit.SECONDS)){child.destroyForcibly();assertThat(child.waitFor(10,TimeUnit.SECONDS)).isTrue();}}
+        if (authorization != null) authorization.stop(0);
         fixture.closeReader();
     }
     @AfterAll static void closeFixture() throws Exception {CatalogInitializationTest.closeFixture();}
@@ -60,11 +85,14 @@ class CatalogApplicationTest {
         env.put("PG_JDBC_URL",PG0.getJdbcUrl());env.put("PG_DS1_JDBC_URL",PG1.getJdbcUrl());env.put("PG_USER",PG0.getUsername());env.put("PG_PASSWORD",PG0.getPassword());
         env.put("PG_HOST",PG0.getHost());env.put("PG_PORT",PG0.getMappedPort(5432).toString());env.put("PG_DB",PG0.getDatabaseName());
         env.put("REDIS_HOST",REDIS.getHost());env.put("REDIS_PORT",REDIS.getMappedPort(6379).toString());env.put("KAFKA_SERVERS",KAFKA.bootstrap());
-        env.put("NACOS_DISCOVERY","false");env.put("RECSYS_AUTHZ_MODE","disabled");env.put("RECSYS_SECURITY_ENABLED","true");env.put("RECSYS_INTERNAL_SECRET",secret);
+        env.put("NACOS_DISCOVERY","false");env.put("RECSYS_AUTHZ_MODE","enforce");env.put("RECSYS_SECURITY_ENABLED","true");env.put("RECSYS_INTERNAL_SECRET",secret);
         env.put("ADVERTISER_SHARDING_RESOURCE","sharding-catalog-reliable.yaml");env.put("AD_CATALOG_RELIABLE","true");env.put("AD_CATALOG_ADMISSION",Boolean.toString(admission));
         env.put("AD_CATALOG_WORKER",Boolean.toString(worker));env.put("AD_CATALOG_RELAY",Boolean.toString(relay));env.put("AD_CATALOG_RECOVERY",Boolean.toString(recovery));
         env.put("AD_CATALOG_SOURCE_ID",SOURCE.toString());env.put("AD_CATALOG_WRITER_NAME",name);env.put("CATALOG_WRITER_ID",name.equals("http-a")?"8":"9");env.put("AD_CATALOG_PUBLISH","false");
         env.put("CATALOG_FIXTURE_READY",ready.toString());
+        env.put("AD_CATALOG_STRICT_HEADERS",overrides.getOrDefault("AD_CATALOG_RELIABLE","true"));
+        env.put("RECSYS_INTEGRATION_SCOPE","catalog-fixture");
+        if (!overrides.containsKey("AUTHZ_SERVER_URL")) env.put("AUTHZ_SERVER_URL",localAuthorization());
         env.putAll(overrides);
         var process=builder.redirectErrorStream(true).redirectOutput(log.toFile()).start();children.add(process);
         long deadline=System.nanoTime()+Duration.ofSeconds(75).toNanos();
@@ -77,7 +105,7 @@ class CatalogApplicationTest {
     }
     HttpResponse<String> call(Running app,String method,String path,String body,String actor,String role,UUID command,long owner) throws Exception {
         var builder=HttpRequest.newBuilder(URI.create("http://127.0.0.1:"+app.port()+path)).timeout(Duration.ofSeconds(12)).header("Content-Type","application/json");
-        if(actor!=null)builder.header("X-Internal-Auth",InternalToken.mint(actor,role,"catalog-test",120,Instant.now().getEpochSecond(),secret));
+        if(actor!=null)builder.header("X-Internal-Auth",InternalToken.mint(actor,role,"edge",120,Instant.now().getEpochSecond(),secret));
         if(command!=null){builder.header(CatalogWriteRouter.COMMAND_HEADER,command.toString());if(!path.equals("/api/advertiser"))builder.header(CatalogWriteRouter.OWNER_HEADER,Long.toString(owner));}
         return http.send(builder.method(method,body==null?HttpRequest.BodyPublishers.noBody():HttpRequest.BodyPublishers.ofString(body)).build(),HttpResponse.BodyHandlers.ofString());
     }
@@ -87,9 +115,15 @@ class CatalogApplicationTest {
         String path="/api/advertiser/ad/102";UUID command=UUID.randomUUID();String body="{\"title\":\"catalog-sensitive-title-9a53\"}";
         assertThat(call(app,"PUT",path,body,null,null,command).statusCode()).isEqualTo(401);
         assertThat(call(app,"PUT",path,body,"viewer","USER",command).statusCode()).isEqualTo(403);
+        var preflight=call(app,"GET","/api/advertiser/catalog-capabilities",null,"owner","ADVERTISER",null);
+        assertThat(preflight.statusCode()).as(preflight.body()).isEqualTo(200);
+        var result=fixture.object.readTree(preflight.body());
+        for (String flag:List.of("strictHeaders","admission","reliable")) assertThat(result.path(flag).asBoolean()).isTrue();
         var response=call(app,"PUT",path,body,"owner","ADVERTISER",command);assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
         assertThat(response.headers().firstValue(CatalogWriteRouter.COMMAND_HEADER)).hasValue(command.toString());
         assertThat(call(app,"PUT",path,body,"owner","ADVERTISER",command).body()).isEqualTo(response.body());
+        assertThat(response.headers().firstValue(CatalogWriteRouter.OWNER_HEADER)).hasValue("1");
+        assertThat(call(app,"PUT",path,body,"another","ADVERTISER",command).statusCode()).isEqualTo(409);
         var query=call(app,"GET","/api/advertiser/1/catalog-commands/"+command,null,"owner","ADVERTISER",null);
         assertThat(query.statusCode()).isEqualTo(200);var state=fixture.object.readTree(query.body());assertThat(state.get("state").asText()).isEqualTo("COMPLETED");
         assertThat(state.at("/summary/steps/items").size()).isEqualTo(3);assertThat(state.at("/summary/events/items").size()).isOne();
@@ -160,6 +194,8 @@ class CatalogApplicationTest {
         var app=start("http-a",false,false,false,false,Map.of("PG_JDBC_URL",sources.get(0).getUrl(),"PG_DS1_JDBC_URL",sources.get(1).getUrl(),"PG_DB",database,
                 "AD_CATALOG_RELIABLE","false","ADVERTISER_SHARDING_RESOURCE","sharding.yaml"));
         for(String bean:List.of("routers","workers","publishers","initializers"))assertThat(app.state().get(bean).intValue()).isZero();
+        assertThat(call(app,"POST","/api/advertiser","{\"name\":\"blocked\",\"dailyBudget\":15}","owner","ADVERTISER",UUID.randomUUID()).statusCode()).isEqualTo(503);
+        for(var ds:sources)assertThat(new org.springframework.jdbc.core.JdbcTemplate(ds).queryForObject("SELECT count(*) FROM advertiser",Integer.class)).isZero();
         var response=call(app,"POST","/api/advertiser","{\"name\":\"旧模式\",\"dailyBudget\":15}","owner","ADVERTISER",null);
         assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
         long owner=fixture.object.readTree(response.body()).get("advertiserId").longValue();
@@ -382,6 +418,7 @@ class CatalogApplicationTest {
     }
 
     @Test void killedInitializationJvmAfterOnePhysicalQuiesceResumesOnlyOriginalIdAndPublishesBaseline() throws Exception {
+        if (authorization != null) authorization.stop(0);
         fixture.closeReader();fixture.prepare();UUID id=fixture.id;
         var first=start("http-a",false,false,false,true,Map.of("CATALOG_FIXTURE_INITIALIZE",id.toString(),"CATALOG_FIXTURE_INITIALIZE_MODE","quiesce-first"));
         assertThat(fixture.local.binding(0).mode()).isEqualTo("QUIESCED");assertThat(fixture.local.binding(1).mode()).isEqualTo("LEGACY");

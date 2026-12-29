@@ -67,6 +67,9 @@ recsys:
     mode: ${RECSYS_AUTHZ_MODE:disabled}
   ad:
     catalog:
+      # 全部写节点和网关执行严格协议后才能显式打开。分页无需开放写入。
+      strict-headers: ${AD_CATALOG_STRICT_HEADERS:false}
+      pages-enabled: ${AD_CATALOG_PAGES:false}
       # 是否发布广告目录事件(P1b)。默认关:与 bidword:inv 同步维护并行的双写过渡,开了才发 Kafka。
       publish-events: ${AD_CATALOG_PUBLISH:false}
       reliability:

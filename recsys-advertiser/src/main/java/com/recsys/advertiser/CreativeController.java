@@ -61,6 +61,6 @@ public class CreativeController {
     public ResponseEntity<Map<String, Object>> delete(@PathVariable long id) {
         if(catalog!=null)catalog.execute(new CatalogMutation(Kind.CREATIVE_DELETE,id,null,null,null,null,null,null,null),null,Object.class);
         else service.deleteCreative(id);
-        return ResponseEntity.ok(Map.of("ok", true, "creativeId", id));
+        return ResponseEntity.ok(Map.of("ok", true, "creativeId", id, "creativeIdText", Long.toString(id)));
     }
 }

@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.recsys.advertiser.persistence.mapper.primary.AdvertiserSearchMapper">
+    <sql id="keys">
+        <foreach collection="ids" item="member" open="(" separator="," close=")">#{member}</foreach>
+    </sql>
+    <select id="advertisers" resultMap="com.recsys.advertiser.persistence.mapper.primary.AdvertiserMapper.advertiser" timeout="2">
+        SELECT advertiser_id,name,COALESCE(daily_budget,0) AS daily_budget,status,
+               NULL AS spent_today,NULL AS remaining_budget
+        FROM advertiser WHERE advertiser_id IN <include refid="keys"/>
+        <if test="filter.status != null">AND status=#{filter.status}</if>
+        <if test="filter.query != null">
+            AND (strpos(name,#{filter.query}) > 0
+                 <if test="filter.id != null">OR advertiser_id=#{filter.id}</if>)
+        </if>
+        ORDER BY advertiser_id LIMIT 5001
+    </select>
+    <select id="ads" resultMap="com.recsys.advertiser.persistence.mapper.primary.AdvertiserMapper.ad" timeout="2">
+        SELECT ad_id,advertiser_id,COALESCE(item_id,0) AS item_id,title,landing_url,
+               COALESCE(quality_score,0) AS quality_score,status,review_status,optimization_type,target_cpa,
+               audience_id,false AS has_embedding,review_reason FROM ad WHERE advertiser_id=#{owner}
+        <if test="ids != null">AND ad_id IN <include refid="keys"/></if>
+        <if test="filter.status != null">AND status=#{filter.status}</if>
+        <if test="filter.query != null">
+            AND (strpos(title,#{filter.query}) > 0
+                 <if test="filter.id != null">OR ad_id=#{filter.id}</if>)
+        </if>
+        <choose>
+            <when test="filter.review == 'unknown'">
+                AND (review_status IS NULL OR review_status NOT IN ('approved','pending_review','rejected'))
+            </when>
+            <when test="filter.review != null">AND review_status=#{filter.review}</when>
+        </choose>
+        ORDER BY ad_id LIMIT 5001
+    </select>
+    <select id="words" resultMap="com.recsys.advertiser.persistence.mapper.primary.AdvertiserMapper.bidword" timeout="2">
+        SELECT id,ad_id,keyword,match_type,COALESCE(bid,0) AS bid,bid_mode
+        FROM bidword WHERE ad_id IN <include refid="keys"/> ORDER BY id LIMIT 10241
+    </select>
+    <select id="creatives" resultMap="com.recsys.advertiser.persistence.mapper.primary.AdvertiserMapper.creative" timeout="2">
+        SELECT creative_id,ad_id,title,landing_url,status
+        FROM ad_creative WHERE ad_id IN <include refid="keys"/> ORDER BY creative_id LIMIT 10241
+    </select>
+</mapper>

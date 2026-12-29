@@ -53,7 +53,7 @@ public final class CatalogWriteRouter {
         var original=commands.find(key);
         if(original!=null) {
             Request saved=json.decode(original.requestBytes(),Request.class);
-            if(!json.tree(saved.mutation()).equals(json.tree(mutation)) || root && !original.actor().equals(actor))throw publicFailure(Failure.CONFLICT);
+            if(!json.tree(saved.mutation()).equals(json.tree(mutation)) || !original.actor().equals(actor))throw publicFailure(Failure.CONFLICT);
         } else {
             if(!admission)throw publicFailure(Failure.NOT_READY);
             if(root)CatalogBusinessPolicy.requireNewRoot(mutation.advertiser());
@@ -69,11 +69,12 @@ public final class CatalogWriteRouter {
             var submission=new Submission(key,kind,json.encode(request),actor,"HTTP_"+mutation.kind());
             original=root?commands.admitRoot(submission):commands.admit(submission);
         }
-        if(web.getResponse()!=null && original.advertiserId()!=null)web.getResponse().setHeader(OWNER_HEADER,original.advertiserId().toString());
         try {
             if(State.REJECTED.name().equals(original.state()))throw failure(Failure.valueOf(original.errorType()));
             var result=original.completed()?original:service.advanceHttp(key);
             if(result==null || !result.completed())throw failure(Failure.RESULT_UNKNOWN);
+            if(web.getResponse()!=null && result.advertiserId()!=null)
+                web.getResponse().setHeader(OWNER_HEADER,result.advertiserId().toString());
             return json.decode(result.resultBytes(),resultType);
         } catch(CatalogException error){throw publicFailure(error.failure());}
         catch(ResponseStatusException error){throw error;}

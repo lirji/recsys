@@ -74,7 +74,7 @@ public final class CatalogRealAuthzAcceptance {
             assertThat(app.call(runtime,"PUT","/api/advertiser/ad/102","{\"title\":\"不允许view代edit\"}","reviewer","ADVERTISER",UUID.randomUUID()).statusCode()).isEqualTo(403);
             assertThat(app.call(runtime,"PUT","/api/advertiser/1","{\"name\":\"不允许edit代manage\"}","editor","ADVERTISER",UUID.randomUUID()).statusCode()).isEqualTo(403);
             assertThat(app.call(runtime,"PUT","/api/advertiser/ad/102","{\"title\":\"不能仅靠ADMIN\"}","stranger","ADMIN",UUID.randomUUID()).statusCode()).isEqualTo(403);
-            assertThat(app.call(runtime,"POST","/api/advertiser/ad/102/review?decision=approve",null,"reviewer","ADVERTISER",null).statusCode()).isEqualTo(200);
+            assertThat(app.call(runtime,"POST","/api/advertiser/ad/102/review?decision=approve",null,"reviewer","ADVERTISER",UUID.randomUUID()).statusCode()).isEqualTo(200);
             assertThat(app.call(runtime,"PUT","/api/advertiser/1","{\"name\":\"真实manage\",\"dailyBudget\":20}","owner","ADVERTISER",UUID.randomUUID()).statusCode()).isEqualTo(200);
             }
             UUID create=UUID.randomUUID();String body="{\"name\":\"原actor开户\",\"dailyBudget\":10}";dropRelationships.set(true);
@@ -88,7 +88,7 @@ public final class CatalogRealAuthzAcceptance {
             long owner=JSON.readTree(resumed.body()).get("advertiserId").longValue();assertThat(owner).isEqualTo(command.advertiserId());
             relations(List.of(relation("platform","recsys","admin","user","creator","DELETE")));
             assertThat(fullCheck("creator","manage","advertiser",Long.toString(owner))).isTrue();
-            assertThat(app.call(runtime,"PUT","/api/advertiser/"+owner,"{\"name\":\"原actor仍是owner\"}","creator","ADVERTISER",null).statusCode()).isEqualTo(200);
+            assertThat(app.call(runtime,"PUT","/api/advertiser/"+owner,"{\"name\":\"原actor仍是owner\"}","creator","ADVERTISER",UUID.randomUUID(),owner).statusCode()).isEqualTo(200);
             if(!rootOnly) {
             UUID delete=UUID.randomUUID();assertThat(app.call(runtime,"DELETE","/api/advertiser/ad/102",null,"owner","ADVERTISER",delete).statusCode()).isEqualTo(200);
             relations(List.of(relation("advertiser","1","owner","user","owner","DELETE")));

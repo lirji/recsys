@@ -91,6 +91,6 @@ public class AdController {
     public ResponseEntity<Map<String, Object>> delete(@PathVariable long adId) {
         if(catalog!=null)catalog.execute(new CatalogMutation(Kind.AD_DELETE,adId,null,null,null,null,null,null,null),null,Object.class);
         else service.deleteAd(adId);
-        return ResponseEntity.ok(Map.of("ok", true, "adId", adId));
+        return ResponseEntity.ok(Map.of("ok", true, "adId", adId, "adIdText", Long.toString(adId)));
     }
 }

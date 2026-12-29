@@ -314,4 +314,98 @@ class AdvertiserRepositoryPostgresTest {
         jdbc.execute("COMMENT ON TABLE " + table + " IS '广告主迁移隔离测试'");
         for (String column : columns.split(",")) jdbc.execute("COMMENT ON COLUMN " + table + "." + column.strip().split(" ")[0] + " IS '测试字段'");
     }
+    /** 真实跨分片和独占 Redis 验收授权分页，授权服务用受控主体替身。 */
+    @Test
+    void catalogSearchFreezesScopedRowsAndRejectsStaleCursor() throws Exception {
+        try (var cache = new org.testcontainers.containers.GenericContainer<>("redis:7-alpine").withExposedPorts(6379)) {
+            cache.start();
+            var factory = new org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory(
+                    cache.getHost(), cache.getMappedPort(6379));
+            factory.afterPropertiesSet();
+            try {
+                var redis = new StringRedisTemplate(factory);
+                var mapper = context.getBean(com.recsys.advertiser.persistence.mapper.primary.AdvertiserSearchMapper.class);
+                var authz = mock(AdvertiserAuthz.class);
+                var policy = mock(com.recsys.advertiser.catalog.CatalogHttpPolicy.class);
+                var access = mock(com.recsys.platform.security.ResourceAccess.class);
+                org.mockito.Mockito.when(access.scope()).thenReturn("isolated");
+                org.mockito.Mockito.when(policy.subject()).thenReturn("A");
+                long largeId = 9_007_199_254_740_993L;
+                var allowed = java.util.stream.LongStream.concat(java.util.stream.LongStream.rangeClosed(3,12),
+                        java.util.stream.LongStream.of(largeId)).boxed().toList();
+                org.mockito.Mockito.when(authz.catalogOwners(5000)).thenReturn(allowed);
+                org.mockito.Mockito.when(authz.filterViewable(org.mockito.ArgumentMatchers.anyList(), org.mockito.ArgumentMatchers.any()))
+                        .thenAnswer(i -> i.getArgument(0));
+                var service = new AdvertiserService(repository, mock(AdIndexSyncService.class), redis, authz);
+                var pages = new CatalogPages(mapper, context.getBean(AdvertiserMapper.class), service, authz,
+                        policy, access, redis, new ObjectMapper(), true);
+                for (long id : allowed) {
+                    physical(id).update("INSERT INTO advertiser VALUES(?, 'name%_', 100, 'active')", id);
+                }
+                zero.update("UPDATE advertiser SET name='name%_' WHERE advertiser_id=2");
+                var http = MockMvcBuilders.standaloneSetup(new CatalogSearchController(pages, policy),
+                                new AdvertiserController(service))
+                        .defaultRequest(get("/").accept(org.springframework.http.MediaType.APPLICATION_JSON))
+                        .setControllerAdvice(new com.recsys.platform.web.GlobalExceptionHandler()).build();
+                String path = "/api/advertiser/search";
+                var json = new ObjectMapper();
+                var first = json.readTree(http.perform(get(path).param("limit","10").param("q","%_"))
+                        .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+                assertThat(first.path("items").size()).isEqualTo(10);
+                for (int i=0; i<10; i++) {
+                    assertThat(first.path("items").path(i).path("advertiserIdText").asText()).isEqualTo(Integer.toString(i+3));
+                }
+                var cursor = first.path("nextCursor").asText();
+                for (int i=0; i<2; i++) {
+                    var last = json.readTree(http.perform(get(path).param("limit","10").param("q","%_").param("cursor",cursor))
+                            .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+                    assertThat(last.path("items").size()).isOne();
+                    assertThat(last.path("items").path(0).path("advertiserIdText").asText()).isEqualTo(Long.toString(largeId));
+                    assertThat(last.path("nextCursor").isNull()).isTrue();
+                }
+                http.perform(get(path).param("limit","10").param("q","13").param("cursor",cursor))
+                        .andExpect(status().isConflict());
+                org.mockito.Mockito.when(policy.subject()).thenReturn("B");
+                http.perform(get(path).param("limit","10").param("q","%_").param("cursor",cursor))
+                        .andExpect(status().isConflict());
+                org.mockito.Mockito.when(policy.subject()).thenReturn("A");
+                var reduced = allowed.subList(0,10);
+                org.mockito.Mockito.when(authz.catalogOwners(5000)).thenReturn(reduced);
+                http.perform(get(path).param("limit","10").param("q","%_").param("cursor",cursor))
+                        .andExpect(status().isConflict());
+                var exact = json.readTree(http.perform(get(path).param("limit","10"))
+                        .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+                assertThat(exact.path("items").size()).isEqualTo(10);
+                assertThat(exact.path("nextCursor").isNull()).isTrue();
+                org.mockito.Mockito.when(authz.catalogOwners(5000)).thenReturn(allowed);
+                var numeric = json.readTree(http.perform(get(path).param("limit","10").param("q",Long.toString(largeId)))
+                        .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+                assertThat(numeric.path("items").size()).isOne();
+                assertThat(numeric.path("items").path(0).path("advertiserIdText").asText()).isEqualTo(Long.toString(largeId));
+                for (int i=0; i<2; i++) http.perform(get(path).param("limit","10")).andExpect(status().isOk());
+                http.perform(get(path).param("limit","10")).andExpect(status().isTooManyRequests());
+                one.update("UPDATE advertiser SET name='changed%_' WHERE advertiser_id=?",largeId);
+                http.perform(get(path).param("limit","10").param("q","%_").param("cursor",cursor))
+                        .andExpect(status().isConflict());
+                var ad = insertAd(1);
+                var word = repository.insertBidword(ad,"space","exact",2.5,"CPC");
+                var creative = repository.insertCreative(ad,"creative","/creative","active");
+                one.update("UPDATE ad SET review_status=NULL WHERE ad_id=?",ad);
+                var body = json.readTree(http.perform(get("/api/advertiser/1/ad/search").param("limit","10")
+                                .param("review","unknown").param("q",Long.toString(ad)))
+                        .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+                var item = body.path("items").path(0);
+                assertThat(item.path("adIdText").asText()).isEqualTo(Long.toString(ad));
+                assertThat(item.path("bidwords").path(0).path("idText").asText()).isEqualTo(Long.toString(word));
+                assertThat(item.path("creatives").path(0).path("creativeIdText").asText()).isEqualTo(Long.toString(creative));
+                assertThat(mapper.ads(2,null,new com.recsys.advertiser.persistence.mapper.primary.AdvertiserSearchMapper.Filter(
+                        null,null,null,null))).isEmpty();
+                redis.delete(redis.keys("recsys:catalog:page:*"));
+                http.perform(get(path).param("limit","10").param("q","%_").param("cursor",cursor))
+                        .andExpect(status().isConflict());
+            } finally {
+                factory.destroy();
+            }
+        }
+    }
 }

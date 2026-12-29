@@ -130,7 +130,7 @@ public class AdvertiserService {
     }
 
     /** 旧 pacing 计数以分存储；缺失或不可读时保留未知，避免把丢失计数当作完整可用预算。 */
-    private AdvertiserView enrichBudget(AdvertiserView raw) {
+    AdvertiserView enrichBudget(AdvertiserView raw) {
         Double spent = null;
         try {
             String v = redis.opsForValue().get(RedisKeys.adBudget(raw.advertiserId(), LocalDate.now().format(DAY)));

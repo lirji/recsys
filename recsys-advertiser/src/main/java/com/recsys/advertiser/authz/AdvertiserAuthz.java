@@ -44,6 +44,10 @@ public class AdvertiserAuthz {
     private static final Logger log = LoggerFactory.getLogger(AdvertiserAuthz.class);
 
     private final Mode mode;
+    @org.springframework.beans.factory.annotation.Value("${recsys.ad.catalog.strict-headers:false}")
+    private boolean strictHeaders;
+    @org.springframework.beans.factory.annotation.Value("${recsys.ad.catalog.pages-enabled:false}")
+    private boolean pagesEnabled;
     private final ObjectProvider<AuthzEngine> engineProvider;
     private final AtomicReference<String> lastWriteToken = new AtomicReference<>();
 
@@ -76,6 +80,35 @@ public class AdvertiserAuthz {
         String subject=currentSubject();
         if(subject==null || subject.isBlank() || subject.length()>200)throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
         return subject;
+    }
+
+    /** 新目录协议拒绝演示模式、服务代用户以及未真正启用授权的部署。 */
+    public String strictCatalogActor() {
+        String actor = catalogActor();
+        var auth = SecurityContextHolder.getContext().getAuthentication();
+        if (!"edge".equals(auth.getDetails()) || auth.getAuthorities().stream()
+                .noneMatch(role -> "ROLE_ADVERTISER".equals(role.getAuthority()) || "ROLE_ADMIN".equals(role.getAuthority()))) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        }
+        if (mode != Mode.ENFORCE || engineProvider.getIfAvailable() == null)
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
+        return actor;
+    }
+
+    /** 按主体读取广告主授权集合，拒绝部分结果、非法标识与超过快照上限的集合。 */
+    public List<Long> catalogOwners(int limit) {
+        String actor = strictCatalogActor();
+        List<String> ids;
+        try {
+            ids = engine().lookupResources(SubjectRef.user(actor), "view", "advertiser", Consistency.fullyConsistent());
+            if (ids == null || ids.size() > limit) throw new IllegalStateException();
+            return ids.stream().map(id -> {
+                if (!id.matches("[1-9][0-9]{0,18}")) throw new IllegalArgumentException();
+                return Long.valueOf(id);
+            }).distinct().sorted().toList();
+        } catch (RuntimeException failure) {
+            throw dependencyFailure(failure, "view", "advertiser:*");
+        }
     }
 
     /** 可靠开户事务外使用有界客户端TOUCH同一原ID/主体；未知结果保留命令，不伪称PG已回滚。 */
@@ -286,6 +319,8 @@ public class AdvertiserAuthz {
 
     /** 判读带最近一次归属写入的 ZedToken:刚建的广告主立刻可被创建者读到(防量化快照漏读)。 */
     private Consistency consistency() {
+        // 试点期间旧详情与新列表、写入、回查都要立即识别撤权。
+        if (strictHeaders || pagesEnabled) return Consistency.fullyConsistent();
         String token = lastWriteToken.get();
         return token != null ? Consistency.atLeastAsFresh(token) : Consistency.minimizeLatency();
     }

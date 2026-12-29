@@ -58,6 +58,6 @@ public class BidwordController {
     public ResponseEntity<Map<String, Object>> delete(@PathVariable long id) {
         if(catalog!=null)catalog.execute(new CatalogMutation(Kind.BIDWORD_DELETE,id,null,null,null,null,null,null,null),null,Object.class);
         else service.deleteBidword(id);
-        return ResponseEntity.ok(Map.of("ok", true, "bidwordId", id));
+        return ResponseEntity.ok(Map.of("ok", true, "bidwordId", id, "bidwordIdText", Long.toString(id)));
     }
 }

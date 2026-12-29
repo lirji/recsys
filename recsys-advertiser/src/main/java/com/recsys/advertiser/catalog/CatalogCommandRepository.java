@@ -147,7 +147,7 @@ public final class CatalogCommandRepository {
     }
 
     static CommandRow same(Submission request,CommandRow row) {
-        if(!row.kind().equals(request.kind().name()) || request.kind()==Kind.ROOT_CREATE && !row.actor().equals(request.actor()) || !row.requestSha256().equals(request.digest())
+        if(!row.kind().equals(request.kind().name()) || !row.actor().equals(request.actor()) || !row.requestSha256().equals(request.digest())
                 || !Arrays.equals(row.requestBytes(),request.request()))throw failure(Failure.CONFLICT);
         return row;
     }
