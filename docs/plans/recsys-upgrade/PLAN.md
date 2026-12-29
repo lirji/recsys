@@ -39,6 +39,7 @@
 |18、23|[受控签发与可见后收费](INTEGRATION.md#controlled-ad-delivery)覆盖最终混排、独立试验、CPM/CPC、CPA 等待、释放及事件故障恢复|回传联调、正式来源与计费迁移|
 |42|[双分片计划与三层预算](BUSINESS.md#campaign-projection)覆盖归属、状态、命令恢复、投放端版本与原日结算|管理链路、真实广告迁移及差异清单|
 |43|[单位置 CPC 模拟](BUSINESS.md#cpc-replay)支持模拟预算、频控和用户簇重抽样分位数|受权样本、总体估计、混排模拟、命令及运行账|
+|44|[隔离回传与归因](BUSINESS.md#isolated-conversion)支持独立结果、跨来源去重、异步关联、调整及原资格结算|来源接入、管理链路及真实渠道联调|
 |45|[隔离资金账本](BUSINESS.md#isolated-finance)覆盖分权审批、广告冻结、同号渠道恢复、并发退款、日结及冲正|管理链路、实际期初与渠道核准、联合恢复|
 |48|[单次请求分析](BUSINESS.md#trace-analysis)按次核验、证据引用、缺失拒答和模拟撤权|跨来源诊断与真实授权联调|
 

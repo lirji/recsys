@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.recsys.ad.persistence.mapper.addb.ConversionInboxMapper">
+    <select id="grant" resultType="com.recsys.ad.persistence.model.ConversionInboxRows$Grant" useCache="false" flushCache="true">
+        SELECT scope,source,organization,advertiser_id AS "advertiserId",certificate_sha AS "certificateSha",objective,accepting,reading,independent FROM ad_pilot_v1.partner WHERE scope=#{scope} AND source=#{source} FOR SHARE
+    </select>
+    <select id="original" resultType="com.recsys.ad.persistence.model.ConversionInboxRows$Alias" useCache="false" flushCache="true">
+        SELECT scope,source,event_id AS "eventId",effect_id AS "effectId",intent,duplicate,received_ms AS "receivedMs" FROM ad_pilot_v1.conversion_inbox
+         WHERE scope=#{scope} AND source=#{source} AND event_id=#{id}
+    </select>
+    <select id="effect" resultType="com.recsys.ad.persistence.model.ConversionInboxRows$Effect" useCache="false" flushCache="true">
+        SELECT scope,effect_id AS "effectId",audit_id AS "auditId",advertiser_id AS "advertiserId",source,main_event AS "mainEvent",business_key AS "businessKey",intent,subject,objective,delivery_ref AS "deliveryRef",original_id AS "originalId",adjustment,amount,occurred_ms AS "occurredMs",received_ms AS "receivedMs",attribution,settlement,reason,attempts,next_ms AS "nextMs" FROM ad_pilot_v1.effect WHERE scope=#{scope} AND effect_id=#{key}
+        <if test="lock">FOR UPDATE</if>
+    </select>
+    <insert id="insert">
+        INSERT INTO ad_pilot_v1.effect(scope,effect_id,audit_id,advertiser_id,source,main_event,business_key,intent,subject,objective,delivery_ref,original_id,adjustment,amount,occurred_ms,received_ms,attribution,settlement,reason,attempts,next_ms)
+        VALUES(#{scope},#{effectId},#{auditId},#{advertiserId},#{source},#{mainEvent},#{businessKey},#{intent},#{subject},#{objective},#{deliveryRef},#{originalId},#{adjustment},#{amount},#{occurredMs},#{receivedMs},#{attribution},#{settlement},#{reason},#{attempts},#{nextMs}) ON CONFLICT DO NOTHING
+    </insert>
+    <insert id="bind">
+        INSERT INTO ad_pilot_v1.conversion_inbox(scope,source,event_id,effect_id,intent,duplicate,received_ms)
+        VALUES(#{scope},#{source},#{eventId},#{effectId},#{intent},#{duplicate},#{receivedMs}) ON CONFLICT DO NOTHING
+    </insert>
+    <update id="mark">
+        UPDATE ad_pilot_v1.effect SET attribution=#{attribution},settlement=#{settlement},
+            reason=#{reason},next_ms=#{next},attempts=attempts+1
+         WHERE scope=#{e.scope} AND effect_id=#{e.effectId} AND attribution='PENDING' AND attempts=#{e.attempts}
+    </update>
+    <select id="pending" resultType="string" useCache="false" flushCache="true">
+        SELECT effect_id FROM ad_pilot_v1.effect WHERE scope=#{scope} AND attribution='PENDING' AND next_ms&lt;=#{now}
+         ORDER BY next_ms,effect_id LIMIT #{limit}
+    </select>
+    <select id="audit" resultType="com.recsys.ad.persistence.model.ConversionInboxRows$Effect" useCache="false" flushCache="true">
+        SELECT scope,effect_id AS "effectId",audit_id AS "auditId",advertiser_id AS "advertiserId",source,main_event AS "mainEvent",business_key AS "businessKey",intent,subject,objective,delivery_ref AS "deliveryRef",original_id AS "originalId",adjustment,amount,occurred_ms AS "occurredMs",received_ms AS "receivedMs",attribution,settlement,reason,attempts,next_ms AS "nextMs" FROM ad_pilot_v1.effect
+         WHERE scope=#{scope} AND advertiser_id=#{owner} AND audit_id=#{id}
+    </select>
+    <select id="page" resultType="com.recsys.ad.persistence.model.ConversionInboxRows$Effect" useCache="false" flushCache="true">
+        SELECT scope,effect_id AS "effectId",audit_id AS "auditId",advertiser_id AS "advertiserId",source,main_event AS "mainEvent",business_key AS "businessKey",intent,subject,objective,delivery_ref AS "deliveryRef",original_id AS "originalId",adjustment,amount,occurred_ms AS "occurredMs",received_ms AS "receivedMs",attribution,settlement,reason,attempts,next_ms AS "nextMs" FROM ad_pilot_v1.effect
+         WHERE scope=#{scope} AND advertiser_id=#{owner} AND audit_id&gt;#{cursor}
+           AND received_ms>=#{start} AND received_ms&lt;#{end} ORDER BY audit_id LIMIT #{limit}
+    </select>
+</mapper>

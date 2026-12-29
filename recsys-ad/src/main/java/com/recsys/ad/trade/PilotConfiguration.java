@@ -49,6 +49,13 @@ public class PilotConfiguration {
         return new PilotDeliveryService(payments,mixer,pipeline::pilotCandidates,trials.getIfAvailable());
     }
 
+    /** 独立来源核验与原资格在同一计费所有者处理。 */
+    @Bean @ConditionalOnProperty(name="recsys.ad.pilot.conversions",havingValue="true")
+    public ConversionAttributionService pilotConversions(PilotSettlement payments,
+            org.springframework.beans.factory.ObjectProvider<TrialAssignmentService> trials) {
+        return new ConversionAttributionService(payments,trials.getIfAvailable());
+    }
+
     /** 受理独立分配的开关不启用旧版采样、模拟或增量出价。 */
     @Bean @ConditionalOnProperty(name="recsys.ad.pilot.trials",havingValue="true")
     public TrialAssignmentService trialAssignments(PilotStore store) { return new TrialAssignmentService(store); }
