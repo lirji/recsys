@@ -21,6 +21,6 @@ public class DerivedMybatisConfiguration {
     /** 代理负责会话关闭及异常转换，调用方不持有跨请求会话。 */
     @Bean
     public SqlSessionTemplate derivedSqlSessionTemplate(@Qualifier("derivedSqlSessionFactory") SqlSessionFactory factory) {
-        return new SqlSessionTemplate(factory);
+        return SpringSqlSessions.postgres(factory);
     }
 }

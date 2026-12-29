@@ -3,6 +3,7 @@ package com.recsys.advertiser.persistence.config;
 import com.recsys.advertiser.persistence.mapper.primary.AdvertiserMapper;
 import com.recsys.advertiser.persistence.mapper.derived.AdvertiserItemEmbeddingMapper;
 import com.recsys.persistence.spring.PrimaryMybatisConfiguration;
+import com.recsys.persistence.spring.SpringSqlSessions;
 import org.apache.ibatis.session.SqlSessionFactory;
 import org.mybatis.spring.SqlSessionTemplate;
 import org.mybatis.spring.annotation.MapperScan;
@@ -23,6 +24,6 @@ public class AdvertiserPersistenceConfiguration {
     /** 代理负责会话关闭和Spring事务连接的复用。 */
     @Bean
     public SqlSessionTemplate derivedSqlSessionTemplate(@Qualifier("derivedSqlSessionFactory") SqlSessionFactory factory) {
-        return new SqlSessionTemplate(factory);
+        return SpringSqlSessions.postgres(factory);
     }
 }

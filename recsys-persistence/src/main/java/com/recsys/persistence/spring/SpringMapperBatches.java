@@ -2,7 +2,6 @@ package com.recsys.persistence.spring;
 
 import org.apache.ibatis.exceptions.PersistenceException;
 import org.apache.ibatis.session.ExecutorType;
-import org.mybatis.spring.MyBatisExceptionTranslator;
 import org.mybatis.spring.SqlSessionTemplate;
 import org.mybatis.spring.transaction.SpringManagedTransactionFactory;
 
@@ -29,8 +28,8 @@ public final class SpringMapperBatches {
             session.flushStatements();
         } catch (PersistenceException failure) {
             // 独立session没有SqlSessionTemplate拦截器，需在边界保留原Spring数据异常分类。
-            var translated = new MyBatisExceptionTranslator(environment.getDataSource(), true)
-                    .translateExceptionIfPossible(failure);
+            var translator = owner.getPersistenceExceptionTranslator();
+            var translated = translator == null ? null : translator.translateExceptionIfPossible(failure);
             if (translated != null) throw translated;
             throw failure;
         }

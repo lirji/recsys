@@ -5,7 +5,6 @@ import com.recsys.advertiser.authz.AdvertiserAuthz;
 import com.recsys.advertiser.persistence.mapper.primary.*;
 import com.recsys.advertiser.persistence.mapper.derived.AdvertiserItemEmbeddingMapper;
 import com.recsys.persistence.spring.SpringSqlSessions;
-import org.mybatis.spring.SqlSessionTemplate;
 import org.springframework.beans.factory.InitializingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -58,7 +57,7 @@ public class CatalogRuntimeConfiguration {
             var settings=new java.util.Properties();settings.setProperty("connectTimeout","1");settings.setProperty("socketTimeout","1");ds.setConnectionProperties(settings);
             var factory=SpringSqlSessions.create(ds,"classpath*:mapper/advertiser/derived/AdvertiserItemEmbeddingMapper.xml");
             factory.getConfiguration().setDefaultStatementTimeout(1);
-            return new CatalogEnrichment(new SqlSessionTemplate(factory).getMapper(AdvertiserItemEmbeddingMapper.class),redis);
+            return new CatalogEnrichment(SpringSqlSessions.postgres(factory).getMapper(AdvertiserItemEmbeddingMapper.class),redis);
         }
         @Bean CatalogFanoutService catalogFanout(CatalogLocalMapper local,CatalogTaskMapper tasks,CatalogBusinessMapper business,
                 CatalogLocalTransactions tx,CatalogBusinessSteps steps,CatalogCommandRepository commands,CatalogOutboxRepository outbox,

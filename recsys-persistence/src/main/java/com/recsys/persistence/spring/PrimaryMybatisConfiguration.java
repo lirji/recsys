@@ -24,6 +24,6 @@ public class PrimaryMybatisConfiguration {
     @Bean
     @Primary
     public SqlSessionTemplate sqlSessionTemplate(@Qualifier("sqlSessionFactory") SqlSessionFactory factory) {
-        return new SqlSessionTemplate(factory);
+        return SpringSqlSessions.postgres(factory);
     }
 }

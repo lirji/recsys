@@ -21,6 +21,6 @@ public class AdDbMybatisConfiguration {
     /** 每次调用通过Spring代理管理会话关闭与异常转换。 */
     @Bean
     public SqlSessionTemplate adDbSqlSessionTemplate(@Qualifier("adDbSqlSessionFactory") SqlSessionFactory factory) {
-        return new SqlSessionTemplate(factory);
+        return SpringSqlSessions.postgres(factory);
     }
 }
