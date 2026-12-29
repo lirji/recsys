@@ -152,6 +152,31 @@ def switches(services):
             and engine.get("RECSYS_EXPERIMENT_VERSIONS_BOOTSTRAP") != "true",
             "实验写入依赖不完整",
         )
+    mode = engine.get("AD_SERVING_MODE", "grpc")
+    require(mode in {"grpc", "in-process"}, "未知广告宿主模式")
+    for name in ("rec-engine", "ad-serving"):
+        host = services.get(name, {}).get("environment", {})
+        if any(
+            host.get(flag) == "true"
+            for flag in (
+                "AD_CVR_DFM_ENABLED",
+                "AD_UPLIFT_COLLECTION_ENABLED",
+                "AD_UPLIFT_SCORING_ENABLED",
+            )
+        ):
+            require(
+                name == ("ad-serving" if mode == "grpc" else "rec-engine"),
+                "评分开关注入了非接流宿主",
+            )
+        if host.get("AD_CVR_DFM_ENABLED") == "true":
+            require(
+                re.fullmatch(
+                    "[a-f0-9]{64}", host.get("RECSYS_AD_CVR_MANIFESTSHA256") or ""
+                ),
+                "缺少 DFM 制品摘要",
+            )
+    if engine.get("RECSYS_RANK_EVIDENCEENABLED") == "true":
+        require(engine.get("RECSYS_RANK_EVIDENCEBUILD"), "缺少排序证据构建号")
     controlled = any(
         k.startswith(
             (
@@ -362,6 +387,10 @@ def inspect_stack(app, infra, stage):
                         "RECSYS_INTEGRATION_SCOPE",
                         "RECSYS_INTERNAL_SECRET",
                         "RECSYS_AUTHZ_MODE",
+                        "AD_CVR_DFM_ENABLED",
+                        "AD_UPLIFT_",
+                        "AD_SERVING_MODE",
+                        "RECSYS_RANK_EVIDENCE",
                         "NACOS_GROUP",
                         "NACOS_NAMESPACE",
                     )

@@ -289,6 +289,8 @@ services:
       AD_CATALOG_STRICT_HEADERS: "${AD_CATALOG_STRICT_HEADERS:-false}"
       AD_CATALOG_ADMISSION: "${AD_CATALOG_ADMISSION:-false}"
       NACOS_ADDR: recsys-nacos:8848
+      NACOS_GROUP:
+      NACOS_NAMESPACE:
       REDIS_HOST: recsys-redis
       NACOS_DISCOVERY: "true"
       # 路由默认即 lb://(见 recsys-gateway application.yml);无 Nacos 才需 SPRING_PROFILES_ACTIVE=static
@@ -325,6 +327,14 @@ services:
     profiles: ["apps"]
     environment:
       JAVA_OPTS: "${RECSYS_REC_ENGINE_JAVA_OPTS:--XX:ActiveProcessorCount=2 -Xms48m -Xmx640m -Xss512k}"
+      AD_CVR_DFM_ENABLED: "${ENGINE_AD_CVR_DFM_ENABLED:-false}"
+      AD_UPLIFT_COLLECTION_ENABLED: "${ENGINE_AD_UPLIFT_COLLECTION_ENABLED:-false}"
+      AD_UPLIFT_SCORING_ENABLED: "${ENGINE_AD_UPLIFT_SCORING_ENABLED:-false}"
+      RECSYS_AD_CVR_MANIFESTPATH:
+      RECSYS_AD_CVR_MANIFESTSHA256:
+      RECSYS_AD_CVR_SCHEMAPATH:
+      RECSYS_AD_CVR_MODELPATH:
+      RECSYS_AD_CVR_VOCABPATH:
       RECSYS_INTERNAL_SECRET:
       RECSYS_INTEGRATION_SCOPE: "${RECSYS_INTEGRATION_SCOPE:-}"
       AUTHZ_CLIENT_SERVERURL: "${AUTHZ_SERVER_URL:-http://host.docker.internal:8210}"
@@ -345,6 +355,8 @@ services:
       REDIS_HOST: recsys-redis
       KAFKA_SERVERS: recsys-kafka:9092
       NACOS_ADDR: recsys-nacos:8848
+      NACOS_GROUP:
+      NACOS_NAMESPACE:
       NACOS_DISCOVERY: "true"
       RECSYS_SECURITY_ENABLED: "${RECSYS_SECURITY_ENABLED:-false}"
       SERVER_PORT: 8081
@@ -354,7 +366,7 @@ services:
       OTLP_ENDPOINT: "${OTLP_ENDPOINT:-http://recsys-tempo:4318/v1/traces}"
       # 广告在线服务走 gRPC + Nacos 服务发现(discovery:/// 经 DiscoveryClient 解析实例 + round_robin 客户端 LB;
       # 回滚:AD_SERVING_GRPC=static://ad-serving:9095 走容器 DNS 直连,或 AD_SERVING_MODE=in-process 退单体)
-      AD_SERVING_MODE: grpc
+      AD_SERVING_MODE: "${AD_SERVING_MODE:-grpc}"
       AD_SERVING_GRPC: discovery:///recsys-ad-serving
       # 内容服务走 gRPC(展示 hydrate);切 in-process 则退回进程内 ContentService(单体等价)
       CONTENT_SERVING_MODE: grpc
@@ -378,6 +390,14 @@ services:
     profiles: ["apps"]
     environment:
       JAVA_OPTS: "${RECSYS_AD_SERVING_JAVA_OPTS:--XX:ActiveProcessorCount=2 -Xms48m -Xmx640m -Xss512k}"
+      AD_CVR_DFM_ENABLED: "${SUPPLIER_AD_CVR_DFM_ENABLED:-false}"
+      AD_UPLIFT_COLLECTION_ENABLED: "${SUPPLIER_AD_UPLIFT_COLLECTION_ENABLED:-false}"
+      AD_UPLIFT_SCORING_ENABLED: "${SUPPLIER_AD_UPLIFT_SCORING_ENABLED:-false}"
+      RECSYS_AD_CVR_MANIFESTPATH:
+      RECSYS_AD_CVR_MANIFESTSHA256:
+      RECSYS_AD_CVR_SCHEMAPATH:
+      RECSYS_AD_CVR_MODELPATH:
+      RECSYS_AD_CVR_VOCABPATH:
       RECSYS_INTERNAL_SECRET:
       PG_HOST: recsys-postgres
       PG_USER: "${PG_USER:-recsys}"
@@ -388,6 +408,8 @@ services:
       REDIS_HOST: recsys-redis
       KAFKA_SERVERS: recsys-kafka:9092
       NACOS_ADDR: recsys-nacos:8848
+      NACOS_GROUP:
+      NACOS_NAMESPACE:
       NACOS_DISCOVERY: "true"
       RECSYS_SECURITY_ENABLED: "${RECSYS_SECURITY_ENABLED:-false}"
       SERVER_PORT: 8085
@@ -419,6 +441,8 @@ services:
       KAFKA_SERVERS: recsys-kafka:9092
       BEHAVIOR_USE_KAFKA: "${BEHAVIOR_USE_KAFKA:-false}"
       NACOS_ADDR: recsys-nacos:8848
+      NACOS_GROUP:
+      NACOS_NAMESPACE:
       NACOS_DISCOVERY: "true"
       RECSYS_SECURITY_ENABLED: "${RECSYS_SECURITY_ENABLED:-false}"
       SERVER_PORT: 8082
@@ -461,6 +485,8 @@ services:
       REDIS_HOST: recsys-redis
       KAFKA_SERVERS: recsys-kafka:9092
       NACOS_ADDR: recsys-nacos:8848
+      NACOS_GROUP:
+      NACOS_NAMESPACE:
       NACOS_DISCOVERY: "true"
       RECSYS_SECURITY_ENABLED: "${RECSYS_SECURITY_ENABLED:-false}"
       # 细粒度归属判权(docs/09):默认 disabled 零行为变化;设 RECSYS_AUTHZ_MODE=shadow|enforce 接通。
@@ -507,6 +533,8 @@ services:
       PG_HOST: recsys-postgres
       REDIS_HOST: recsys-redis
       NACOS_ADDR: recsys-nacos:8848
+      NACOS_GROUP:
+      NACOS_NAMESPACE:
       NACOS_DISCOVERY: "true"
       RECSYS_SECURITY_ENABLED: "${RECSYS_SECURITY_ENABLED:-false}"
       SERVER_PORT: 8090
@@ -539,6 +567,8 @@ services:
       RECSYS_INTERNAL_SECRET:
       PG_HOST: recsys-postgres
       NACOS_ADDR: recsys-nacos:8848
+      NACOS_GROUP:
+      NACOS_NAMESPACE:
       NACOS_DISCOVERY: "true"
       RECSYS_SECURITY_ENABLED: "${RECSYS_SECURITY_ENABLED:-false}"
       SERVER_PORT: 8086
@@ -564,6 +594,8 @@ services:
       RECSYS_INTERNAL_SECRET:
       PG_HOST: recsys-postgres
       NACOS_ADDR: recsys-nacos:8848
+      NACOS_GROUP:
+      NACOS_NAMESPACE:
       NACOS_DISCOVERY: "true"
       RECSYS_SECURITY_ENABLED: "${RECSYS_SECURITY_ENABLED:-false}"
       SERVER_PORT: 8087

@@ -71,6 +71,15 @@ class DeploymentTest(unittest.TestCase):
         with self.assertRaisesRegex(Rejected, "授权范围"):
             check(self.services)
 
+    def test_model_supplier(self):
+        engine = self.services["rec-engine"]["environment"]
+        engine["AD_CVR_DFM_ENABLED"] = "true"
+        with self.assertRaisesRegex(Rejected, "非接流宿主"):
+            check(self.services)
+        engine["AD_SERVING_MODE"] = "in-process"
+        with self.assertRaisesRegex(Rejected, "摘要"):
+            check(self.services)
+
     def test_port(self):
         with self.assertRaises(Rejected):
             guard["port_guard"]({"host_ip": "0.0.0.0"}, None)
