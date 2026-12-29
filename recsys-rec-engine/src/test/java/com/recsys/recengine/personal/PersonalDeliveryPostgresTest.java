@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.recsys.common.dto.RecommendItem;
 import com.recsys.common.dto.RecommendResponse;
 import com.recsys.common.personal.PersonalIdentity;
+import com.recsys.common.personal.PersonalSession;
 import com.recsys.common.personal.PersonalProof;
 import com.recsys.common.personal.Preferences.*;
 import com.recsys.content.Item;
@@ -126,6 +127,38 @@ class PersonalDeliveryPostgresTest {
     }
     private static PersonalProof.Request proof(PersonalViews.Item item) {
         return new PersonalProof.Request(PERSON,UUID.fromString(item.exposureId()),UUID.fromString(item.receiptRef()));
+    }
+
+    @Test void issuedSessionBelongsToOneDeviceAndActiveGenerationMustSurviveScoring() throws Exception {
+        db.execute(new ClassPathResource("db/personal-delivery/V002__session_usage.sql").getContentAsString(StandardCharsets.UTF_8));
+        var p=PersonalIdentity.fromClaims("test","issuer","org","a","client","device-id");
+        var second=PersonalIdentity.fromClaims("test","issuer","org","a","client","device-2");
+        UUID sid=UUID.randomUUID();
+        var r=new VerifiedNaturalDeliveryService.Request(id,"FEED",2,null,sid);
+        var session=mock(SessionInterestClient.class);
+        service.configureSessions(session,true);
+        assertThatThrownBy(()->service.issue(p,r)).isInstanceOf(PublicHttpException.class);
+        db.update("UPDATE preferences_v1.preference_head SET sessions=true WHERE user_id=1");
+        long now=store.sql.now();
+        var owner=new PersonalSession.Owner(p,sid);
+        var signal=new PersonalSession.Point("51",PersonalSession.category("Comedy"),now-100,true,0,0);
+        var view=new PersonalSession.Snapshot(PersonalSession.VERSION,"ISOLATED",sid,2,now-5000,now+200000,
+                now-5000+PersonalSession.MAX_MS,true,List.of(signal));
+        var accepted=new PersonalSession.Context(owner,1,view,true);
+        when(session.read(owner)).thenReturn(accepted,new PersonalSession.Context(owner,1,
+                new PersonalSession.Snapshot(PersonalSession.VERSION,"ISOLATED",sid,3,view.openedAt(),view.expiresAt(),
+                        view.hardExpiresAt(),true,List.of(signal)),true),accepted);
+        assertThatThrownBy(()->service.issue(p,r)).isInstanceOf(PublicHttpException.class);
+        assertThat(db.queryForObject("SELECT count(*) FROM personal_delivery_v1.session_usage",Integer.class)).isZero();
+        var first=service.issue(p,r);
+        assertThat(first.items()).hasSize(2);
+        assertThat(db.queryForObject("SELECT outcome FROM personal_delivery_v1.session_usage",String.class)).isEqualTo("ACTIVE");
+        assertThatThrownBy(()->service.read(second,id)).isInstanceOf(PublicHttpException.class);
+        var target=new PersonalSession.Target(p,sid,UUID.fromString(first.deliveryId()),10L);
+        assertThat(service.permit(target).categoryKey()).isEqualTo(PersonalSession.category("Comedy"));
+        assertThatThrownBy(()->service.permit(new PersonalSession.Target(second,sid,target.deliveryId(),10L))).isInstanceOf(PublicHttpException.class);
+        db.update("UPDATE preferences_v1.preference_head SET sessions=false WHERE user_id=1");
+        assertThatThrownBy(()->service.permit(target)).isInstanceOf(PublicHttpException.class);
     }
 
     @Test void frozenPolicyAfterRotationCrossSubjectAndContentRevocation() {

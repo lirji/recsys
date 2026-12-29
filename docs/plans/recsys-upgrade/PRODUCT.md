@@ -111,3 +111,16 @@
 **写与回退。** 用户权威另开 RECSYS_PERSONAL_PREFERENCE_WRITES，且绑定的 write_rules 必须有效。每个主体按头行串行，原号回放优先核验已提交的意图，版本冲突返回 409。规则、版本、回执和待发通知同事务。超出 500 条有效规则不截断，读取失败不返回空规则。采用 gRPC 时 RECSYS_SECURITY_SERVICE_NAME 在推荐引擎固定为 recsys-rec-engine，接收端只接受通过服务身份校验的调用，不对写请求做透明重试。回退先关闭写，保留原号查询和硬限制。后续旧版本不具备限制能力时必须停本人取流。
 
 隔离测试用两个虚拟设备、不同来源和跨组织声明验证，覆盖续期、撤销、授权到期、通知写失败回滚、停写后原号回查。测试不授予真实客户端、组织或用户试点权。
+
+<a id="session-pilot"></a>
+
+## 35 受权短期兴趣的隔离验证
+
+行为库在 30b 原有结构后应用 `db/personal-receipt/V002__personal_sessions.sql`，引擎库应用 `db/personal-delivery/V002__session_usage.sql`。两端均显式设置 `recsys.personal.enabled`、`recsys.personal.sessions-enabled`，引擎通过 `recsys.personal.behavior-url` 查询会话，行为端通过 `recsys.personal.engine-url` 只核对授权与原目标。仅用户绑定拥有 sessions、measure 且登录含受信 sid 时可用。旧行为、体验采集及沙箱权限均不授予会话能力。
+
+1. 在独立 streaming 进程以 `--sessions=true`、`--scope`、`--source-id`、`--kafka`、`--redis-host`、`--redis-port`、`--checkpoint-dir` 指定来源引用、独占主题所在集群、Redis 和可恢复的持久路径。默认选择隔离来源，不能同时选择长期 reliable 模式。仅允许授权生产者写对应的 `personal-session-v1.me-ISOLATED-<scope>` 主题。行为端按 30b 开启独立投递器。
+2. 行为端 `recsys.personal.session-ingest` 控制受理，引擎 `recsys.personal.session-gain` 独立控制增益。所有开关默认关闭。UI 使用 `PUT /api/me/sessions/{id}` 开启或关闭，交付须携带签发的 sessionRef。事件提交到 `/api/me/session-events/{id}`，上报正整数 seq、原 deliveryId、字符串 itemId、kind、毫秒 occurredAt、durationMs、visible 和 focused。两类命令均支持原路径 GET，撤权后仍可由同设备关闭。
+3. 版本 session-v1 的隔离测试参数为闲置 5 分钟、最长 30 分钟、允许过去 120 秒内的乱序事件，每会话最多 200 个有效事件、最近 20 个不同物品。CLICK 仅认合格点击，DWELL 仅认有合格可见依据的不重叠前台区间，PLAY 取同物品更高进度，均限制 60 秒。序号同义重投不刷新活跃时间。投影按服务端版本整批替换，关闭时去掉兴趣负载并保留至绝对期限的关闭标记。已发送快照和命令按隔离测试的一天保留期有界清理，暂停或未决投递须对账处理。
+4. 计分采用 120 秒半衰期，单次点击权重 1，停留 15 秒、播放 30 秒各达到权重 1，每项封顶。各类目按衰减得分求和，分母取总分与 3 的较大值，最高增益为原分数绝对值的 15%。在交付事务中登记政策、会话代和增益状态。没有新鲜投影时加分为零。过期、跨设备、硬屏蔽和被撤销的授权不能通过该会话签发。停用时先关增益，再关受理，保留回查、关闭、发送、投影和清理直至存量收尾。
+
+`PersonalSessionPostgresTest`、`PersonalDeliveryPostgresTest` 和 `SessionInterestScorerTest` 验证并发、拒绝、回滚、撤权、类别切换和衰减。`SessionProjectionTest` 用真实 Kafka、Redis 和 Flink 验证同代冲突、乱序、绝对 TTL、关闭后从旧检查点恢复及继续消费。上述参数仅供隔离验证，正式窗口、保留期、增益和多样性阈值须在 Q7 中单列。

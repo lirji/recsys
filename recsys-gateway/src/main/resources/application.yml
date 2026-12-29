@@ -42,7 +42,7 @@ spring:
         - id: personal-receipts
           uri: lb://recsys-behavior
           predicates:
-            - Path=/api/me/receipts/**,/api/me/session-events/**
+            - Path=/api/me/receipts/**,/api/me/sessions/**,/api/me/session-events/**
         - id: rec-engine
           uri: lb://recsys-rec-engine
           predicates:

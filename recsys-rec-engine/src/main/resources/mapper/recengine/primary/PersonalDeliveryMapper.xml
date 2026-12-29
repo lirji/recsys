@@ -72,4 +72,8 @@
         INSERT INTO personal_delivery_v1.access_log(scope,source,subject,operation,ref)
         VALUES(#{p.scope},#{p.source},#{p.subject},#{op},#{ref}::uuid)
     </insert>
+    <insert id="usage">
+        INSERT INTO personal_delivery_v1.session_usage(delivery_id,policy,generation,outcome)
+        VALUES(#{deliveryId}::uuid,#{policy},#{generation},#{outcome})
+    </insert>
 </mapper>

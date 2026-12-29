@@ -8,10 +8,16 @@ import java.util.*;
 import java.util.function.Function;
 
 /** 本人硬限制先于普通已看过滤。全看完时的恢复只能取自这一集合。 */
-public record PersonalRanking(Snapshot preferences, Function<List<Long>,Set<Long>> permitted) {
+public record PersonalRanking(Snapshot preferences, Function<List<Long>,Set<Long>> permitted,
+                              SessionInterestScorer interests) {
+    /** 不带会话的请求保留原策略。 */
+    public PersonalRanking(Snapshot preferences,Function<List<Long>,Set<Long>> permitted) {
+        this(preferences,permitted,SessionInterestScorer.NONE);
+    }
     public PersonalRanking {
         Objects.requireNonNull(preferences);
         Objects.requireNonNull(permitted);
+        Objects.requireNonNull(interests);
     }
 
     /** 交集去重后批查内容范围，空范围明确返回空；依赖未知抛错。 */
@@ -31,7 +37,7 @@ public record PersonalRanking(Snapshot preferences, Function<List<Long>,Set<Long
             if(item==null || item.itemId()!=candidate.itemId()) continue;
             int weight=preferences.weight(item.itemId(),item.category());
             if(weight==0) continue;
-            double score=candidate.score();
+            double score=interests.apply(candidate.score(),item.category());
             score-=Math.abs(score)*(1000-weight)/1000.0;
             if(!Double.isFinite(score)) throw new IllegalStateException("候选打分不可用");
             result.add(new RerankCandidate(candidate.itemId(),score));

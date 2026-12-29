@@ -30,6 +30,7 @@
 |32、33|[DAG 租约保护](QUALITY.md#dag-lease)和[发布巡检](QUALITY.md#jobs-audit)支持持久运行、检查点、版本复核、质量过期与恢复，CLI、XXL-JOB、授权 API、独立取消和[作业与诊断页面](CONSOLE.md#jobs-ui)已验证|其余旧作业迁移与获准环境联调|
 |14、34|[本人身份与规则](PRODUCT.md#personal-principal)已通过跨组织、撤权、双设备版本冲突、通知回滚和回环 gRPC 验证|真实组织与试点授权|
 |15、16、30b、34、36|[本人交付、回执与理由](QUALITY.md#personal-receipts)验证屏蔽、撤权、身份与资格，隔离库经真实 Kafka 重复投递后 Redis 已看一项|浏览器入口、真实登录和正式流量复核|
+|35|[会话签发、事件、投影与计分](PRODUCT.md#session-pilot)验证撤权、重投、过期及 Flink 检查点恢复|界面、真实授权和分组指标|
 |38|[中文词典](PRODUCT.md#alias-pilot)隔离别名读写与检索|正式词典授权、在线增量同步、分组评测和联想界面|
 |43|[单位置 CPC 模拟](BUSINESS.md#cpc-replay)支持模拟预算、频控和用户簇重抽样分位数|受权样本、总体估计、混排模拟、命令及运行账|
 |48|[单次请求分析](BUSINESS.md#trace-analysis)按次核验、证据引用、缺失拒答和模拟撤权|跨来源诊断与真实授权联调|

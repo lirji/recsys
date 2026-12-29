@@ -29,6 +29,20 @@ public final class VerifiedNaturalDeliveryService {
     private final ContentGateway content;
     private final boolean admission;
     private final boolean verified;
+    private SessionInterestClient sessions;
+    private boolean gain;
+
+    /** 独立启用会话采集与增益。关闭配置时不创建可选的行为域依赖。 */
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    public void configureSessions(SessionInterestClient client,@Value("${recsys.personal.session-gain:false}") boolean gain) {
+        this.sessions=client;
+        this.gain=gain;
+    }
+
+    /** 只有经单独授权且存在可信设备标识的客户可申请会话。 */
+    boolean sessionsAllowed(PersonalIdentity p,Snapshot prefs) {
+        return sessions!=null && prefs.measure() && prefs.sessions() && !PersonalIdentity.NO_DEVICE.equals(p.device());
+    }
 
     public VerifiedNaturalDeliveryService(PersonalDeliveryStore store,PreferenceAuthority users,ExperimentService experiments,
                                          RecommendOrchestrator ranking,ContentGateway content,
@@ -43,14 +57,18 @@ public final class VerifiedNaturalDeliveryService {
     }
 
     /** 业务输入摘要不持久化原始搜索文本，禁止重放时替换关键词。 */
-    public record Request(UUID id,String scene,int size,String query) {
+    public record Request(UUID id,String scene,int size,String query,UUID sessionRef) {
+        public Request(UUID id,String scene,int size,String query) { this(id,scene,size,query,null); }
         public Request {
             input(id!=null && size>=1 && size<=50 && ("FEED".equals(scene) || "SEARCH".equals(scene)));
             input("SEARCH".equals(scene)==(query!=null));
             if(query!=null) input(!query.isBlank() && query.length()<=128 && query.equals(query.strip())
                     && query.chars().noneMatch(Character::isISOControl));
         }
-        String intent() { return PersonalIdentity.reference("delivery",scene,Integer.toString(size),Objects.toString(query)); }
+        String intent() {
+            String base=PersonalIdentity.reference("delivery",scene,Integer.toString(size),Objects.toString(query));
+            return sessionRef==null?base:PersonalIdentity.reference("session-delivery",base,sessionRef.toString());
+        }
         @Override public String toString() { return "PersonalRequest["+id+"]"; }
     }
 
@@ -66,19 +84,21 @@ public final class VerifiedNaturalDeliveryService {
         if(op!=null && !op.intent().equals(request.intent())) throw conflict();
         if(op!=null && "COMPLETE".equals(op.state())) return show(p,op,prefs);
         if(!admission) throw denied();
+        var context=request.sessionRef()==null?null:session(p,prefs,request.sessionRef());
         if(op==null) {
             var policy=policy(p,null);
             if(request.query()!=null && !policy.allowSearch()) throw denied();
             String version=experiments.freeze(null).pinnedVersion();
             if(version==null || version.isBlank()) throw unavailable();
             op=store.start(new Start(owner,id,UUID.randomUUID().toString(),request.intent(),request.scene(),
-                    request.size(),null,PersonalIdentity.NO_DEVICE,policy.version(),version));
+                    request.size(),context==null?null:request.sessionRef().toString(),
+                    context==null?PersonalIdentity.NO_DEVICE:p.device(),policy.version(),version));
         }
         var policy=policy(p,op.policyVersion());
         if("COMPLETE".equals(op.state()) || store.sql.claim(op.deliveryId(),op.fence())!=1) return read(p,request.id());
         long fence=op.fence()+1;
         try {
-            compute(p,prefs,request,op,policy,fence);
+            compute(p,prefs,request,op,policy,fence,context);
         } catch(RuntimeException failure) {
             try { store.sql.release(op.deliveryId(),fence); }
             catch(RuntimeException release) { failure.addSuppressed(release); }
@@ -87,9 +107,17 @@ public final class VerifiedNaturalDeliveryService {
         return read(p,request.id());
     }
 
-    private void compute(PersonalIdentity p,Snapshot prefs,Request request,Operation op,Policy policy,long fence) {
+    private void compute(PersonalIdentity p,Snapshot prefs,Request request,Operation op,Policy policy,long fence,PersonalSession.Context context) {
         var req=new RecommendRequest(prefs.userId(),request.size(),request.scene().toLowerCase(Locale.ROOT),request.query());
-        var result=ranking.personalCandidates(req,op.experimentVersion(),new PersonalRanking(prefs,ids->store.permitted(p,ids)));
+        var interests=SessionInterestScorer.NONE;
+        SessionUsage usage=null;
+        if(context!=null) {
+            var state=context.snapshot();
+            if(gain && context.synchronizedView()) interests=SessionInterestScorer.from(state,store.sql.now());
+            String mode=!gain?"OFF":!context.synchronizedView()?"MISSING":interests.boosts().isEmpty()?"EMPTY":"ACTIVE";
+            usage=new SessionUsage(op.deliveryId(),state.policy(),state.generation(),mode);
+        }
+        var result=ranking.personalCandidates(req,op.experimentVersion(),new PersonalRanking(prefs,ids->store.permitted(p,ids),interests));
         if(result==null || !op.experimentVersion().equals(result.version()) || result.response()==null
                 || result.response().userId()!=prefs.userId() || !req.scene().equals(result.response().scene())
                 || result.bucket()==null || result.bucket().length()>2000) throw unavailable();
@@ -119,7 +147,36 @@ public final class VerifiedNaturalDeliveryService {
         var finalResult=new Result(op.deliveryId(),fence,result.bucket(),rank==null?"none":rank.requested(),
                 rank==null?"none":rank.served(),rank==null?"empty":rank.reason(),rank==null?null:rank.artifact(),
                 latest.revision(),now,Math.addExact(now,policy.ttlMs()),entries.size());
-        store.complete(p,finalResult,entries);
+        // 计算期间若关闭、撤权或使用的活跃兴趣已变化，不允许将旧兴趣签发成新结果。
+        if(context!=null) {
+            var current=session(p,latest,request.sessionRef());
+            if("ACTIVE".equals(usage.outcome()) && !context.equals(current)) throw conflict();
+        }
+        store.complete(p,finalResult,entries,usage);
+    }
+
+    private PersonalSession.Context session(PersonalIdentity p,Snapshot access,UUID ref) {
+        if(!sessionsAllowed(p,access)) throw denied();
+        var owner=new PersonalSession.Owner(p,ref);
+        var view=sessions.read(owner);
+        if(view==null || !owner.equals(view.owner()) || access.userId()!=view.userId()
+                || !PersonalStreams.traffic(verified).equals(view.snapshot().traffic())) throw denied();
+        if(!view.snapshot().active() || store.sql.now()>=view.snapshot().expiresAt()) throw conflict();
+        return view;
+    }
+
+    /** 内部授权请求不反调行为端。事件须指向同设备、同会话的原交付和当前仍能看到的目标。 */
+    public PersonalSession.Permit permit(PersonalSession.Target t) {
+        var p=t.person();
+        var prefs=users.read(p);
+        if(!sessionsAllowed(p,prefs)) throw denied();
+        if(t.itemId()==null) return new PersonalSession.Permit(t,prefs.userId(),policy(p,null).traffic(),null,null,null,null);
+        var op=store.sql.delivery(owner(p,prefs),t.deliveryId().toString());
+        if(op==null || !t.sessionRef().toString().equals(op.sessionRef()) || !p.device().equals(op.device())) throw missing();
+        var policy=policy(p,op.policyVersion());
+        var e=target(p,prefs,t.deliveryId(),t.itemId());
+        return new PersonalSession.Permit(t,prefs.userId(),policy.traffic(),uuid(e.exposureId()),
+                PersonalSession.category(e.category()),op.issuedMs(),op.expiresMs());
     }
 
     /** 原交付只做当前资格过滤，不补位、不改写原位置、不签发新引用。 */

@@ -48,13 +48,14 @@ final class PersonalDeliveryStore {
     }
 
     /** 先以 fence 校验归属，再写最终槽位，插入任意一项失败则整个交付保持未完成。 */
-    boolean complete(PersonalIdentity person,Result result,List<Entry> items) {
+    boolean complete(PersonalIdentity person,Result result,List<Entry> items,SessionUsage usage) {
         return Boolean.TRUE.equals(tx.execute(t->{
             if(result.slots()!=items.size()) throw unavailable();
             if(sql.freeze(result)!=1) return false;
             for(Entry item:items) {
                 if(sql.slot(person.scope(),result.deliveryId(),item)!=1) throw unavailable();
             }
+            if(usage!=null && sql.usage(usage)!=1) throw unavailable();
             audit(person,"ISSUE",result.deliveryId());
             return true;
         }));

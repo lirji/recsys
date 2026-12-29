@@ -59,6 +59,14 @@ public class RealtimeFeatureJob {
 
     public static void main(String[] args) throws Exception {
         Map<String, String> a = parseArgs(args);
+        String sessions=arg(a,"sessions","RT_SESSIONS","false");
+        if(!sessions.equalsIgnoreCase("false")) {
+            if(!sessions.equalsIgnoreCase("true") || Boolean.parseBoolean(arg(a,"reliable","RT_RELIABLE","false"))) {
+                throw new IllegalArgumentException("会话作业须在独立进程运行");
+            }
+            com.recsys.streaming.reliable.SessionProjectionJob.run(a);
+            return;
+        }
         if (Boolean.parseBoolean(arg(a, "reliable", "RT_RELIABLE", "false"))) {
             com.recsys.streaming.reliable.ReliableFeatureJob.run(a);
             return;

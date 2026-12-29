@@ -1,0 +1,86 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.recsys.behavior.persistence.mapper.primary.SessionSignalMapper">
+    <sql id="header">
+        session_ref::text AS ref,scope,traffic,subject,source,device,user_id,policy,generation,opened_ms AS opened,idle_ms AS idle,hard_ms AS hard,closed
+    </sql>
+    <sql id="actor">
+        scope=#{p.scope} AND subject=#{p.subject} AND source=#{p.source} AND device=#{p.device}
+    </sql>
+    <select id="serialize" resultType="boolean" useCache="false" flushCache="true" timeout="3">
+        SELECT pg_advisory_xact_lock(hashtextextended(concat_ws('/',#{scope},#{subject},#{source},#{device}),48135)) IS NOT NULL
+    </select>
+    <select id="current" resultType="com.recsys.behavior.persistence.mapper.primary.SessionSignalMapper$Head" useCache="false" flushCache="true" timeout="3">
+        SELECT <include refid="header"/> FROM personal_receipt_v1.session_owner
+        WHERE scope=#{scope} AND subject=#{subject} AND source=#{source} AND device=#{device} AND NOT closed FOR UPDATE
+    </select>
+    <select id="head" resultType="com.recsys.behavior.persistence.mapper.primary.SessionSignalMapper$Head" useCache="false" flushCache="true" timeout="3">
+        SELECT <include refid="header"/> FROM personal_receipt_v1.session_owner
+        WHERE <include refid="actor"/> AND session_ref=#{ref}::uuid <if test="lock">FOR UPDATE</if>
+    </select>
+    <insert id="open">
+        INSERT INTO personal_receipt_v1.session_owner(session_ref,scope,traffic,subject,source,device,user_id,policy,generation,
+            opened_ms,idle_ms,hard_ms,closed) VALUES(#{ref}::uuid,#{scope},#{traffic},#{subject},#{source},#{device},
+            #{userId},#{policy},#{generation},#{opened},#{idle},#{hard},#{closed})
+    </insert>
+    <update id="update">
+        UPDATE personal_receipt_v1.session_owner SET generation=#{generation},idle_ms=#{idle},closed=#{closed}
+         WHERE session_ref=#{ref}::uuid AND generation=#{generation}-1 AND NOT closed
+    </update>
+    <select id="command" resultType="com.recsys.behavior.persistence.mapper.primary.SessionSignalMapper$Original" useCache="false" flushCache="true">
+        SELECT command_id::text,session_ref::text AS ref,action,intent,seq,generation FROM personal_receipt_v1.session_command
+        WHERE <include refid="actor"/> AND command_id=#{id}::uuid
+    </select>
+    <insert id="save">
+        INSERT INTO personal_receipt_v1.session_command(scope,subject,source,device,command_id,session_ref,action,intent,seq,generation,created_ms)
+        VALUES (#{p.scope},#{p.subject},#{p.source},#{p.device},#{original.commandId}::uuid,#{original.ref}::uuid,
+                #{original.action},#{original.intent},#{original.seq},#{original.generation},#{now}) ON CONFLICT DO NOTHING
+    </insert>
+    <select id="existing" resultType="com.recsys.behavior.persistence.mapper.primary.SessionSignalMapper$Signal" useCache="false">
+        SELECT session_ref::text AS ref,seq,intent,generation,item_id AS item,exposure_id::text AS exposure,category_key AS category,kind,occurred_ms AS occurred,duration_ms AS duration,received_ms AS now
+          FROM personal_receipt_v1.session_signal WHERE session_ref=#{ref}::uuid AND seq=#{seq}
+    </select>
+    <select id="eligible" resultType="boolean" useCache="false">
+        SELECT EXISTS(SELECT 1 FROM personal_receipt_v1.exposure e JOIN personal_receipt_v1.fact f USING(scope,exposure_id)
+          WHERE e.scope=#{p.scope} AND e.subject=#{p.subject} AND e.source=#{p.source} AND e.traffic=#{traffic}
+            AND e.exposure_id=#{signal.exposure}::uuid AND e.item_id=#{signal.item} AND f.accepted_ms IS NOT NULL
+            AND f.kind=CASE WHEN #{signal.kind}='CLICK' THEN 'CLICK' ELSE 'VISIBLE' END)
+    </select>
+    <select id="overlaps" resultType="boolean" useCache="false">
+        SELECT EXISTS(SELECT 1 FROM personal_receipt_v1.session_signal WHERE session_ref=#{ref}::uuid AND kind=#{kind}
+            AND ((kind='CLICK' AND exposure_id=#{exposure}::uuid)
+              OR (kind='PLAY' AND item_id=#{item} AND duration_ms&gt;=#{duration})
+              OR (kind='DWELL' AND occurred_ms-duration_ms&lt;#{occurred} AND occurred_ms&gt;#{occurred}-#{duration})))
+    </select>
+    <insert id="insert">
+        INSERT INTO personal_receipt_v1.session_signal(session_ref,seq,intent,generation,item_id,exposure_id,category_key,
+                kind,occurred_ms,duration_ms,received_ms)
+        VALUES(#{ref}::uuid,#{seq},#{intent},#{generation},#{item},#{exposure}::uuid,#{category},#{kind},
+                #{occurred},#{duration},#{now})
+    </insert>
+    <select id="recent" resultType="com.recsys.common.personal.PersonalSession$Point" useCache="false">
+        SELECT item_id::text AS item,(array_agg(category_key ORDER BY occurred_ms DESC,seq DESC))[1] AS category,max(occurred_ms) AS occurred_ms,
+                bool_or(kind='CLICK') AS clicked,least(60000,coalesce(sum(duration_ms) FILTER(WHERE kind='DWELL'),0))::int AS dwell_ms,
+                coalesce(max(duration_ms) FILTER(WHERE kind='PLAY'),0) AS play_ms
+          FROM personal_receipt_v1.session_signal WHERE session_ref=#{ref}::uuid
+         GROUP BY item_id ORDER BY max(occurred_ms) DESC,item_id LIMIT 20
+    </select>
+    <delete id="erase">
+        DELETE FROM personal_receipt_v1.session_signal WHERE session_ref=#{ref}::uuid
+    </delete>
+    <select id="expired" resultType="com.recsys.behavior.persistence.mapper.primary.SessionSignalMapper$Head" useCache="false" flushCache="true">
+        SELECT <include refid="header"/> FROM personal_receipt_v1.session_owner
+         WHERE scope=#{scope} AND traffic=#{traffic} AND NOT closed AND idle_ms&lt;=#{now}
+         ORDER BY idle_ms LIMIT 30 FOR UPDATE SKIP LOCKED
+    </select>
+    <delete id="purge">
+        DELETE FROM personal_receipt_v1.session_owner WHERE session_ref IN
+           (SELECT session_ref FROM personal_receipt_v1.session_owner WHERE scope=#{scope} AND traffic=#{traffic}
+             AND closed AND hard_ms&lt;=#{now}-86400000 ORDER BY hard_ms LIMIT 30 FOR UPDATE SKIP LOCKED)
+    </delete>
+    <delete id="purgeEvents">
+        DELETE FROM personal_receipt_v1.outbox WHERE event_id IN
+           (SELECT event_id FROM personal_receipt_v1.outbox WHERE scope=#{scope} AND traffic=#{traffic} AND kind='SESSION'
+              AND state='PUBLISHED' AND created_at&lt;clock_timestamp()-interval '1 day' ORDER BY created_at LIMIT 100 FOR UPDATE SKIP LOCKED)
+    </delete>
+</mapper>

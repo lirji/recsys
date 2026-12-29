@@ -1,6 +1,7 @@
 package com.recsys.recengine.personal;
 
 import com.recsys.common.personal.PersonalProof;
+import com.recsys.common.personal.PersonalSession;
 import com.recsys.common.personal.PreferenceAuthority;
 import com.recsys.common.personal.Preferences;
 import com.recsys.platform.security.PersonalAccess;
@@ -36,10 +37,11 @@ public class PersonalDeliveryController {
     @PutMapping(value="/api/me/deliveries/{id}",consumes="application/json")
     public ResponseEntity<View> issue(@PathVariable String id,HttpServletRequest request) {
         var p=access.current();
-        var data=body(request,"scene","size","query");
+        var data=body(request,"scene","size","query","sessionRef");
         String scene=text(data,"scene",12);
         String query=data.has("query")?text(data,"query",128):null;
-        return reply(deliveries.issue(p,new VerifiedNaturalDeliveryService.Request(uuid(id),scene,number(data,"size",1,50),query)));
+        return reply(deliveries.issue(p,new VerifiedNaturalDeliveryService.Request(uuid(id),scene,number(data,"size",1,50),query,
+                data.has("sessionRef")?uuid(text(data,"sessionRef",36)):null)));
     }
 
     /** 丢响应、刷新或新设备恢复均按原命令号读取。 */
@@ -80,8 +82,7 @@ public class PersonalDeliveryController {
         var rules=s.rules().subList(start,end).stream().map(r->new Rule(r.ruleId().toString(),r.kind().name(),
                 r.kind()==Preferences.Kind.LESS_CATEGORY?"CATEGORY":"ITEM",r.target(),r.expiresMs(),Long.toString(r.version()))).toList();
         String next=end<s.rules().size()?s.revision()+"/"+rules.getLast().ruleId():null;
-        return response(new Page(Long.toString(s.revision()),s.writable(),s.sessions() &&
-                !com.recsys.common.personal.PersonalIdentity.NO_DEVICE.equals(person.device()),rules,next),false);
+        return response(new Page(Long.toString(s.revision()),s.writable(),deliveries.sessionsAllowed(person,s),rules,next),false);
     }
 
     /** 对已完成意图优先查重，再核对当前交付与内部冻结类目，保证屏蔽后仍能回查成功结果。 */
@@ -129,6 +130,14 @@ public class PersonalDeliveryController {
     public ResponseEntity<Receipt> lookup(@PathVariable String id,HttpServletRequest request) {
         noQuery(request);
         return receipt(users.find(access.current(),uuid(id)).orElseThrow(()->missing()));
+    }
+
+    /** 仅受理行为服务的独立会话授权核验，不在服务间透传终端令牌。 */
+    @PostMapping(value="/internal/personal/session-permit",consumes="application/json")
+    public ResponseEntity<PersonalSession.Permit> permit(@RequestBody PersonalSession.Target t,HttpServletRequest request) {
+        access.service("recsys-behavior",t.person());
+        noQuery(request);
+        return response(deliveries.permit(t),false);
     }
 
     /** 不挂网关的内部回查。传递完整资格引用，拒绝直接转发浏览器身份。 */
