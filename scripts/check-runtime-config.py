@@ -396,6 +396,7 @@ def inspect_stack(app, infra, stage):
                         "AD_UPLIFT_",
                         "AD_SERVING_MODE",
                         "RECSYS_RANK_EVIDENCE",
+                        "RECSYS_RECALL_INITIALIZECATALOG",
                         "NACOS_GROUP",
                         "NACOS_NAMESPACE",
                     )
