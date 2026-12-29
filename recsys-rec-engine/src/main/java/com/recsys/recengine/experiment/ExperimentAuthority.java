@@ -38,6 +38,10 @@ public class ExperimentAuthority {
     record Loaded(String version,long revision,VersionPayload payload) {}
     private volatile Loaded active;
     private RankAdmission admission;
+    private ServingWindow servingWindow;
+
+    @Autowired(required=false)
+    void useWindow(ServingWindow window) { this.servingWindow=window; }
 
     /** 旧版本库无需新表。开启单独准入时，先安装 V002 再启动全部成员。 */
     @Autowired(required=false)
@@ -160,6 +164,15 @@ public class ExperimentAuthority {
             body.put("coverage",expected==0?null:(double)ready/expected);
             body.put("complete",expected>0 && ready==expected && expected==members.size());
             body.put("members",members);
+            // 历史查询不能附上当前进程的统计。成员计数包含额外实例，避免隐藏混版。
+            if (asOf==null && servingWindow!=null) {
+                var proof=admission.current();
+                if (proof!=null) {
+                    long matching=members.stream().filter(m -> m.expected() && "READY".equals(m.reason())
+                            && proof.artifact().equals(m.artifact()) && proof.probe().equals(m.probe())).count();
+                    body.put("execution",servingWindow.snapshot(scope,instance,proof.artifact(),members.size(),matching,at/1000));
+                }
+            }
             return body;
         });
         affected(store.audit(scope,access.actor(),"readiness","onnx"));

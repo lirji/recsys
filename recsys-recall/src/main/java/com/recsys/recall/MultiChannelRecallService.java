@@ -111,6 +111,9 @@ public class MultiChannelRecallService implements RecallService {
         long deadline = started + TimeUnit.MILLISECONDS.toNanos(props.getParallel().getTotalTimeoutMs());
         var request = execution.admit(ctx.userId());
         if (request == null) {
+            if (ctx.explain() != null) {
+                for (var r : recallers) if (ctx.isEnabled(r.channel())) ctx.explain().complete(r.channel(), 0, false);
+            }
             execution.requestOutcome(RequestOutcome.REJECTED);
             return List.of();
         }
@@ -162,7 +165,7 @@ public class MultiChannelRecallService implements RecallService {
         if (ctx.explain() != null) {
             for (int i = 0; i < active.size(); i++) {
                 List<RecallItem> ch = perChannel.get(i);
-                ctx.explain().record(active.get(i).channel(), ch == null ? 0 : ch.size());
+                ctx.explain().complete(active.get(i).channel(), ch == null ? 0 : ch.size(), ch != null);
             }
         }
 

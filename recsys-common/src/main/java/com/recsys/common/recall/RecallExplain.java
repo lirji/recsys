@@ -14,6 +14,17 @@ public final class RecallExplain {
 
     private final Map<RecallChannel, Integer> perChannel = new LinkedHashMap<>();
 
+    private final java.util.EnumSet<RecallChannel> onTime = java.util.EnumSet.noneOf(RecallChannel.class);
+
+    /** 只有完整返回的路记为准时，空结果与超时分别统计。 */
+    public void complete(RecallChannel channel, int count, boolean completed) {
+        record(channel, count);
+        if (completed) onTime.add(channel);
+    }
+
+    /** 请求线程在合并后读取，避免异步迟到结果改写窗口。 */
+    public boolean onTime(RecallChannel channel) { return onTime.contains(channel); }
+
     /** 记某召回路去重前的原始召回条数(同路多次累加)。 */
     public void record(RecallChannel channel, int rawCount) {
         perChannel.merge(channel, rawCount, Integer::sum);

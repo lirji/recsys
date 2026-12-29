@@ -1,5 +1,12 @@
 package com.recsys.recengine.experiment;
 
+import com.recsys.common.content.ItemCatalogReader;
+import com.recsys.common.recall.*;
+import com.recsys.recall.MultiChannelRecallService;
+import com.recsys.recall.RecallProperties;
+import com.recsys.recall.channel.HotRecaller;
+import com.recsys.recall.channel.UserCfRecaller;
+import com.recsys.recall.execution.RecallExecution;
 import com.recsys.content.ContentService;
 import com.recsys.content.Item;
 import com.recsys.feature.RedisFeatureService;
@@ -69,7 +76,7 @@ class LocalRankAdmissionIT {
                 .withBean(LettuceConnectionFactory.class, () -> factory)
                 .withBean(StringRedisTemplate.class, () -> new StringRedisTemplate(factory))
                 .withUserConfiguration(RedisFeatureService.class, RuleRankService.class, RankRouter.class,
-                        OnnxRankService.class, RankAdmission.class, ExperimentAuthority.class)
+                        OnnxRankService.class, RankAdmission.class, ServingWindow.class, ExperimentAuthority.class)
                 .withInitializer(context -> context.getEnvironment().getPropertySources().addFirst(
                         new org.springframework.core.env.SystemEnvironmentPropertySource("compose", Map.of(
                                 "RECSYS_EXPERIMENT_VERSIONS_MODEL_ADMISSION", "true",
@@ -118,6 +125,39 @@ class LocalRankAdmissionIT {
                 second.refresh();
                 assertThat(second.loaded().version()).isEqualTo(current.version());
                 assertThat(first.readiness(null).get("complete")).isEqualTo(true);
+                // 探针和心跳不能冒充在线执行；单独运行隔离请求并冻结其真实计数。
+                assertThat(((ServingSnapshot) first.readiness(null).get("execution")).requested()).isZero();
+                var window = a.getBean(ServingWindow.class);
+                var redis = a.getBean(StringRedisTemplate.class);
+                var props = new RecallProperties();
+                props.getParallel().setTotalTimeoutMs(2000);
+                props.getParallel().setTimeoutMs(1800);
+                var hot = new HotRecaller(redis,mock(ItemCatalogReader.class),props);
+                var cf = new UserCfRecaller(redis,props);
+                hot.bindRelease(System.getenv("PROBE_FEATURE_RELEASE"),"v2");
+                cf.bindRelease(System.getenv("PROBE_FEATURE_RELEASE"),"v2");
+                var pool = new RecallExecution(props,new io.micrometer.core.instrument.simple.SimpleMeterRegistry());
+                try {
+                    var recall = new MultiChannelRecallService(List.of(hot,cf),props,null,null,pool);
+                    for (long user=6; user<=25; user++) {
+                        var explain = new RecallExplain();
+                        var items = recall.recall(new RecallContext(user,200,"home",List.of(),Map.of(),explain));
+                        assertThat(items).isNotEmpty();
+                        window.recall(explain,items);
+                        var outcome = a.getBean(RankRouter.class).rankWithEvidence(user,List.of(1L,2L,3L,4L,5L),"home","onnx");
+                        assertThat(outcome.served()).isEqualTo("onnx");
+                        window.rank(outcome);
+                    }
+                } finally { pool.close(); }
+                var status = first.readiness(null);
+                assertThat(first.readiness((long)status.get("asOf"))).doesNotContainKey("execution");
+                var result = (ServingSnapshot)status.get("execution");
+                assertThat(result.adopted()).isEqualTo(20);
+                assertThat(result.ready()).isEqualTo(2);
+                assertThat(result.lanes().get("HOT").returned()).isPositive();
+                assertThat(result.lanes().get("U2U").returned()).isPositive();
+                new com.fasterxml.jackson.databind.ObjectMapper().writeValue(
+                        new java.io.File("target/local-serving-snapshot.json"),result);
                 assertThat(db.queryForObject("select count(distinct instance) from experiment_rank_probe where status='READY' and version=?",
                         Integer.class, current.version())).isEqualTo(2);
                 assertThat(db.queryForObject("select count(*) from experiment_rank_binding", Integer.class)).isOne();

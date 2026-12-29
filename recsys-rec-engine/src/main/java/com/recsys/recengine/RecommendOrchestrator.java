@@ -63,6 +63,12 @@ public class RecommendOrchestrator {
     private final ContentGateway contentGateway;
     private final RecCache recCache;
     // 新口径或特征试点旁路旧结果缓存，防止以同一个实验版本命中另一代结果。
+    private com.recsys.recengine.experiment.ServingWindow servingWindow;
+
+    /** 仅显式部署准入时采集，不改变默认排序、缓存或曝光路径。 */
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    void observe(com.recsys.recengine.experiment.ServingWindow window) { servingWindow=window; }
+
     private boolean isolatedInputs;
     private String snapshotNamespace;
 
@@ -203,7 +209,8 @@ public class RecommendOrchestrator {
         // 无活动 span 时回退短 UUID。见 TraceIds。
         String traceId = traceIds.current();
         // explain 收集器:非 explain 时全为 null,后续均 if(explain) 守卫,热路径无额外开销。
-        RecallExplain recallExplain = explain ? new RecallExplain() : null;
+        boolean measured = servingWindow!=null && !explain && override==null;
+        RecallExplain recallExplain = explain || measured ? new RecallExplain() : null;
         List<RecommendExplain.Stage> explainStages = explain ? new ArrayList<>() : null;
         Map<Long, RecommendExplain.ScoreBreakdown> explainScores = explain ? new LinkedHashMap<>() : null;
         // 观测:整条编排耗时(P99 是核心 SLA 指标),tag 区分排序策略/冷启动/结果状态
@@ -296,6 +303,7 @@ public class RecommendOrchestrator {
             List<RecallItem> recalled = recallService.recall(new RecallContext(
                     req.userId(), Math.max(req.size() * 20, 200), req.scene(), channels, recallParams,
                     queryTerms, recallExplain, null));
+            if (measured) servingWindow.recall(recallExplain,recalled);
             if (recalled.isEmpty()) {
                 meterRegistry.counter("recsys.recommend.empty", "stage", "recall").increment();
                 outcome = "empty";
@@ -336,10 +344,11 @@ public class RecommendOrchestrator {
             }
 
             // 4. 排序(按实验选中的策略;null 回落全局配置)
-            RankRouter.Decision scoring = capture ? rankRouter.rankWithEvidence(
+            RankRouter.Decision scoring = capture || measured ? rankRouter.rankWithEvidence(
                     req.userId(), candidateIds, req.scene(), decision.rankStrategy()) : null;
-            List<RankedItem> ranked = capture ? scoring.items() : rankRouter.rank(
+            List<RankedItem> ranked = capture || measured ? scoring.items() : rankRouter.rank(
                     req.userId(), candidateIds, req.scene(), decision.rankStrategy());
+            if (measured) servingWindow.rank(scoring);
             // 4b. 影子流量(P5):按比例异步用影子策略再排一次,只对比打点、不影响返回(零风险灰度评估)
             shadowRankRunner.maybeShadow(req.userId(), candidateIds, req.scene(),
                     decision.rankStrategy(), ranked);
