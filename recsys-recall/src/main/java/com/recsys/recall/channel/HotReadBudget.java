@@ -47,6 +47,15 @@ final class HotReadBudget implements AutoCloseable {
             } catch (ExecutionException | TimeoutException | RejectedExecutionException failure) {
                 task.cancel(true); blockedUntil.set(System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(config.getFailureCooldownMs()));
                 count("redis_unavailable");
+                // 保留既有总数，另记本地执行器观察到的失败阶段，不推断 Redis 服务端根因。
+                String reason = switch (failure) {
+                    case RejectedExecutionException ignored -> "rejected";
+                    case TimeoutException ignored -> "wait_timeout";
+                    case ExecutionException error -> error.getCause() instanceof TimeoutException
+                            ? "task_timeout" : "execution_error";
+                    default -> "execution_error";
+                };
+                meters.counter("recsys.recall.hot.failure", "reason", reason, "source", "redis").increment();
             }
         }
         Snapshot cached = snapshot;

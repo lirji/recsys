@@ -208,3 +208,18 @@ java -jar recsys-offline/target/recsys-offline-*.jar --job=dataset-vectors \
 `recsys.recall.initialize-catalog=true` 在启动阶段按 COLD 配额直接读目录一次，避开召回中的异常兜底和用户行为路径。单独启用只观察。配置 `recsys.recall.require-catalog=true` 隐含预读，并通过 `coldCatalogReadiness` 阻止未就绪实例接流。两项都默认关闭，关闭后重启恢复旧行为。若配置中心覆盖 readiness 组，必须同时保留 readinessState、modelReadiness 和 coldCatalogReadiness。存活探针不依赖目录。
 
 启动等待上限 5 秒。空结果为 EMPTY，配额不可用或依赖异常为 UNAVAILABLE，超时为 TIMEOUT。强制模式由后续健康检查触发重试，间隔至少 30 秒，旧读取仍在运行时禁止并发重试。首次成功后固定为 READY，只证明启动时可读取。运行期可用性及独占和混合负载下各 600 次满额仍须独立验证。通过 `ColdCatalogInitializationTest` 复验默认关闭、空库策略、故障恢复、并发探测和取消。
+
+<a id="capacity-pair"></a>
+
+## 2026-12-29 本地容量对照
+
+使用 `204a8ba2` 同一源码快照中的推荐模块，在独立目录按[长窗命令](../runtime-correctness/RECALL_WINDOWS.md)运行两次 `RecallCapacityProbe#capacity+controls`。JDK 21，2 个可见处理器，768 MiB 堆，每秒 2 个新用户，数据库已看源，默认关闭预读。首访后先复读缓存，再计时 600 个不同用户。真实 PostgreSQL 与 Redis 由独占容器提供。并行组在窗口开始时另起离线模块 DAG 测试、三次编译、广告模拟及热门榜测试。第三次编译发现新增测试的资源关闭方式错误，修正后重编。并行任务只覆盖窗口的一部分，不是持续五分钟的恒定 CPU 压力。
+
+|环境|首访 3 条|窗口毫秒|满额|空结果|P95 毫秒|P99 毫秒|热门 Redis 不可用|热门数据库不可用|COLD 超时|
+|---|---|---|---|---|---|---|---|---|---|
+|独占|637 ms|300015|600/600|0|77.181|143.002|2|0|0|
+|并行|677 ms|300013|600/600|0|174.357|247.887|12|6|2|
+
+分位数仅覆盖自然候选调用。通道计数含首访，不含随后的控制组，可能在同一请求上重叠。两组的短库均返回 2 条、空库返回空，不写完整结果缓存。并行时其他通道补足了结果，尾延迟和单路故障仍需关注。此对照不证明网关耗时、峰值容量、稳定性目标或开启预读后的收益。
+
+在这轮快照之后保留 `redis_unavailable` 总计数，并新增 `recsys.recall.hot.failure`。来源为 redis，原因分为 rejected、wait_timeout、task_timeout 和 execution_error。指标说明本地观察到的失败类别，无法追溯拆分上述旧计数。
