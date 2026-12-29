@@ -10,6 +10,12 @@ public interface DatasetMapper {
     record Movie(int rowNo, long itemId, String title, String genres) {}
     record Rating(int rowNo, long userId, long itemId, int halfStars, long eventSeconds) {}
 
+    record Sample(int rowNo, long userId, long itemId, double rating, String category) {}
+
+    /** 只读取已发布版本，按原行号取确定顺序。 */
+    List<Sample> samples(@Param("id") String id, @Param("cutoff") long cutoff,
+                         @Param("after") int after, @Param("limit") int limit);
+
     /** 同摘要并发创建仅一方成功。 */
     int create(Header header);
     /** 核对不可变头并锁定版本，串行处理同一批次。 */

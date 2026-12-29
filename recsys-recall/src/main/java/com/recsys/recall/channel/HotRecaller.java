@@ -31,6 +31,20 @@ public class HotRecaller implements ChannelRecaller {
     private final RecallProperties props;
     private final String realtimeKey;
     private final HotReadBudget budget;
+    private String publishedHot;
+
+    /** 试点期间只查固定代榜单，不混入旧实时榜或旧离线榜。 */
+    @org.springframework.beans.factory.annotation.Autowired
+    public void bindRelease(@org.springframework.beans.factory.annotation.Value("${recsys.feature.release:}") String id,
+                            @org.springframework.beans.factory.annotation.Value("${recsys.feedback.policy:legacy}") String policy) {
+        if (id.isEmpty()) return;
+        var release = com.recsys.common.constant.FeatureRelease.parse(id);
+        if (!"v2".equals(policy) || !com.recsys.common.constant.FeatureRelease.validManifest(
+                redis.opsForValue().get(release.manifest()))) {
+            throw new IllegalStateException("热门版本未发布或反馈口径不符");
+        }
+        publishedHot = release.prefix() + RedisKeys.HOT_RECALL;
+    }
 
     public HotRecaller(StringRedisTemplate redis, ItemCatalogReader itemCatalog, RecallProperties props) {
         this(redis, itemCatalog, props, "");
@@ -68,9 +82,10 @@ public class HotRecaller implements ChannelRecaller {
     public List<RecallItem> recall(RecallContext ctx) {
         int limit = props.getQuota().getHot();
         return budget.read(limit, () -> {
+            if (publishedHot != null) return fromRedis(publishedHot, limit);
             List<RecallItem> realtime = fromRedis(realtimeKey, limit);
             return realtime.isEmpty() ? fromRedis(RedisKeys.HOT_RECALL, limit) : realtime;
-        }, () -> fromDb(limit));
+        }, () -> publishedHot == null ? fromDb(limit) : List.of());
     }
 
     @jakarta.annotation.PreDestroy

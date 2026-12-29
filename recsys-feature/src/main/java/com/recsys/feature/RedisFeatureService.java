@@ -26,6 +26,20 @@ public class RedisFeatureService implements FeatureService {
 
     private final StringRedisTemplate redis;
     private final FeatureReadProperties config;
+    private String readPrefix = "";
+
+    /** 仅在实例启动时绑定已发布版本。旧作业的写入仍限定在旧键空间。 */
+    @org.springframework.beans.factory.annotation.Autowired
+    public void bindRelease(@org.springframework.beans.factory.annotation.Value("${recsys.feature.release:}") String id,
+                            @org.springframework.beans.factory.annotation.Value("${recsys.feedback.policy:legacy}") String policy) {
+        if (id.isEmpty()) return;
+        var release = com.recsys.common.constant.FeatureRelease.parse(id);
+        if (!"v2".equals(policy) || !com.recsys.common.constant.FeatureRelease.validManifest(
+                redis.opsForValue().get(release.manifest()))) {
+            throw new IllegalStateException("特征版本未发布或反馈口径不符");
+        }
+        readPrefix = release.prefix();
+    }
     private final java.util.concurrent.ThreadPoolExecutor reads;
     private final io.micrometer.core.instrument.MeterRegistry meters;
 
@@ -55,12 +69,12 @@ public class RedisFeatureService implements FeatureService {
 
     @Override
     public Map<String, Double> userFeatures(long userId) {
-        return boundedRead(() -> readNumericHash(RedisKeys.userFeature(userId)));
+        return boundedRead(() -> readNumericHash(readPrefix + RedisKeys.userFeature(userId)));
     }
 
     @Override
     public Map<String, Double> itemFeatures(long itemId) {
-        return boundedRead(() -> readNumericHash(RedisKeys.itemFeature(itemId)));
+        return boundedRead(() -> readNumericHash(readPrefix + RedisKeys.itemFeature(itemId)));
     }
 
     /**
@@ -84,7 +98,7 @@ public class RedisFeatureService implements FeatureService {
         Map<Long, Map<String, Double>> out = new HashMap<>();
         List<Object> raw = redis.executePipelined((RedisCallback<Object>) connection -> {
             for (Long id : ids) {
-                connection.hGetAll(RedisKeys.itemFeature(id).getBytes(StandardCharsets.UTF_8));
+                connection.hGetAll((readPrefix + RedisKeys.itemFeature(id)).getBytes(StandardCharsets.UTF_8));
             }
             return null;   // pipeline 回调必须返回 null
         });

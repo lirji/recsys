@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.recsys.offline.persistence.mapper.dataset.DatasetVectorMapper">
+    <insert id="start">
+        INSERT INTO training_v1.vector_release(version,dataset_id,scope,cutoff_seconds)
+        SELECT #{version},dataset_id,#{scope},#{cutoff} FROM training_v1.dataset_batch
+        WHERE dataset_id=#{datasetId} AND state='PUBLISHED' AND cutoff_seconds &gt;= #{cutoff}
+        ON CONFLICT DO NOTHING
+    </insert>
+    <select id="missing" resultType="com.recsys.offline.persistence.mapper.dataset.DatasetMapper$Movie">
+        SELECT m.row_no,m.item_id,m.title,m.genres
+        FROM training_v1.vector_release v JOIN training_v1.published_movie m USING(dataset_id)
+        WHERE v.version=#{version} AND v.published_at IS NULL AND NOT EXISTS (
+            SELECT 1 FROM training_v1.item_vector_v2 i WHERE i.version=v.version AND i.item_id=m.item_id)
+        ORDER BY m.item_id LIMIT #{limit}
+    </select>
+    <insert id="append">
+        INSERT INTO training_v1.item_vector_v2(version,item_id,embedding)
+        SELECT v.version,m.item_id,CAST(#{vector} AS vector)
+        FROM training_v1.vector_release v JOIN training_v1.published_movie m USING(dataset_id)
+        WHERE v.version=#{version} AND v.published_at IS NULL AND m.item_id=#{item}
+        ON CONFLICT DO NOTHING
+    </insert>
+    <select id="counts" resultType="com.recsys.offline.persistence.mapper.dataset.DatasetVectorMapper$Counts">
+        SELECT b.movie_count AS movies,
+               (SELECT count(*)::int FROM training_v1.item_vector_v2 i WHERE i.version=v.version) AS items,
+               (SELECT count(DISTINCT user_id)::int FROM training_v1.published_rating r
+                WHERE r.dataset_id=v.dataset_id AND rating BETWEEN 4 AND 5 AND event_seconds &lt;= v.cutoff_seconds) AS eligible,
+               (SELECT count(*)::int FROM training_v1.user_vector_v2 u WHERE u.version=v.version) AS users,
+               v.published_at IS NOT NULL AS published
+        FROM training_v1.vector_release v JOIN training_v1.dataset_batch b USING(dataset_id)
+        WHERE v.version=#{version} AND b.state='PUBLISHED'
+    </select>
+    <insert id="profiles">
+        INSERT INTO training_v1.user_vector_v2(version,user_id,embedding)
+        SELECT v.version,r.user_id,l2_normalize(avg(i.embedding))
+        FROM training_v1.vector_release v JOIN training_v1.published_rating r USING(dataset_id)
+        JOIN training_v1.item_vector_v2 i ON i.version=v.version AND i.item_id=r.item_id
+        WHERE v.version=#{version} AND v.published_at IS NULL AND r.rating BETWEEN 4 AND 5
+        AND r.event_seconds &lt;= v.cutoff_seconds GROUP BY v.version,r.user_id
+        ON CONFLICT DO NOTHING
+    </insert>
+    <update id="publish">
+        UPDATE training_v1.vector_release SET published_at=now() WHERE version=#{version} AND published_at IS NULL
+    </update>
+    <select id="nearest" resultType="long">
+        SELECT item_id FROM training_v1.item_vector_v2 i
+        WHERE i.version=#{version} AND EXISTS (SELECT 1 FROM training_v1.vector_release v
+          JOIN training_v1.user_vector_v2 u USING(version)
+          WHERE v.version=#{version} AND published_at IS NOT NULL AND u.user_id=#{user})
+        ORDER BY i.embedding &lt;=&gt; (SELECT embedding FROM training_v1.user_vector_v2
+            WHERE version=#{version} AND user_id=#{user}) LIMIT #{limit}
+    </select>
+</mapper>

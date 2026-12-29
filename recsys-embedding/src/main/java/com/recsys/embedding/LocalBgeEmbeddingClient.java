@@ -43,6 +43,19 @@ public class LocalBgeEmbeddingClient implements EmbeddingClient {
     private OrtEnvironment env;
     private OrtSession session;
     private BgeTokenizer tokenizer;
+    private String modelDigest;
+    private String vocabDigest;
+
+    /** 对已装载的模型和词表绑定空间，作业不能只凭文件名断点续跑。 */
+    public String loadedArtifacts() {
+        if (!ready) throw new IllegalStateException("本地模型尚未就绪");
+        return modelDigest + "/" + vocabDigest;
+    }
+
+    private static String digest(byte[] bytes) throws Exception {
+        return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));
+    }
+
     private volatile boolean ready = false;
 
     public LocalBgeEmbeddingClient(EmbeddingProperties props) {
@@ -62,9 +75,17 @@ public class LocalBgeEmbeddingClient implements EmbeddingClient {
                         modelPath, vocabPath);
                 return;
             }
+            vocabDigest = digest(Files.readAllBytes(vocabPath));
             tokenizer = new BgeTokenizer(vocabPath, cfg.isLowercase());
+            if (!vocabDigest.equals(digest(Files.readAllBytes(vocabPath)))) {
+                throw new IllegalStateException("加载期间词表发生变化");
+            }
             env = OrtEnvironment.getEnvironment();
-            session = env.createSession(Files.readAllBytes(modelPath), new OrtSession.SessionOptions());
+            byte[] model = Files.readAllBytes(modelPath);
+            modelDigest = digest(model);
+            try (var options = new OrtSession.SessionOptions()) {
+                session = env.createSession(model, options);
+            }
             ready = true;
             log.info("本地 BGE 向量化加载成功:model={}, 维度={}, 池化={}, maxSeqLen={}",
                     modelPath, dimension(), cfg.getPooling(), cfg.getMaxSeqLen());
