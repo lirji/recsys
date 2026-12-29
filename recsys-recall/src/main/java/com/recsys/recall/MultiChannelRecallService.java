@@ -6,6 +6,8 @@ import com.recsys.common.recall.RecallItem;
 import com.recsys.common.recall.RecallService;
 import com.recsys.recall.channel.ChannelRecaller;
 import com.recsys.recall.channel.RecentPositiveItemsSource;
+import com.recsys.recall.execution.RecallExecution.ChannelOutcome;
+import com.recsys.recall.execution.RecallExecution.RequestOutcome;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -108,9 +110,15 @@ public class MultiChannelRecallService implements RecallService {
         long started = System.nanoTime();
         long deadline = started + TimeUnit.MILLISECONDS.toNanos(props.getParallel().getTotalTimeoutMs());
         var request = execution.admit(ctx.userId());
-        if (request == null) return List.of();
+        if (request == null) {
+            execution.requestOutcome(RequestOutcome.REJECTED);
+            return List.of();
+        }
         try { return recallWithin(snapshot(ctx), request, deadline); }
-        finally { request.close(); execution.duration(System.nanoTime() - started); }
+        catch (RuntimeException failure) {
+            execution.requestOutcome(RequestOutcome.UNKNOWN);
+            throw failure;
+        } finally { request.close(); execution.duration(System.nanoTime() - started); }
     }
 
     /** 把调用方可变集合冻结；explain仍仅由请求线程合并写入。 */
@@ -144,7 +152,7 @@ public class MultiChannelRecallService implements RecallService {
                         return Thread.currentThread().isInterrupted() || System.nanoTime() >= prefetchDeadline
                                 ? seeded.withBehaviorSequence(List.of()) : withPrefetchedSequence(seeded, active);
                     });
-            RecallContext prefetched = await(task);
+            RecallContext prefetched = await(task, null);
             ctx = prefetched == null ? original.withRecentPositiveItems(List.of()).withBehaviorSequence(List.of()) : snapshot(prefetched);
         }
         // 各路并行调用(有界线程池 + 单路超时);任一路超时/异常当空,不阻断其余路与合并。
@@ -199,6 +207,8 @@ public class MultiChannelRecallService implements RecallService {
             out.add(new RecallItem(e.getKey(), m.score, primary, ordered));
         }
         log.debug("用户 {} 多路召回合并后候选 {} 个", ctx.userId(), out.size());
+        execution.requestOutcome(!out.isEmpty() ? RequestOutcome.RESULTS : active.isEmpty() ? RequestOutcome.NO_CHANNEL
+                : perChannel.stream().allMatch(java.util.Objects::isNull) ? RequestOutcome.NO_SUCCESS : RequestOutcome.RETURNED_EMPTY);
         return out;
     }
 
@@ -245,45 +255,78 @@ public class MultiChannelRecallService implements RecallService {
     private List<List<RecallItem>> runRecallers(List<ChannelRecaller> active, RecallContext ctx,
             com.recsys.recall.execution.RecallExecution.Request request, long deadline) {
         var tasks = new ArrayList<com.recsys.recall.execution.RecallExecution.Task<List<RecallItem>>>();
-        List<List<RecallItem>> out = new ArrayList<>(active.size());
+        var attempts = new ArrayList<Attempt>(active.size());
+        boolean parallel = props.getParallel().isEnabled();
         try {
             for (ChannelRecaller recaller : active) {
-                if (Thread.currentThread().isInterrupted() || System.nanoTime() >= deadline) { tasks.add(null); if (!props.getParallel().isEnabled()) out.add(List.of()); continue; }
+                Attempt attempt = new Attempt(recaller.channel());
+                attempts.add(attempt);
+                if (Thread.currentThread().isInterrupted() || System.nanoTime() >= deadline) {
+                    attempt.failure = Thread.currentThread().isInterrupted() ? ChannelOutcome.INTERRUPTED : ChannelOutcome.NOT_STARTED;
+                    tasks.add(null);
+                    continue;
+                }
                 long channelDeadline = Math.min(deadline, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(props.getParallel().getTimeoutMs()));
-                var task = execution.submit(poolFor(recaller.channel()), request, channelDeadline, () -> safeRecall(recaller, ctx));
+                var task = execution.submit(poolFor(recaller.channel()), request, channelDeadline, () -> boundedRecall(recaller, ctx));
                 tasks.add(task);
-                if (!props.getParallel().isEnabled()) { var result = await(task); out.add(result == null ? List.of() : result); }
+                if (task == null) attempt.failure = ChannelOutcome.QUEUE_REJECTED;
+                else if (!parallel) attempt.items = await(task, attempt);
             }
-            if (props.getParallel().isEnabled()) for (var task : tasks) { var result = await(task); out.add(result == null ? List.of() : result); }
+            if (parallel) {
+                for (int i = 0; i < tasks.size(); i++) {
+                    if (tasks.get(i) != null) attempts.get(i).items = await(tasks.get(i), attempts.get(i));
+                }
+            }
+            // 先收齐结果再注册指标，避免注册开销挤占其他通道的时限。
+            List<List<RecallItem>> out = new ArrayList<>(active.size());
+            for (Attempt attempt : attempts) {
+                var items = attempt.items;
+                execution.channelOutcome(attempt.channel, items == null ? attempt.failure
+                        : items.isEmpty() ? ChannelOutcome.RETURNED_EMPTY : ChannelOutcome.RESULTS, items == null ? null : items.size());
+                out.add(items);
+            }
             return out;
         } finally { for (var task : tasks) if (task != null && !task.isDone()) task.cancel(true); }
     }
 
-    private <T> T await(com.recsys.recall.execution.RecallExecution.Task<T> task) {
+    /** 仅请求线程写入最终结果；迟到的任务不能修改指标或 explain。 */
+    private static final class Attempt {
+        final RecallChannel channel;
+        List<RecallItem> items;
+        ChannelOutcome failure = ChannelOutcome.UNKNOWN;
+        Attempt(RecallChannel channel) { this.channel = channel; }
+    }
+
+    private <T> T await(com.recsys.recall.execution.RecallExecution.Task<T> task, Attempt attempt) {
         if (task == null) return null;
+        ChannelOutcome failure;
         try {
             long remaining = task.deadline - System.nanoTime();
             T result = task.isDone() ? task.get() : task.get(Math.max(0, remaining), TimeUnit.NANOSECONDS);
-            if (task.completedAt() > task.deadline) { execution.count("late_result"); return null; }
-            return result;
+            if (task.completedAt() <= task.deadline) return result;
+            failure = ChannelOutcome.LATE_RESULT;
         } catch (InterruptedException interrupted) {
-            task.cancel(true); Thread.currentThread().interrupt(); execution.count("interrupted"); return null;
+            task.cancel(true);
+            Thread.currentThread().interrupt();
+            failure = ChannelOutcome.INTERRUPTED;
         } catch (TimeoutException timeout) {
-            task.cancel(true); execution.count("timeout"); return null;
-        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.CancellationException failed) {
-            execution.count("failed"); return null;
+            task.cancel(true);
+            failure = ChannelOutcome.TIMEOUT;
+        } catch (java.util.concurrent.ExecutionException failed) {
+            failure = failed.getCause() instanceof TimeoutException ? ChannelOutcome.TIMEOUT : ChannelOutcome.FAILED;
+            if (attempt != null) log.warn("召回路 {} 失败,跳过: {}", attempt.channel, failed.getCause().getClass().getSimpleName());
+        } catch (java.util.concurrent.CancellationException cancelled) {
+            failure = ChannelOutcome.FAILED;
         }
+        if (attempt != null) attempt.failure = failure;
+        execution.count(failure.code());
+        return null;
     }
 
-    /** 单路召回的异常/空保护:永远返回非 null List(在工作线程内执行,异常不外泄)。 */
-    private List<RecallItem> safeRecall(ChannelRecaller r, RecallContext ctx) {
-        try {
-            List<RecallItem> items = r.recall(ctx);
-            return items == null ? List.of() : List.copyOf(items.subList(0, Math.min(items.size(), props.getParallel().getMaxResultsPerChannel())));
-        } catch (Exception e) {
-            log.warn("召回路 {} 失败,跳过: {}", r.getClass().getSimpleName(), e.getMessage());
-            return List.of();
-        }
+    /** 保留 null 与合法空集的区别；异常由 Future 交给请求线程统一降级。 */
+    private List<RecallItem> boundedRecall(ChannelRecaller r, RecallContext ctx) {
+        List<RecallItem> items = r.recall(ctx);
+        return items == null ? null : List.copyOf(items.subList(0, Math.min(items.size(), props.getParallel().getMaxResultsPerChannel())));
     }
 
     /** RRF:本路按分降序定名次,贡献 1/(k+rank) 累加;名次而非原始分,免归一化、抗量纲。 */

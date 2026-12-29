@@ -1,6 +1,7 @@
 package com.recsys.recall.execution;
 
 import com.recsys.common.error.ErrorCode;
+import com.recsys.common.recall.RecallChannel;
 import com.recsys.recall.RecallProperties;
 import io.micrometer.context.ContextSnapshotFactory;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -22,6 +23,8 @@ public final class RecallExecution {
     public final ThreadPoolExecutor slow;
     public final ThreadPoolExecutor fast;
     public final ThreadPoolExecutor prefetch;
+    // 复用工厂，快照仍逐次捕获，不能跨请求复用线程上下文。
+    private static final ContextSnapshotFactory SNAPSHOTS = ContextSnapshotFactory.builder().clearMissing(true).build();
     private final MeterRegistry meters;
     private final ConcurrentMap<Long, Request> requests = new ConcurrentHashMap<>();
     private final Semaphore admission;
@@ -49,6 +52,9 @@ public final class RecallExecution {
     public static ThreadPoolExecutor pool(String name, int threads, int queue, MeterRegistry meters) {
         if (threads < 1 || threads > 128 || queue < 0 || queue > 10_000) throw new IllegalArgumentException(ErrorCode.VALIDATION_FAILED.displayMessage());
         var counter = new AtomicInteger();
+        // 池初始化时绑定指标，避免在首个限时任务的 beforeExecute 注册计时器。
+        var waitTimer = meters.timer("recsys.executor.queue.wait", "pool", name);
+        var runTimer = meters.timer("recsys.executor.run.duration", "pool", name);
         var executor = new ThreadPoolExecutor(threads, threads, 0, TimeUnit.MILLISECONDS,
                 queue == 0 ? new SynchronousQueue<>() : new ArrayBlockingQueue<>(queue), task -> {
                     var thread = new Thread(task, name + "-" + counter.incrementAndGet()); thread.setDaemon(true); return thread;
@@ -56,12 +62,12 @@ public final class RecallExecution {
             @Override protected void beforeExecute(Thread thread, Runnable runnable) {
                 if (runnable instanceof Task<?> task) {
                     task.startedAt = System.nanoTime();
-                    meters.timer("recsys.executor.queue.wait", "pool", name).record(task.startedAt - task.submittedAt, TimeUnit.NANOSECONDS);
+                    waitTimer.record(task.startedAt - task.submittedAt, TimeUnit.NANOSECONDS);
                 }
                 super.beforeExecute(thread, runnable);
             }
             @Override protected void afterExecute(Runnable runnable, Throwable failure) {
-                if (runnable instanceof Task<?> task) meters.timer("recsys.executor.run.duration", "pool", name)
+                if (runnable instanceof Task<?> task) runTimer
                         .record(System.nanoTime() - task.startedAt, TimeUnit.NANOSECONDS);
                 super.afterExecute(runnable, failure);
             }
@@ -100,7 +106,7 @@ public final class RecallExecution {
 
     /** 捕获已有Observation/Tracing与MDC；不注册或传播Spring事务ThreadLocal。 */
     public static <T> Callable<T> contextual(Callable<T> work) {
-        var snapshot = ContextSnapshotFactory.builder().clearMissing(true).build().captureAll();
+        var snapshot = SNAPSHOTS.captureAll();
         Map<String, String> captured = MDC.getCopyOfContextMap();
         return () -> {
             Map<String, String> previous = MDC.getCopyOfContextMap();
@@ -142,6 +148,37 @@ public final class RecallExecution {
             if (!started.get()) { owner.remove(this); releaseOnce(); }
         }
         private void releaseOnce() { if (released.compareAndSet(false, true)) release.run(); }
+    }
+
+    /** 请求和通道使用独立的稳定标签，禁止传入异常文本或其他动态值。 */
+    public enum RequestOutcome {
+        RESULTS("results"), RETURNED_EMPTY("returned_empty"), NO_CHANNEL("no_channel"),
+        NO_SUCCESS("no_success"), REJECTED("rejected"), UNKNOWN("unknown");
+        private final String code;
+        RequestOutcome(String code) { this.code = code; }
+    }
+
+    /** 不确定的来源空值不等同于通道按时返回的空列表。 */
+    public enum ChannelOutcome {
+        RESULTS("results"), RETURNED_EMPTY("returned_empty"), NOT_STARTED("not_started"),
+        QUEUE_REJECTED("queue_rejected"), TIMEOUT("timeout"), LATE_RESULT("late_result"),
+        INTERRUPTED("interrupted"), FAILED("failed"), UNKNOWN("unknown");
+        private final String code;
+        ChannelOutcome(String code) { this.code = code; }
+
+        /** 复用执行器原有事件名。 */
+        public String code() { return code; }
+    }
+
+    /** 以请求为分母，拒绝不计入通道尝试。 */
+    public void requestOutcome(RequestOutcome outcome) {
+        meters.counter("recsys.recall.requests", "outcome", outcome.code).increment();
+    }
+
+    /** 仅记录按时返回的候选数量，异常不能混入合法的零值。 */
+    public void channelOutcome(RecallChannel channel, ChannelOutcome outcome, Integer size) {
+        meters.counter("recsys.recall.channel", "channel", channel.name(), "outcome", outcome.code).increment();
+        if (size != null) meters.summary("recsys.recall.candidates", "channel", channel.name()).record(size);
     }
 
     public void count(String outcome) { meters.counter("recsys.recall.execution", "outcome", outcome).increment(); }
