@@ -1,0 +1,47 @@
+// 仅拼接到独占测试实例的 recsys.zed，沿用 user。每个动作单独授予，禁止从管理角色推导。
+definition observation {
+    relation grant_view: user
+    permission view = grant_view
+}
+definition trace_resource {
+    relation grant_view: user
+    permission view = grant_view
+}
+definition metric {
+    relation grant_view: user
+    permission view = grant_view
+}
+definition report {
+    relation grant_view: user
+    permission view = grant_view
+}
+definition incident {
+    relation grant_view: user
+    permission view = grant_view
+    relation grant_logs: user
+    permission logs = grant_logs
+    relation grant_log_trace: user
+    permission log_trace = grant_log_trace
+    relation grant_claim: user
+    permission claim = grant_claim
+    relation grant_transfer: user
+    permission transfer = grant_transfer
+    relation grant_resolve: user
+    permission resolve = grant_resolve
+}
+definition experience {
+    relation grant_view: user
+    permission view = grant_view
+    relation grant_send: user
+    permission send = grant_send
+}
+definition experiment {
+    relation grant_view: user
+    permission view = grant_view
+    relation grant_apply: user
+    permission apply = grant_apply
+    relation grant_clear: user
+    permission clear = grant_clear
+    relation grant_rollback: user
+    permission rollback = grant_rollback
+}

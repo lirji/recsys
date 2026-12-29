@@ -14,7 +14,7 @@ def main():
     parser.add_argument('--server-jar', required=True, type=Path)
     parser.add_argument('--schema', required=True, type=Path)
     parser.add_argument('--spicedb-image', required=True)
-    parser.add_argument('--scenario', choices=('full', 'root-recovery', 'status-fanout'), default='full')
+    parser.add_argument('--scenario', choices=('full', 'root-recovery', 'status-fanout', 'console-resources'), default='full')
     args = parser.parse_args()
     root = Path(__file__).resolve().parent.parent
     module = root / 'recsys-advertiser'
@@ -49,7 +49,7 @@ def main():
             raise SystemExit(f'目录真实权限验收超时；日志保留：{log}')
     if result:
         raise SystemExit(f'目录真实权限验收FAIL；脱敏诊断日志：{log}')
-    print(f'PASS: 目录真实权限与原身份恢复；证据：{log}')
+    print(f'PASS: 独占权限服务 {args.scenario}；证据：{log}')
 
 
 if __name__ == '__main__':

@@ -28,13 +28,24 @@ class ResourceAccessTest {
         denied(403,read);
         verifyNoInteractions(engine);
         auth.setDetails("edge");
-        when(engine.check(SubjectRef.user("alice"),"view",ResourceRef.of("experiment","pilot:current"),
+        when(engine.check(SubjectRef.user("alice"),"view",ResourceRef.of("experiment","v1/pilot/Y3VycmVudA"),
                 Consistency.fullyConsistent())).thenReturn(true,false).thenThrow(new IllegalStateException());
         read.run();
         denied(403,read);
         denied(503,read);
         props.setEnabled(false);
         denied(401,read);
+    }
+
+    @Test void safeResourceIds() {
+        assertEquals("v1/pilot/dGVzdDE",ResourceAccess.objectId("pilot","test1"));
+        for (String id : new String[]{"ab-report-a.csv","engine/a","service:gateway","a+b","a_b"}) {
+            String encoded=ResourceAccess.objectId("pilot",id);
+            assertTrue(encoded.matches("v1/pilot/[A-Za-z0-9_-]+"));
+            assertNotEquals(encoded,ResourceAccess.objectId("other",id));
+        }
+        denied(400,()->ResourceAccess.objectId("pilot/a","id"));
+        denied(400,()->ResourceAccess.objectId("pilot","x".repeat(1024)));
     }
 
     private static void denied(int code,Runnable run) {

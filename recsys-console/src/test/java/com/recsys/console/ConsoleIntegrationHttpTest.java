@@ -82,7 +82,7 @@ class ConsoleIntegrationHttpTest {
                 now()-interval '1 hour',now()+interval '1 hour',now()+interval '1 day',
                 60,0.5,4096,50,25,'/reports','http','EVENTS',2,1)
             """);
-        when(authz.check(SubjectRef.user("alice"),"send",ResourceRef.of("experience","isolated:test1"),
+        when(authz.check(SubjectRef.user("alice"),"send",ResourceRef.of("experience","v1/isolated/dGVzdDE"),
                 Consistency.fullyConsistent())).thenReturn(true,false);
         assertEquals(403,send("bob","edge").getStatusCode().value());
         assertEquals(403,send("alice","service").getStatusCode().value());

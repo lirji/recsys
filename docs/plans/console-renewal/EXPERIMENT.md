@@ -5,7 +5,7 @@
 ## 先准备
 
 1. 在隔离环境按顺序执行[引擎迁移](../../../recsys-rec-engine/src/main/resources/db/experiment-version/V001__experiment_version.sql)和[离线迁移](../../../recsys-offline/src/main/resources/db/ab-report-context/V001__ab_report_context.sql)。按 PostgreSQL 16 验证。旧 `eval_report` 仍由 `publish-reports` 自举。迁移脚本仅执行一次。
-2. 管理面启用网关身份、非默认内部密钥和强一致资源授权。资源类型 `experiment`、ID `<scope>:current` 要求 `view`，提交另要求对应 `apply`、`clear` 或 `rollback`。报表查询同时检查 `report` 的 `<scope>:<文件名>` 的 `view`。仅原主体可查原号。
+2. 管理面启用网关身份、非默认内部密钥和强一致资源授权。资源类型 `experiment`、ID `v1/<scope>/Y3VycmVudA` 要求 `view`，提交另要求对应 `apply`、`clear` 或 `rollback`。报表查询同时检查 `report` 的 `v1/<scope>/<文件名的无填充 Base64URL>` 的 `view`。仅原主体可查原号。
 3. 数据库按服务分权。引擎可读版本、命令和指针，新增版本、命令、心跳、读取审计，指针仅更新版本号和序号。首版初始化才需新增指针。成员清单、写准入由发布管理员管理。离线只读 `experiment_effective_v1`，管理报表、运行与片段。控制台读取 `eval_report`、`ab_report_context_v1` 并追加 `ab_report_context_audit`。审计表的写入角色还需对应序列的使用权。版本、命令、已发布运行及片段禁止任意更新或删除。
 4. 升级全部报表发布器，预留 `ab-report-bound-` 文件前缀。旧发布器可能把受管文件发布成普通报表。新发布器在未配置绑定时拒绝该前缀。核对行为来源、会话时区、目录权限和回退 CSV 副本的一致性。
 

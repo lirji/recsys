@@ -4,7 +4,7 @@
 
 ## 依赖与开关
 
-原有 /alerts、/system/metrics 等快照不依赖此迁移。新入口只允许可信网关传递的 ADMIN，经 ResourceAccess 对当前请求重新判权。必须固定单一组织与环境，显式配置 recsys.integration.scope，使用独立内部凭据，并接通受控授权服务。表中的 scope 使用同一部署值。授权资源 ID 由服务统一加上「scope:」前缀。不得将组织名从请求参数传入。
+原有 /alerts、/system/metrics 等快照不依赖此迁移。新入口只允许可信网关传递的 ADMIN，经 ResourceAccess 对当前请求重新判权。必须固定单一组织与环境，显式配置 recsys.integration.scope，使用独立内部凭据，并接通受控授权服务。表中的 scope 使用同一部署值。授权资源 ID 使用 v1/<scope>/<资源标识 UTF-8 的无填充 Base64URL>，由 ResourceAccess.objectId 统一编码。不得将组织名从请求参数传入。
 
 下列配置均位于 recsys.console.observation，布尔项默认 false。客户端构建键见 [联调清单](../../../../../../docs/plans/console-renewal/INTERFACES.md)。只在对应授权和数据就绪后打开。
 

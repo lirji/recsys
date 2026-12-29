@@ -6,6 +6,8 @@ import com.lrj.authz.protocol.ResourceRef;
 import com.lrj.authz.protocol.SubjectRef;
 import com.recsys.common.error.ErrorCode;
 import com.recsys.platform.web.PublicHttpException;
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
@@ -53,11 +55,22 @@ public class ResourceAccess {
         return auth.getName();
     }
 
+    /** SpiceDB 对象 ID 不接受冒号和点。固定前缀与独立编码避免分隔符混淆，供授权工具共用。 */
+    public static String objectId(String scope, String id) {
+        if (scope == null || !scope.matches("[A-Za-z0-9_-]{1,48}") || id == null || id.isBlank()
+                || !StandardCharsets.UTF_8.newEncoder().canEncode(id)) {
+            throw new PublicHttpException(ErrorCode.BAD_REQUEST);
+        }
+        String encoded = Base64.getUrlEncoder().withoutPadding().encodeToString(id.getBytes(StandardCharsets.UTF_8));
+        String object = "v1/" + scope + "/" + encoded;
+        if (object.length() > 1024) throw new PublicHttpException(ErrorCode.BAD_REQUEST);
+        return object;
+    }
+
     /** 不缓存成功授权。区分关系不存在与权限服务不可用，二者都不能放行。 */
     public boolean allows(String type, String id, String permission) {
         String subject = actor();
-        String resource = scope() + ":" + id;
-        if (id == null || id.isBlank()) throw new PublicHttpException(ErrorCode.BAD_REQUEST);
+        String resource = objectId(scope(), id);
         try {
             return engines.getObject().check(SubjectRef.user(subject), permission,
                     ResourceRef.of(type, resource), Consistency.fullyConsistent());

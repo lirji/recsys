@@ -1,6 +1,7 @@
 package com.recsys.advertiser.catalog;
 
 import com.fasterxml.jackson.databind.*;
+import com.recsys.platform.security.ResourceAccess;
 import org.testcontainers.containers.GenericContainer;
 import java.net.*;
 import java.net.http.*;
@@ -21,7 +22,7 @@ public final class CatalogRealAuthzAcceptance {
         Path jar=Path.of(required("ACTIONS_AUTHZ_SERVER_JAR")),schema=Path.of(required("ACTIONS_AUTHZ_SCHEMA"));
         if(!Files.isRegularFile(jar) || !Files.isRegularFile(schema))throw new IllegalStateException("需要已核验的权限平台jar和schema");
         String scenario=System.getenv().getOrDefault("CATALOG_AUTHZ_SCENARIO","full");
-        if(!Set.of("full","root-recovery","status-fanout").contains(scenario))throw new IllegalArgumentException("未知权限验收范围");
+        if(!Set.of("full","root-recovery","status-fanout","console-resources").contains(scenario))throw new IllegalArgumentException("未知权限验收范围");
         boolean rootOnly=scenario.equals("root-recovery");
         Path evidence=Path.of("target","catalog-authz-evidence-"+UUID.randomUUID());Files.createDirectories(evidence);
         String key=UUID.randomUUID().toString();token=UUID.randomUUID().toString();
@@ -30,23 +31,33 @@ public final class CatalogRealAuthzAcceptance {
         Process server=null;com.sun.net.httpserver.HttpServer proxy=null;ExecutorService proxyWorkers=null;CatalogApplicationTest app=null;boolean fixtureStarted=false;
         try {
             spice.start();String spiceUrl="http://"+spice.getHost()+":"+spice.getMappedPort(8443);
-            until(()->send(spiceUrl,"/v1/schema/write",Map.of("schema",Files.readString(schema)),key).statusCode()==200,30);
+            String definitions=Files.readString(schema)+(scenario.equals("console-resources")
+                    ? "\n"+Files.readString(Path.of("src/test/resources/console-resources.zed")) : "");
+            until(()->send(spiceUrl,"/v1/schema/write",Map.of("schema",definitions),key).statusCode()==200,30);
             int port;try(var socket=new java.net.ServerSocket(0,1,InetAddress.getLoopbackAddress())){port=socket.getLocalPort();}
             var builder=new ProcessBuilder(Path.of(System.getProperty("java.home"),"bin","java").toString(),"-jar",jar.toString(),"--server.address=127.0.0.1","--server.port="+port);
             builder.environment().putAll(Map.of("SPICEDB_HTTP",spiceUrl,"SPICEDB_KEY",key,"AUTHZ_SERVER_SECURITY_ENABLED","true","AUTHZ_SERVER_TOKEN",token));
             server=builder.redirectErrorStream(true).redirectOutput(evidence.resolve("authz-server.log").toFile()).start();authUrl="http://127.0.0.1:"+port;
             until(()->send(authUrl,"/actuator/health",null,null).statusCode()==200,40);
+            if (scenario.equals("console-resources")) {
+                verifyConsoleResources();
+                Files.writeString(evidence.resolve("result.json"),JSON.writeValueAsString(Map.of(
+                        "status","PASS","scenario",scenario,"sharedEnvironment",false)));
+                return;
+            }
             relations(List.of(relation("platform","recsys","admin","user","creator","TOUCH"),relation("platform","recsys","admin","user","other-admin","TOUCH"),
                     relation("platform","recsys","operator","user","reviewer","TOUCH"),relation("advertiser","1","platform","platform","recsys","TOUCH"),
                     relation("advertiser","1","owner","user","owner","TOUCH"),relation("advertiser","1","member","user","editor","TOUCH")));
-            AtomicBoolean dropRelationships=new AtomicBoolean(false),lost=new AtomicBoolean(false);
+            AtomicBoolean dropRelationships=new AtomicBoolean(false);
+            // 业务 SDK 可能先于代理上游返回超时。只有真实关系写入得到 200，代理才发出丢响应信号。
+            CountDownLatch lost=new CountDownLatch(1);
             proxy=com.sun.net.httpserver.HttpServer.create(new InetSocketAddress("127.0.0.1",0),10);proxyWorkers=Executors.newFixedThreadPool(2);proxy.setExecutor(proxyWorkers);
             proxy.createContext("/",exchange->{
                 try {
                     var request=HttpRequest.newBuilder(URI.create(authUrl+exchange.getRequestURI())).timeout(Duration.ofSeconds(5)).header("Content-Type","application/json")
                             .header("Authorization","Bearer "+token).method(exchange.getRequestMethod(),HttpRequest.BodyPublishers.ofByteArray(exchange.getRequestBody().readAllBytes())).build();
                     var response=CLIENT.send(request,HttpResponse.BodyHandlers.ofByteArray());
-                    if(exchange.getRequestURI().getPath().equals("/v1/relationships") && dropRelationships.get() && response.statusCode()==200){lost.set(true);return;}
+                    if(exchange.getRequestURI().getPath().equals("/v1/relationships") && dropRelationships.get() && response.statusCode()==200){lost.countDown();return;}
                     exchange.getResponseHeaders().set("Content-Type","application/json");exchange.sendResponseHeaders(response.statusCode(),response.body().length);exchange.getResponseBody().write(response.body());
                 }catch(Exception error){/* 此代理只制造真实响应丢失，不伪造成功或权限结果。 */}
                 finally{exchange.close();}
@@ -78,7 +89,8 @@ public final class CatalogRealAuthzAcceptance {
             assertThat(app.call(runtime,"PUT","/api/advertiser/1","{\"name\":\"真实manage\",\"dailyBudget\":20}","owner","ADVERTISER",UUID.randomUUID()).statusCode()).isEqualTo(200);
             }
             UUID create=UUID.randomUUID();String body="{\"name\":\"原actor开户\",\"dailyBudget\":10}";dropRelationships.set(true);
-            var unknown=app.call(runtime,"POST","/api/advertiser",body,"creator","ADMIN",create);assertThat(unknown.statusCode()).isEqualTo(503);assertThat(lost.get()).isTrue();
+            var unknown=app.call(runtime,"POST","/api/advertiser",body,"creator","ADMIN",create);assertThat(unknown.statusCode()).isEqualTo(503);
+            assertThat(lost.await(5,TimeUnit.SECONDS)).as("权限平台关系提交后丢响应").isTrue();
             var command=app.fixture.local.command(CatalogProtocol.CommandKey.root(SOURCE,create));assertThat(command.phase()).isEqualTo("AUTHZ");assertThat(command.actor()).isEqualTo("creator");
             assertThat(app.call(runtime,"POST","/api/advertiser",body,"other-admin","ADMIN",create).statusCode()).isEqualTo(409);
             assertThat(app.call(runtime,"GET","/api/advertiser/catalog-commands/"+create,null,"creator","ADMIN",null).statusCode()).isEqualTo(200);
@@ -107,6 +119,32 @@ public final class CatalogRealAuthzAcceptance {
             for(var container:List.of(ZERO,ONE,KAFKA,CatalogInitializationTest.REDIS,spice))if(container.isRunning())container.stop();
         }
     }
+    /** 使用部署范围前缀和真实资源格式，核对逐权限强一致读、跨主体、跨范围与撤权。 */
+    private static void verifyConsoleResources() throws Exception {
+        var resources=Map.of("observation","traces","metric","recommendation-p95","report","ab-report-day.csv",
+                "trace_resource","engine/r1","incident","service:gateway","experiment","current","experience","build.1");
+        for (var entry:resources.entrySet()) {
+            String type=entry.getKey(), id=ResourceAccess.objectId("test",entry.getValue());
+            var permissions=switch(type) {
+                case "incident" -> List.of("view","logs","log_trace","claim","transfer","resolve");
+                case "experience" -> List.of("view","send");
+                case "experiment" -> List.of("view","apply","clear","rollback");
+                default -> List.of("view");
+            };
+            for (String permission:permissions) {
+                String grant="grant_"+permission;
+                relations(List.of(relation(type,id,grant,"user","actor","TOUCH")));
+                assertThat(fullCheck("actor",permission,type,id)).isTrue();
+                assertThat(fullCheck("other",permission,type,id)).isFalse();
+                assertThat(fullCheck("actor",permission,type,ResourceAccess.objectId("elsewhere",entry.getValue()))).isFalse();
+                for (String other:permissions) if (!other.equals(permission))
+                    assertThat(fullCheck("actor",other,type,id)).isFalse();
+                relations(List.of(relation(type,id,grant,"user","actor","DELETE")));
+                assertThat(fullCheck("actor",permission,type,id)).isFalse();
+            }
+        }
+    }
+
     private static Map<String,Object> relation(String type,String id,String name,String subjectType,String subject,String operation) {
         return Map.of("operation",operation,"resource",Map.of("type",type,"id",id),"relation",name,"subject",Map.of("type",subjectType,"id",subject));
     }
