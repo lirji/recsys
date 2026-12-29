@@ -191,9 +191,18 @@ test('CPA 先转化后可见：原 WAITING 后有自身费用，额外事件只�
   const d = (await (await wait).json()) as ActionDelivery;
   await page.getByRole('button', { name: '记录业务转化', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: '记录 Sandbox 业务转化' });
-  const event = await dialog.getByLabel('业务事件 ID', { exact: true }).inputValue(),
-    occurredAt = await dialog.getByLabel('业务发生时间（UTC）', { exact: true }).inputValue();
+  // 表单在 effect 中填值，挂载时读取可能拿到空 ID。核对实际提交后再复用原事件。
+  const idField = dialog.getByLabel('业务事件 ID', { exact: true });
+  const timeField = dialog.getByLabel('业务发生时间（UTC）', { exact: true });
+  await expect(idField).toHaveValue(/^[0-9a-f-]{36}$/i);
+  await expect(timeField).toHaveValue(/Z$/);
+  const event = await idField.inputValue();
+  const occurredAt = await timeField.inputValue();
+  const original = page.waitForRequest(
+    (r) => r.method() === 'PUT' && r.url().endsWith('/sandbox-conversions/' + event),
+  );
   await dialog.getByRole('button', { name: '提交业务事件', exact: true }).click();
+  expect((await original).postDataJSON().occurredAt).toBe(occurredAt);
   await expect(dialog.getByText('事件已接受，等待有效可见', { exact: true })).toBeVisible();
   await expect(dialog.getByText('本事件当前未收费', { exact: true })).toBeVisible();
   expect(
