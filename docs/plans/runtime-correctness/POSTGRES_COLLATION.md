@@ -1,6 +1,6 @@
 # PostgreSQL 排序规则版本修复设计
 
-2026-12-29 · [总计划](PLAN.md) · 本机开发环境 · 未执行迁移
+2026-12-29 · [总计划](PLAN.md) · 本机开发环境 · [已按方案完成本机切换](RESULT.md)
 
 **建议使用独立新卷，在固定镜像和相同语言环境中初始化，逻辑恢复并验证后再切换。** 保留旧卷及独立备份。当前主库约 14 MB，第二分片约 7.7 MB，适合先演练完整恢复。不能把刷新版本号当作修复。[PostgreSQL 16 的排序规则文档](https://www.postgresql.org/docs/16/sql-altercollation.html)明确说明刷新只更新目录记录，不会检查依赖对象是否已重建。[数据库默认规则有单独的刷新入口](https://www.postgresql.org/docs/16/sql-alterdatabase.html)。
 
