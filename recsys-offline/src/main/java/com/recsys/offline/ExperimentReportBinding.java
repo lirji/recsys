@@ -56,6 +56,13 @@ public class ExperimentReportBinding {
 
     private String timestamp(long ms) { return Instant.ofEpochMilli(ms).atZone(zone).toLocalDateTime().toString(); }
 
+    /** V22 仅绑定相同隔离范围的 UTC 窗口，不用宿主机时区推断边界。 */
+    void generateEvidence(Path dir, AbEvidenceJob.Plan p, Render render) throws IOException {
+        if (!scope.equals(p.scope()) || !zone.normalized().equals(ZoneOffset.UTC))
+            throw new IllegalArgumentException("实验快照范围或时区冲突");
+        generate(dir,p.source(),p.scene(),timestamp(p.start()),timestamp(p.end()),p.preDays(),render);
+    }
+
     /** 不带 since 的全量旧作业由调用方保留旧格式，不生成虚构历史。 */
     void generate(Path directory,String source,String scene,String since,String until,int preDays,Render render) throws IOException {
         Files.createDirectories(directory);

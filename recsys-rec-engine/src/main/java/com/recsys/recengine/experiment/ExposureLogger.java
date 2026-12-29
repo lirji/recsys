@@ -1,5 +1,6 @@
 package com.recsys.recengine.experiment;
 
+import com.recsys.rank.RankRouter;
 import com.recsys.common.constant.ActionType;
 import com.recsys.common.constant.RedisKeys;
 import com.recsys.common.dto.RecommendItem;
@@ -61,6 +62,12 @@ public class ExposureLogger {
 
     /** 异步记录一次曝光:每个推荐物品一行,value=展示排名(1 基)。 */
     public void log(long userId, String scene, String bucket, List<RecommendItem> items) {
+        logWithEvidence(userId, scene, bucket, items, null, null);
+    }
+
+    /** 只保存真实参与排序的交付标识，不携带用户特征、召回明细或打分对象进入异步队列。 */
+    public void logWithEvidence(long userId, String scene, String bucket, List<RecommendItem> items,
+                                String version, RankRouter.Decision scoring) {
         if (items == null || items.isEmpty()) {
             return;
         }
@@ -77,15 +84,31 @@ public class ExposureLogger {
                 .toList();
         // 必须在 log 返回前建立精确归因；否则推荐响应刚到客户端就点击，会永久落成 bucket=null。
         attribute(userId, bucket, deliveries);
-        executor.submit(() -> insert(userId, scene, bucket, deliveries));
+        List<String> ids = scoring == null ? List.of() : deliveries.stream()
+                .filter(row -> row.exposureId() != null && scoring.items().stream().anyMatch(i -> i.itemId() == row.itemId()))
+                .map(ExposureWrite::exposureId).toList();
+        RankRouter.Decision evidence = scoring == null ? null : new RankRouter.Decision(
+                List.of(), scoring.requested(), scoring.served(), scoring.reason(), scoring.artifact());
+        executor.submit(() -> {
+            if (!insert(userId, scene, bucket, deliveries) || ids.isEmpty()) return;
+            try {
+                mapper.appendRankEvidence(version, evidence, ids);
+            } catch (Exception ex) {
+                // 诊断缺口在报表左连接时可见，不能因此删除交付事实。
+                meterRegistry.counter("recsys.rank.evidence.failures").increment();
+                log.warn("打分证据写入失败，相关交付按缺证据处理");
+            }
+        });
     }
 
-    private void insert(long userId, String scene, String bucket, List<ExposureWrite> deliveries) {
+    private boolean insert(long userId, String scene, String bucket, List<ExposureWrite> deliveries) {
         try {
             // 多VALUES语句保留旧PG批次的整批失败语义，value和position仍使用一基排名。
             mapper.appendExposures(userId, scene, bucket, ActionType.IMPRESSION.name(), deliveries);
+            return true;
         } catch (Exception e) {
             log.warn("曝光埋点落库失败 user={} bucket={}: {}", userId, bucket, e.getMessage());
+            return false;
         }
     }
 

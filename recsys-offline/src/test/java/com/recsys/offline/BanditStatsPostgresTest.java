@@ -11,6 +11,9 @@ import org.springframework.data.redis.connection.RedisStandaloneConfiguration;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.recsys.common.bandit.BanditModelDto;
+import com.recsys.common.bandit.LinUcbModel;
+import com.recsys.feature.RedisFeatureService;
+import com.recsys.offline.persistence.mapper.primary.FeatureStatsMapper;
 import com.recsys.common.constant.RedisKeys;
 import com.recsys.common.feature.FeatureService;
 import com.recsys.content.ContentService;
@@ -82,6 +85,40 @@ class BanditStatsPostgresTest {
     @AfterEach void closeLogAndConnections(){
         ((Logger)LoggerFactory.getLogger(BanditStatsJob.class)).detachAppender(logs);logs.stop();
         source.assertClosed(admin,"bandit-stats-reader");
+    }
+
+    /** 真实评分物化后再训练，防止因 Redis 全缺失造成全候选同分。 */
+    @Test void materializedFeaturesSeparateFixedCandidates() throws Exception {
+        db.execute("CREATE TABLE item(item_id BIGINT PRIMARY KEY,category TEXT)");
+        db.execute("COMMENT ON TABLE item IS '区分度独占测试目录'");
+        db.execute("COMMENT ON COLUMN item.item_id IS '物品号'");
+        db.execute("COMMENT ON COLUMN item.category IS '类目'");
+        db.execute("INSERT INTO item VALUES(10,'books'),(20,'books')");
+        db.execute("""
+                INSERT INTO user_behavior VALUES
+                (1,10,'RATING',5,now()),(2,10,'RATING',5,now()),(1,20,'RATING',1,now()),
+                (1,10,'IMPRESSION',1,now()),(1,20,'IMPRESSION',1,now()),(1,10,'CLICK',1,now())
+                """);
+        var sessions=new SqlSessionTemplate(SpringSqlSessions.create(source,"classpath*:mapper/offline/primary/**/*.xml"));
+        var actual=new RedisFeatureService(redis);
+        new BuildFeaturesJob(sessions.getMapper(FeatureStatsMapper.class),actual).run(new DefaultApplicationArguments());
+        var user=actual.userFeatures(1L);
+        var items=actual.itemFeatures(List.of(10L,20L));
+        assertFalse(user.isEmpty());
+        assertEquals(2,items.size());
+        assertNotEquals(items.get(10L),items.get(20L));
+        new BanditStatsJob(sessions.getMapper(PositiveFeedbackMapper.class),
+                sessions.getMapper(BanditImpressionMapper.class),redis,actual,content)
+                .run(new DefaultApplicationArguments("--days=0"));
+        var dto=JSON.readValue(redis.opsForValue().get(RedisKeys.BANDIT_MODEL),BanditModelDto.class);
+        var model=dto.toModel();
+        var inverse=model.inverseA();
+        var theta=model.theta(inverse);
+        var scores=List.of(10L,20L).stream().map(id -> {
+            var x=FeatureAssembler.assemble(user,items.get(id),null);
+            return LinUcbModel.dot(theta,x)+.2*Math.sqrt(LinUcbModel.quadForm(x,inverse));
+        }).toList();
+        assertTrue(scores.get(0)>scores.get(1),scores.toString());
     }
 
     @Test void repeatedImpressionsAndNullableIdentitiesKeepOriginalRewards() throws Exception {

@@ -13,4 +13,10 @@
             (#{userId},#{row.itemId},#{action},#{row.position},#{scene},#{bucket},#{row.position},#{row.exposureId})
         </foreach>
     </insert>
+    <insert id="appendRankEvidence">
+        INSERT INTO rank_delivery_evidence(exposure_id,experiment_version,requested,served,reason,artifact) VALUES
+        <foreach collection="ids" item="id" separator=",">
+            (#{id},#{version},#{decision.requested},#{decision.served},#{decision.reason},#{decision.artifact})
+        </foreach>
+    </insert>
 </mapper>

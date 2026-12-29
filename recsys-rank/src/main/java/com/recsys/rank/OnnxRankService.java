@@ -32,11 +32,11 @@ import java.util.Map;
  * <p>加载离线 LightGBM 训练并导出的 {@code model.onnx},用共享 {@link FeatureAssembler}
  * 装配候选特征(与训练侧 gen-samples 完全一致),onnxruntime 批量预测 CTR 后降序。
  *
- * <p>仅当 {@code recsys.rank.strategy=onnx} 时创建;模型加载失败则 {@link #isReady()} 为 false,
+ * <p>当 {@code recsys.rank.strategy=onnx} 或开启隔离打分证据时创建。模型加载失败则 {@link #isReady()} 为 false,
  * 由 {@link RankRouter} 回退规则排序(架构要求:模型加载失败回退规则打分,绝不让请求挂掉)。
  */
 @Service
-@ConditionalOnProperty(name = "recsys.rank.strategy", havingValue = "onnx")
+@org.springframework.context.annotation.Conditional(OnnxRankService.LoadCondition.class)
 @EnableConfigurationProperties(RankProperties.class)
 public class OnnxRankService implements RankService {
 
@@ -47,6 +47,18 @@ public class OnnxRankService implements RankService {
     private final RankProperties props;
 
     private OrtEnvironment env;
+    /** 规则为全局默认策略时，试点仍可给 ONNX 分桶独立打分。 */
+    static final class LoadCondition extends org.springframework.boot.autoconfigure.condition.AnyNestedCondition {
+        LoadCondition() { super(ConfigurationPhase.PARSE_CONFIGURATION); }
+        @ConditionalOnProperty(name = "recsys.rank.strategy", havingValue = "onnx")
+        static class Global {}
+        @ConditionalOnProperty(name = "recsys.rank.evidence-enabled", havingValue = "true")
+        static class Pilot {}
+    }
+
+    private String artifact;
+    String artifact() { return artifact; }
+
     private OrtSession session;
     private String inputName;
     private volatile boolean ready = false;
@@ -65,6 +77,8 @@ public class OnnxRankService implements RankService {
             env = OrtEnvironment.getEnvironment();
             session = env.createSession(model, new OrtSession.SessionOptions());
             inputName = session.getInputNames().iterator().next();
+            // 摘要与本次创建 session 的字节完全一致，文件覆盖不改变已服务版本。
+            artifact = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(model));
             ready = true;
             log.info("ONNX 排序模型加载成功:{};输入名={}, 特征维度={}",
                     props.getOnnxModelPath(), inputName, FeatureAssembler.dim());

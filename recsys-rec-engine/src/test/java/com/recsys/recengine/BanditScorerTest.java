@@ -24,6 +24,17 @@ import static org.mockito.Mockito.when;
  */
 class BanditScorerTest {
 
+    @Test void fixedRequestSeparatesFeatureDifferencesFromMissingAndTiedScores() throws Exception {
+        var model = scorerReturning(modelJson()).forRequest("linucb", 0.2);
+        var missing = scorerReturning(null).forRequest("linucb", 0.2);
+        var candidates = List.of(Map.of("f1",1.0), Map.of("f0",1.0), Map.of("f0",1.0));
+        var scores = candidates.stream().map(model::score).toList();
+        assertEquals(2, scores.stream().distinct().count());
+        assertEquals(scores.get(1), scores.get(2));
+        assertTrue(scores.get(1) > scores.get(0));
+        assertEquals(List.of(0.0,0.0,0.0), candidates.stream().map(missing::score).toList());
+    }
+
     private static final List<String> ORDER = List.of("f0", "f1");
 
     /** 造一个沿 f0 方向重度探索、reward=1 的模型,序列化成 bandit:model JSON。 */

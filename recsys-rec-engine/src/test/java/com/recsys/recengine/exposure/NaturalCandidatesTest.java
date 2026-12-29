@@ -56,6 +56,26 @@ class NaturalCandidatesTest {
         var legacy=orchestrator.recommend(request);assertNotNull(legacy.items().getFirst().exposureId());
         verify(exposures).log(eq(1L),eq("feed"),eq("rank:test"),eq(legacy.items()));verify(cache,never()).put(any(),anyList(),anyString());
     }
+    @Test void isolatedPilotBypassesBothArmsAndRecordsActualDecision() {
+        when(ranks.evidenceEnabled()).thenReturn(true);
+        when(recall.recall(any())).thenReturn(List.of(new RecallItem(1,1,RecallChannel.HOT)));
+        when(pre.preRank(anyLong(),anyList(),anyMap(),anyString())).thenReturn(List.of(1L));
+        when(reranks.rerank(anyString(),anyList(),any())).thenReturn(List.of(
+                new RecommendItem(1,.5,List.of("HOT"),"reason")));
+        for (String arm : List.of("v1","onnx")) {
+            var decision=new ExperimentDecision();
+            decision.put("rank",arm,Map.of("strategy",arm));
+            when(experiments.assign(1,"feed")).thenReturn(decision);
+            var chosen=new RankRouter.Decision(List.of(new RankedItem(1,.5,Map.of())),arm,"rule",
+                    arm.equals("onnx")?"not_ready":"ok","b1");
+            when(ranks.rankWithEvidence(1,List.of(1L),"feed",arm)).thenReturn(chosen);
+            var response=orchestrator.recommend(request);
+            assertEquals(1,response.items().size());
+            verify(exposures).logWithEvidence(1,"feed","rank:"+arm,response.items(),null,chosen);
+        }
+        verifyNoInteractions(cache);
+    }
+
     @Test void explainAndOverridesBypassBothDirections() {
         when(experiments.assign(1,"feed")).thenReturn(new ExperimentDecision());
         when(recall.recall(any())).thenReturn(List.of(new RecallItem(1,1,RecallChannel.HOT)));

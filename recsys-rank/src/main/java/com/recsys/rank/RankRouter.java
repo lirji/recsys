@@ -21,7 +21,7 @@ import java.util.List;
  *   <li>strategy=dcn 且 DCN v2 模型就绪 → 走 {@link DcnRankService};</li>
  *   <li>否则(strategy=v1 / 模型未就绪 / 模型返回空)→ 回退 {@link RuleRankService}。</li>
  * </ul>
- * Onnx/DeepFm 服务仅在对应 strategy 下存在(条件 Bean),故用 ObjectProvider 可选注入。
+ * 隔离试点也可装配 ONNX，其余模型仅在对应 strategy 下存在(条件 Bean),故用 ObjectProvider 可选注入。
  *
  * <p>观测:每次排序打 {@code recsys.rank} 计数,tag {@code requested}(请求策略)/
  * {@code served}(实际执行)/{@code reason}。模型回退率 =
@@ -101,6 +101,17 @@ public class RankRouter implements RankService {
      * @param strategyOverride 本次请求选用的策略(如 v1 / onnx);null/空 → 回落全局 {@code recsys.rank.strategy}
      */
     public List<RankedItem> rank(long userId, List<Long> candidateItemIds, String scene, String strategyOverride) {
+        return rankWithEvidence(userId, candidateItemIds, scene, strategyOverride).items();
+    }
+
+    /** 请求级打分结果，不能从进程累计指标推断单次服务路径。 */
+    public record Decision(List<RankedItem> items, String requested, String served, String reason, String artifact) {}
+
+    /** 控制隔离试点双臂同时旁路缓存。 */
+    public boolean evidenceEnabled() { return props.isEvidenceEnabled(); }
+
+    /** 返回本次真实选择，回退也保留原请求臂。 */
+    public Decision rankWithEvidence(long userId, List<Long> candidateItemIds, String scene, String strategyOverride) {
         String strategy = (strategyOverride == null || strategyOverride.isBlank())
                 ? props.getStrategy() : strategyOverride;
         String requested = strategy == null ? "v1" : strategy.toLowerCase();
@@ -112,7 +123,7 @@ public class RankRouter implements RankService {
             }
             List<RankedItem> r = onnx.rank(userId, candidateItemIds, scene);
             if (!r.isEmpty()) {
-                return served(r, requested, "onnx", "ok");
+                return served(r, requested, "onnx", "ok", onnx.artifact());
             }
             log.debug("ONNX 返回空,回退规则排序 user={}", userId);
             return served(rule.rank(userId, candidateItemIds, scene), requested, "rule", "empty");
@@ -199,12 +210,16 @@ public class RankRouter implements RankService {
     }
 
     /** 打点后原样返回结果。注册表缺失(offline)时静默跳过。 */
-    private List<RankedItem> served(List<RankedItem> result, String requested, String served, String reason) {
+    private Decision served(List<RankedItem> result, String requested, String served, String reason) {
+        return served(result, requested, served, reason, "rule".equals(served) ? props.getEvidenceBuild() : null);
+    }
+
+    private Decision served(List<RankedItem> result, String requested, String served, String reason, String artifact) {
         MeterRegistry registry = meterRegistryProvider.getIfAvailable();
         if (registry != null) {
             registry.counter("recsys.rank",
                     "requested", requested, "served", served, "reason", reason).increment();
         }
-        return result;
+        return new Decision(result, requested, served, reason, artifact);
     }
 }

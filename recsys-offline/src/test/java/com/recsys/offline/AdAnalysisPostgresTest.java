@@ -37,6 +37,24 @@ class AdAnalysisPostgresTest {
     }
     @AfterAll static void close(){if(factory!=null)factory.destroy();}
     @BeforeEach void reset(){db.execute("TRUNCATE ad_event,ad_event_log");try(var c=factory.getConnection()){c.serverCommands().flushDb();}}
+    @Test void auditedConversionCreditsExcludeUnsupportedClicksAndCloseByWindow() throws Exception {
+        db.execute("""
+                INSERT INTO ad_event(user_id,ad_id,event_type,offset_s) VALUES
+                (1,99,'CONVERSION',0),(1,99,'CONVERSION',30),(2,77,'CONVERSION',0),
+                (1,10,'CLICK',-120000),(1,10,'CLICK',-120000),(1,11,'IMPRESSION',-40),
+                (1,10,'IMPRESSION',-10),(3,77,'CLICK',-4)
+                """);
+        var full=byAd(rows(run("attribution","freeze","--model=linear","--audit-touches"),"attribution"));
+        assertEquals("1.0",full.get("10")[3]);
+        assertEquals("1.0",full.get("11")[4]);
+        assertEquals("1",full.get("77")[6]);
+        assertEquals("0.0",full.get("77")[3]);
+        var shortView=byAd(rows(run("attribution","freeze","--model=linear","--audit-touches",
+                "--view-window-days=0"),"attribution"));
+        assertEquals("2.0",shortView.get("10")[3]);
+        assertFalse(shortView.containsKey("11"));
+    }
+
     @Test void attributionModelsKeepWholeReportsAndFutureEvents() throws Exception {
         seedAttribution();var position=run("attribution","freeze");var rows=rows(position,"attribution");assertEquals(6,rows.size());
         var ads=byAd(rows);assertEquals("2",ads.get("9")[1]);assertEquals("0.4",ads.get("1")[2]);assertEquals("0.7",ads.get("3")[2]);assertEquals("0.5",ads.get("4")[2]);assertEquals("1.0",ads.get("7")[2]);

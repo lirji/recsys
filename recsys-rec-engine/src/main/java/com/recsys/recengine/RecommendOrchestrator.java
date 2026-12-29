@@ -181,7 +181,9 @@ public class RecommendOrchestrator {
             org.slf4j.MDC.put("userId", String.valueOf(req.userId()));
             org.slf4j.MDC.put("scene", req.scene() == null ? "" : req.scene());
             // 查询、策略对比和解释既不能借用普通结果，也不能回写。版本只取本次冻结值。
-            RecCache.Scope scope = !req.hasQuery() && !explain && override == null
+            boolean capture = legacyExposure && !req.hasQuery() && !explain && override == null
+                    && rankRouter.evidenceEnabled();
+            RecCache.Scope scope = !capture && !req.hasQuery() && !explain && override == null
                     && props.getCache().accepts(req.size(), req.scene())
                     ? new RecCache.Scope(req.userId(), req.scene(), req.size(), cacheVersion) : null;
             if (scope == null) {
@@ -280,7 +282,9 @@ public class RecommendOrchestrator {
             }
 
             // 4. 排序(按实验选中的策略;null 回落全局配置)
-            List<RankedItem> ranked = rankRouter.rank(
+            RankRouter.Decision scoring = capture ? rankRouter.rankWithEvidence(
+                    req.userId(), candidateIds, req.scene(), decision.rankStrategy()) : null;
+            List<RankedItem> ranked = capture ? scoring.items() : rankRouter.rank(
                     req.userId(), candidateIds, req.scene(), decision.rankStrategy());
             // 4b. 影子流量(P5):按比例异步用影子策略再排一次,只对比打点、不影响返回(零风险灰度评估)
             shadowRankRunner.maybeShadow(req.userId(), candidateIds, req.scene(),
@@ -385,7 +389,11 @@ public class RecommendOrchestrator {
             RecommendResponse resp = new RecommendResponse(req.userId(), req.scene(), items, traceId, explainObj);
 
             // 7. 曝光埋点(异步,带分桶)+ 结果缓存(explain 请求旁路缓存写,避免污染普通请求)
-            if (legacyExposure) exposureLogger.log(req.userId(), req.scene(), bucketTag, items);
+            if (capture) {
+                exposureLogger.logWithEvidence(req.userId(), req.scene(), bucketTag, items, cacheVersion, scoring);
+            } else if (legacyExposure) {
+                exposureLogger.log(req.userId(), req.scene(), bucketTag, items);
+            }
             if (legacyExposure && scope != null && full) recCache.put(scope, items, bucketTag);
             log.debug("推荐完成 user={} cold={} bucket=[{}] trace={} items={}",
                     req.userId(), cold, bucketTag, traceId, items.size());

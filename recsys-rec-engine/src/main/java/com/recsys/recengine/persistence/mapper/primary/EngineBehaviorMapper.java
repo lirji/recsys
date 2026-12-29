@@ -14,4 +14,8 @@ public interface EngineBehaviorMapper {
     int appendExposures(@Param("userId") long userId, @Param("scene") String scene,
                         @Param("bucket") String bucket, @Param("action") String action,
                         @Param("rows") List<ExposureWrite> rows);
+    /** 隔离试点单独保存实际打分证据。 */
+    int appendRankEvidence(@Param("version") String version,
+                           @Param("decision") com.recsys.rank.RankRouter.Decision decision,
+                           @Param("ids") List<String> ids);
 }

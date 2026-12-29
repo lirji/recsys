@@ -12,6 +12,15 @@ public class RankProperties {
     /** v1=规则打分;onnx=LightGBM;deepfm=DeepFM;dcn=DCN v2 显式交叉;mmoe=MMoE多目标;din=DIN序列多目标。 */
     private String strategy = "v1";
 
+    /** 仅在隔离试点开启，记录随本次交付冻结的规则版本和模型摘要。 */
+    private boolean evidenceEnabled;
+    private String evidenceBuild;
+
+    public boolean isEvidenceEnabled() { return evidenceEnabled; }
+    public void setEvidenceEnabled(boolean enabled) { evidenceEnabled = enabled; }
+    public String getEvidenceBuild() { return evidenceBuild; }
+    public void setEvidenceBuild(String build) { evidenceBuild = build; }
+
     /** ONNX 模型路径(strategy=onnx 时用)。 */
     private String onnxModelPath = "classpath:model/model.onnx";
 

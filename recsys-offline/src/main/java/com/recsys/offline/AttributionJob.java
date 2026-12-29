@@ -125,6 +125,9 @@ public class AttributionJob implements OfflineJob {
             throw new PublicErrorException(ErrorCode.JOB_NO_ATTRIBUTION_CONVERSIONS);
         }
 
+        // 新审计模式必须分离无触点归因，默认仍输出历史六列。
+        boolean audit = args.containsOption("audit-touches");
+        Map<Long, Integer> noTouch = new HashMap<>();
         Map<Long, Double> lastTouch = new HashMap<>();
         Map<Long, Double> mtaCredit = new HashMap<>();
         Map<Long, Double> ctaCredit = new HashMap<>();
@@ -170,6 +173,10 @@ public class AttributionJob implements OfflineJob {
                     }
                 }
                 // 窗口内无触点 → 回退把信用给转化广告本身(等价 last-touch)
+                if (audit && best.isEmpty()) {
+                    noTouch.merge(convAd, 1, Integer::sum);
+                    continue;
+                }
                 if (best.isEmpty()) {
                     best.put(convAd, new Touch(0.0, AttributionKind.CLICK, convEp));
                 }
@@ -193,6 +200,8 @@ public class AttributionJob implements OfflineJob {
                     default -> weights = MultiTouchAttribution.positionBasedWeights(n, first, last);
                 }
 
+                if (audit && Math.abs(java.util.Arrays.stream(weights).sum() - 1.0) > 1e-9)
+                    throw new IllegalStateException("单次归因信用不守恒");
                 for (int i = 0; i < n; i++) {
                     long adId = path.get(i).getKey();
                     AttributionKind type = path.get(i).getValue().kind();
@@ -217,7 +226,7 @@ public class AttributionJob implements OfflineJob {
         try {
             Files.createDirectories(outFile.getParent());
             try (BufferedWriter w = Files.newBufferedWriter(outFile, StandardCharsets.UTF_8)) {
-                w.write("ad_id,conversions_last_touch,mta_credit,cta_credit,vta_credit,credit_delta");
+                w.write("ad_id,conversions_last_touch,mta_credit,cta_credit,vta_credit,credit_delta" + (audit ? ",unattributed" : ""));
                 w.newLine();
                 // 覆盖两侧出现过的广告(有的广告只在路径里当种草触点、last-touch 为 0)
                 List<Long> ads = new ArrayList<>(mtaCredit.keySet());
@@ -233,7 +242,7 @@ public class AttributionJob implements OfflineJob {
                     double cta = ctaCredit.getOrDefault(a, 0.0);
                     double vta = vtaCredit.getOrDefault(a, 0.0);
                     w.write(a + "," + (long) lt + "," + round4(mta) + "," + round4(cta) + ","
-                            + round4(vta) + "," + round4(mta - lt));
+                            + round4(vta) + "," + round4(mta - lt) + (audit ? "," + noTouch.getOrDefault(a,0) : ""));
                     w.newLine();
                 }
             }
@@ -241,9 +250,9 @@ public class AttributionJob implements OfflineJob {
             throw new PublicErrorException(ErrorCode.JOB_REPORT_OUTPUT_FAILED, failure);
         }
 
-        log.info("ad-attribution 完成:model={},转化 {},MTA 信用和 {}(应≈转化数,守恒自检),"
+        log.info("ad-attribution 完成:model={},转化 {},MTA 信用和 {},无触点单列 {},"
                         + "平均路径 {} 触点,窗口 CTA={}d/VTA={}d。明细 CSV: {}",
-                model.code, totalConversions, round4(mtaSum),
+                model.code, totalConversions, round4(mtaSum), noTouch.values().stream().mapToLong(Integer::longValue).sum(),
                 round2((double) pathTouchTotal / totalConversions), clickWindow, viewWindow,
                 outFile.toAbsolutePath());
     }

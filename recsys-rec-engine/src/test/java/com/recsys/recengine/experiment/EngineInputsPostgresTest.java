@@ -137,6 +137,21 @@ class EngineInputsPostgresTest {
         assertThat(primary.queryForObject("SELECT exposure_id FROM user_behavior WHERE item_id=12",String.class)).isNull();
         assertThat(registry.get("recsys.exposure").counter().count()).isEqualTo(2);
     }
+    @Test void pilotTracksOnlyRankedDeliveriesIncludingFallback() throws Exception {
+        primary.execute(java.nio.file.Files.readString(java.nio.file.Path.of(
+                "src/main/resources/db/rank-evidence/V001__rank_evidence.sql")));
+        var registry=new SimpleMeterRegistry();
+        var logger=new ExposureLogger(context.getBean(EngineBehaviorMapper.class),mock(StringRedisTemplate.class),registry);
+        var path=new com.recsys.rank.RankRouter.Decision(List.of(
+                new com.recsys.common.rank.RankedItem(11,1,java.util.Map.of())), "onnx","rule","not_ready","build3");
+        try {
+            logger.logWithEvidence(7,"home","rank:onnx",List.of(item(11,"p11"),item(12,"p12")),"v3",path);
+        } finally { drain(logger); }
+        assertThat(primary.queryForList("""
+                SELECT concat_ws('/',u.exposure_id,e.experiment_version,e.requested,e.served,e.reason,e.artifact)
+                FROM user_behavior u LEFT JOIN rank_delivery_evidence e USING(exposure_id) ORDER BY position
+                """,String.class)).containsExactly("p11/v3/onnx/rule/not_ready/build3","p12");
+    }
     @Test void failedExposureBatchDoesNotLeaveTheFirstItemCommitted() throws Exception {
         var registry=new SimpleMeterRegistry(); var logger=new ExposureLogger(context.getBean(EngineBehaviorMapper.class),mock(StringRedisTemplate.class),registry);
         try { logger.log(7,null,null,List.of(item(11,"first"),item(-1,"invalid"))); }

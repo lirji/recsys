@@ -36,15 +36,33 @@ class TarNet(nn.Module):
         return torch.sigmoid(self.h0(h)),torch.sigmoid(self.h1(h))
 
 
+def validate_split(df):
+    """训练前重新校验样本，防止手工合并 CSV 引入跨组泄露或无重叠的评估集。"""
+    if not df["split"].isin(["train", "valid"]).all() or df["user_id"].isna().any():
+        raise ValueError("split 或用户身份缺失")
+    if df.groupby("user_id")["split"].nunique().gt(1).any():
+        raise ValueError("同一用户跨训练和验证集")
+    if not df["outcome"].isin([0, 1]).all() or not df["treatment"].isin([0, 1]).all():
+        raise ValueError("分组和结果必须为二值")
+    if not df["propensity"].between(.01, .99, inclusive="neither").all():
+        raise ValueError("propensity 缺失或无 overlap")
+    for name in ("train", "valid"):
+        rows = df[df["split"] == name]
+        for arm in (0, 1):
+            if not rows.loc[rows["treatment"] == arm, "outcome"].eq(1).any():
+                raise ValueError(f"{name} 缺少分组或正 outcome")
+
+
 def main():
     a=cli()
     if not os.path.exists(a.samples): sys.exit(f"找不到 {a.samples};先跑 --job=gen-ad-uplift-samples")
     df=pd.read_csv(a.samples); required={"outcome","treatment","propensity","user_id","item_id","ad_id","advertiser_id","pctr","pcvr","quality","relevance","bid","split"}
     if not required.issubset(df.columns): sys.exit(f"uplift samples 缺列 {sorted(required-set(df.columns))}")
+    try:
+        validate_split(df)
+    except ValueError as error:
+        sys.exit(f"因果红线:{error}")
     t=df.treatment.to_numpy(dtype="float32"); y=df.outcome.to_numpy(dtype="float32"); e=df.propensity.to_numpy(dtype="float32")
-    if len(np.unique(t)) != 2: sys.exit("因果红线:样本必须同时有 treatment/control")
-    if np.any(e<=0.01) or np.any(e>=0.99): sys.exit("因果红线:propensity 无 overlap 或接近 0/1")
-    if y[t==1].sum()==0 or y[t==0].sum()==0: sys.exit("因果红线:两臂都必须存在正 outcome")
     dense=np.stack([df.pctr,df.pcvr,df.quality,df.relevance,np.log1p(np.maximum(df.bid,0))],axis=1).astype("float32")
     sparse=np.stack([df.user_id%USER_BUCKETS,df.item_id%ITEM_BUCKETS,df.ad_id%AD_BUCKETS,df.advertiser_id%ADV_BUCKETS],axis=1).astype("int64")
     train=(df.split=="train").to_numpy(); valid=~train
@@ -81,9 +99,25 @@ def main():
 
 
 def uplift_metrics(delta,y,t,e):
-    order=np.argsort(-delta); transformed=y*(t/e-(1-t)/(1-e)); gain=np.cumsum(transformed[order]); auuc=float(gain.mean()); random=float(gain[-1]/2); qini=auuc-random
-    k=max(1,len(order)//10); top=order[:k]; policy=float(np.mean(y[top]*t[top]/e[top]-y[top]*(1-t[top])/(1-e[top])))
-    return {"auuc":auuc,"qini":qini,"top_decile_ipw_value":policy,"mean_uplift":float(delta.mean())}
+    """同分按组内期望收益积分，避免输入顺序导致虚假的前十分位收益。"""
+    if not len(delta) or not np.isfinite(delta).all():
+        raise ValueError("缺少有限打分")
+    order = np.argsort(-delta, kind="stable")
+    scores = delta[order]
+    transformed = (y * (t/e - (1-t)/(1-e)))[order].astype("float64")
+    starts = np.r_[0, np.flatnonzero(np.diff(scores)) + 1]
+    counts = np.diff(np.r_[starts, len(scores)])
+    expected = np.repeat(np.add.reduceat(transformed, starts) / counts, counts)
+    gain = np.cumsum(expected)
+    # 加上原点，以梯形面积和相同随机基线比较，所有分数相同时 Qini 应为零。
+    auuc = float((gain.sum() - gain[-1] / 2) / len(gain))
+    k = max(1, len(order) // 10)
+    metrics = {"auuc":auuc, "qini":float(auuc - gain[-1]/2),
+               "top_decile_ipw_value":float(expected[:k].mean()), "mean_uplift":float(delta.mean())}
+    # 保持 schema 中 metrics 为标量字典，按预测增量从高到低检查分段稳定性。
+    for i, part in enumerate(np.array_split(expected, min(5,len(expected))), 1):
+        metrics[f"segment_{i}_ipw_value"] = float(part.mean())
+    return metrics
 
 
 if __name__=="__main__":main()
