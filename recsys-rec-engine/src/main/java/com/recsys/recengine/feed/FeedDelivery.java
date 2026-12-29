@@ -25,7 +25,11 @@ public final class FeedDelivery {
     }
     /** 每个操作冻结混排和广告实验参数；恢复不能读取已变化的线上配置。 */
     public record Settings(boolean adsEnabled,List<Integer> adSlots,int maxAds,String adBucket,double reserve,
-                           NaturalQualification.Policy policy) {
+                           NaturalQualification.Policy policy,String experimentVersion) {
+        /** 兼容旧交付快照和调用方。 */
+        public Settings(boolean adsEnabled,List<Integer> adSlots,int maxAds,String adBucket,double reserve,NaturalQualification.Policy policy) {
+            this(adsEnabled,adSlots,maxAds,adBucket,reserve,policy,null);
+        }
         public Settings {
             adSlots=List.copyOf(adSlots); Objects.requireNonNull(policy); CpmPrice.decimal(reserve);
             if(maxAds<0 || maxAds>SandboxDelivery.MAX_SLOTS || adSlots.size()>SandboxDelivery.MAX_SLOTS

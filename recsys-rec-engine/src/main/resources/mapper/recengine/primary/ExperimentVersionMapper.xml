@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.recsys.recengine.persistence.mapper.primary.ExperimentVersionMapper">
+
+    <select id="current" resultType="com.recsys.recengine.persistence.mapper.primary.ExperimentVersionMapper$Entry" useCache="false" timeout="3">
+        SELECT v.version,v.revision,v.payload,v.digest,h.writable
+        FROM experiment_head h JOIN experiment_version v USING(scope,version,revision)
+        WHERE scope=#{scope}
+    </select>
+    <select id="lockHead" resultType="string" timeout="3" useCache="false">
+        SELECT version FROM experiment_head WHERE scope=#{scope} FOR UPDATE
+    </select>
+    <select id="version" resultType="com.recsys.recengine.persistence.mapper.primary.ExperimentVersionMapper$Entry" useCache="false">
+        SELECT version,revision,payload,digest,false AS writable FROM experiment_version WHERE scope=#{scope} AND version=#{version}
+    </select>
+    <select id="history" resultType="com.recsys.recengine.persistence.mapper.primary.ExperimentVersionMapper$Metadata" useCache="false">
+        SELECT version,floor(extract(epoch FROM effective_at)*1000)::bigint AS effective_at
+        FROM experiment_version WHERE scope=#{scope} ORDER BY revision DESC LIMIT 200
+    </select>
+    <select id="receipt" resultType="com.recsys.recengine.persistence.mapper.primary.ExperimentVersionMapper$History" useCache="false">
+        SELECT actor,intent,state,version FROM experiment_command WHERE scope=#{scope} AND command_id=#{id}::uuid
+    </select>
+    <insert id="append">
+        INSERT INTO experiment_version(scope,version,revision,parent,rollback_from,command_id,payload,digest,snapshot)
+        VALUES(#{v.scope},#{v.version},#{v.revision},#{v.parent},#{v.rollback},#{v.commandId}::uuid,#{v.payload},#{v.digest},#{v.snapshot}::jsonb)
+    </insert>
+    <insert id="init">
+        INSERT INTO experiment_head(scope,version,revision) VALUES(#{v.scope},#{v.version},#{v.revision})
+    </insert>
+    <update id="advance">
+        UPDATE experiment_head SET version=#{v.version},revision=#{v.revision}
+        WHERE scope=#{v.scope} AND writable AND version=#{v.parent} AND revision=#{v.revision}-1
+    </update>
+    <insert id="finish">
+        INSERT INTO experiment_command(scope,command_id,actor,intent,action,expected,previous,version,state)
+        VALUES(#{scope},#{r.commandId}::uuid,#{actor},#{intent},#{action},#{expected},#{previous},#{r.version},#{r.state})
+    </insert>
+    <insert id="observe" timeout="2">
+        INSERT INTO experiment_applied(scope,instance,boot,version) VALUES(#{scope},#{instance},#{boot}::uuid,#{version})
+        ON CONFLICT DO NOTHING
+    </insert>
+
+    <insert id="audit">
+        INSERT INTO experiment_read_audit(scope,actor,operation,resource) VALUES(#{scope},#{actor},#{operation},#{resource})
+    </insert>
+</mapper>

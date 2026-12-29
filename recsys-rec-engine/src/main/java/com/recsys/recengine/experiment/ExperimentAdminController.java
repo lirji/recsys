@@ -39,6 +39,8 @@ public class ExperimentAdminController {
     private final ObjectProvider<StringRedisTemplate> redisProvider;
     private final ExperimentOverrideService override;
     private final ExperimentProperties props;
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private ExperimentAuthority versions;
 
     public ExperimentAdminController(ObjectProvider<StringRedisTemplate> redisProvider,
                                      ExperimentOverrideService override, ExperimentProperties props) {
@@ -50,6 +52,12 @@ public class ExperimentAdminController {
     /** 读取实际覆盖配置，供写入结果不确定时核对。 */
     @GetMapping
     public Map<String, Object> current() {
+        if (versions != null) {
+            try { return versions.current(false); }
+            catch (org.springframework.dao.DataAccessException | org.springframework.transaction.TransactionException error) {
+                throw new com.recsys.platform.web.PublicHttpException(ErrorCode.SERVICE_UNAVAILABLE);
+            }
+        }
         Map<String, Object> out = new LinkedHashMap<>();
         boolean staticEnabled = props.isEnabled();
         Boolean globalOv = override.globalEnabled();
@@ -98,6 +106,8 @@ public class ExperimentAdminController {
     /** 清除覆盖仅在Redis确认后失效本地快照，异常不声称已清除。 */
     @DeleteMapping("/override")
     public Map<String, Object> clear() {
+        // 版本权威接管后禁止旧客户端直接写 Redis。
+        if (versions != null) throw new com.recsys.platform.web.PublicHttpException(ErrorCode.CONFLICT);
         StringRedisTemplate redis = redisProvider.getIfAvailable();
         if (redis == null) {
             return rejected(ErrorCode.EXPERIMENT_STORE_UNAVAILABLE);
@@ -117,6 +127,8 @@ public class ExperimentAdminController {
     }
 
     private Map<String, Object> set(String field, String value) {
+        // 版本权威接管后禁止旧客户端直接写 Redis。
+        if (versions != null) throw new com.recsys.platform.web.PublicHttpException(ErrorCode.CONFLICT);
         StringRedisTemplate redis = redisProvider.getIfAvailable();
         if (redis == null) {
             return rejected(ErrorCode.EXPERIMENT_STORE_UNAVAILABLE);

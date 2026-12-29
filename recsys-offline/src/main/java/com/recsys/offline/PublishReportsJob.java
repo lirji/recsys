@@ -47,6 +47,9 @@ public class PublishReportsJob implements OfflineJob {
         PREFIX.put("ad-quality-", "ad-quality");
     }
 
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private ExperimentReportBinding binding;
+
     private final ReportPublicationMapper reports;
     private final ObjectMapper mapper = new ObjectMapper();
 
@@ -72,6 +75,7 @@ public class PublishReportsJob implements OfflineJob {
             throw new PublicErrorException(ErrorCode.JOB_REPORT_INPUT_UNAVAILABLE);
         }
 
+        if(binding!=null) binding.recover(evalDir);
         int published = 0, skipped = 0, failed = 0;
         Exception firstFailure = null;
         List<Path> files;
@@ -83,9 +87,13 @@ public class PublishReportsJob implements OfflineJob {
         for (Path file : files) {
             String fileName = file.getFileName().toString();
             try {
+                boolean managed=fileName.startsWith(ExperimentReportBinding.PREFIX);
+                if(managed && binding==null) throw new IllegalStateException("受管报表需要绑定发布器");
+                byte[] bytes=managed?ExperimentReportBinding.content(file):null;
                 List<String> columns = new ArrayList<>();
                 List<List<String>> rows = new ArrayList<>();
-                try (Reader reader = Files.newBufferedReader(file, StandardCharsets.UTF_8);
+                try (Reader reader = managed ? new java.io.StringReader(new String(bytes,StandardCharsets.UTF_8))
+                        : Files.newBufferedReader(file, StandardCharsets.UTF_8);
                      CSVParser parser = CSVParser.parse(reader, CSVFormat.DEFAULT.builder()
                              .setHeader().setSkipHeaderRecord(true).build())) {
                     columns.addAll(parser.getHeaderNames());
@@ -98,10 +106,11 @@ public class PublishReportsJob implements OfflineJob {
                         rows.add(row);
                     }
                 }
-                int n = reports.publishIfAbsent(new ReportPublicationMapper.Report(
-                        categoryOf(fileName), fileName, timestampOf(fileName),
+                var report = new ReportPublicationMapper.Report(
+                        categoryOf(fileName), fileName, managed?fileName.substring(ExperimentReportBinding.PREFIX.length(),ExperimentReportBinding.PREFIX.length()+15):timestampOf(fileName),
                         mapper.writeValueAsString(columns), mapper.writeValueAsString(rows),
-                        Files.size(file)));
+                        managed?bytes.length:Files.size(file));
+                int n=managed?binding.publish(report,bytes):reports.publishIfAbsent(report);
                 if (n > 0) published++; else skipped++;
             } catch (Exception failure) {
                 failed++;

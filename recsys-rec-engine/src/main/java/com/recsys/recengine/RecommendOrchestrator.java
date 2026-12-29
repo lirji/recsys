@@ -151,7 +151,19 @@ public class RecommendOrchestrator {
     /** 分桶随候选返回，交付 owner 冻结后不重新分桶；尚无可靠实际模型 lineage。 */
     public record NaturalCandidates(RecommendResponse response, String bucket) {}
 
+    /** 混排续办使用已持久化的分桶版本。 */
+    public NaturalCandidates naturalCandidates(RecommendRequest req,String version) {
+        return compute(req,false,null,false,version);
+    }
+
     private NaturalCandidates compute(RecommendRequest req, boolean explain, StrategyOverride override, boolean legacyExposure) {
+        return compute(req,explain,override,legacyExposure,null);
+    }
+
+    private NaturalCandidates compute(RecommendRequest req,boolean explain,StrategyOverride override,boolean legacyExposure,String version) {
+        var frozen=experimentService.freeze(version);
+        if(frozen==null) frozen=experimentService;
+        String cacheVersion=frozen.pinnedVersion();
         // traceId 取 OTel 当前 span 的 traceId(与结构化日志 %X{traceId} / Tempo 一致),前端可据此在 Tempo 钻取链路;
         // 无活动 span 时回退短 UUID。见 TraceIds。
         String traceId = traceIds.current();
@@ -171,7 +183,8 @@ public class RecommendOrchestrator {
             // 1. 结果缓存(搜索请求按 userId+scene 缓存会让不同 query 串味,故 query 驱动时跳过缓存;
             //    explain 请求也旁路缓存 —— 既不命中普通缓存、也不把 explain 载荷写回污染普通请求)
             if (!req.hasQuery() && !explain) {
-                RecCache.CacheEntry cached = recCache.get(req.userId(), req.scene());
+                RecCache.CacheEntry cached = cacheVersion==null ? recCache.get(req.userId(), req.scene())
+                        : recCache.get(req.userId(),req.scene(),cacheVersion);
                 if (cached != null && cached.response() != null) {
                     List<RecommendItem> delivered = deliveryItems(cached.response().items(), legacyExposure);
                     RecommendResponse response = new RecommendResponse(
@@ -186,7 +199,7 @@ public class RecommendOrchestrator {
 
             // 2. 冷启动判定 + 分层实验分桶
             boolean cold = coldStartDetector.isCold(req.userId());
-            ExperimentDecision decision = experimentService.assign(req.userId(), req.scene());
+            ExperimentDecision decision = frozen.assign(req.userId(), req.scene());
             // 策略对比台:强制覆盖本次的 rank/rerank/召回路,绕过分桶(applyTo 保留各层其它参数)。
             if (override != null) {
                 override.applyTo(decision);
@@ -365,7 +378,8 @@ public class RecommendOrchestrator {
             // 7. 曝光埋点(异步,带分桶)+ 结果缓存(explain 请求旁路缓存写,避免污染普通请求)
             if (legacyExposure) exposureLogger.log(req.userId(), req.scene(), bucketTag, items);
             if (legacyExposure && !explain) {
-                recCache.put(req.userId(), req.scene(), resp, bucketTag);
+                if(cacheVersion==null) recCache.put(req.userId(), req.scene(), resp, bucketTag);
+                else recCache.put(req.userId(),req.scene(),resp,bucketTag,cacheVersion);
             }
             log.debug("推荐完成 user={} cold={} bucket=[{}] trace={} items={}",
                     req.userId(), cold, bucketTag, traceId, items.size());

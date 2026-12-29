@@ -58,6 +58,9 @@ public class AbReportJob implements OfflineJob {
     private static final Logger log = LoggerFactory.getLogger(AbReportJob.class);
     private static final String OUT_DIR = "eval";
 
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private ExperimentReportBinding binding;
+
     private final AbReportMapper mapper;
 
     /** 原统计和CUPED算法留在作业，主源Mapper只返回明确的原始分组。 */
@@ -72,15 +75,26 @@ public class AbReportJob implements OfflineJob {
 
     @Override
     public void run(ApplicationArguments args) throws Exception {
+        String since=stringArg(args,"since",null);
+        String until=stringArg(args,"until",null);
+        if(binding!=null && since!=null) {
+            binding.generate(Path.of(OUT_DIR),BehaviorQuery.source(args).name(),stringArg(args,"scene",null),
+                    since,until,intArg(args,"cuped-pre-days",0),(from,to,path)->generate(args,from,to,path));
+        } else {
+            generate(args,since,until,null);
+        }
+    }
+
+    private void generate(ApplicationArguments args,String since,String until,Path managedFile) throws Exception {
         BehaviorSource source = BehaviorQuery.source(args);
-        String since = stringArg(args, "since", null);
+
         long minImpressions = intArg(args, "min-impressions", 1);
         String baselineArg = stringArg(args, "baseline", null);
         double alpha = doubleArg(args, "alpha", 0.05);
         double power = doubleArg(args, "power", 0.8);
         int cupedPreDays = intArg(args, "cuped-pre-days", 0);
         int cupedMinUsers = intArg(args, "cuped-min-users", 30);
-        String until = stringArg(args, "until", null);
+
         String scene = stringArg(args, "scene", null);
         // 极小alpha若舍入到分位点1会使置信区间溢出，也按无法计算的参数拒绝。
         if (minImpressions < 0 || alpha <= 0 || alpha >= 1 || 1.0 - alpha / 2.0 >= 1.0
@@ -139,7 +153,7 @@ public class AbReportJob implements OfflineJob {
                 cuped, rows.stream().map(r -> r.bucket).toList(), base.bucket, cupedMinUsers, alpha);
 
         String ts = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"));
-        Path outFile = Path.of(OUT_DIR, "ab-report-" + ts + ".csv");
+        Path outFile = managedFile==null ? Path.of(OUT_DIR, "ab-report-" + ts + ".csv") : managedFile;
         Files.createDirectories(outFile.getParent());
 
         double overallCtr = totalImp == 0 ? 0 : (double) totalClk / totalImp;

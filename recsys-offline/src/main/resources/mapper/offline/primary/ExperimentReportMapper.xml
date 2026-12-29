@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.recsys.offline.persistence.mapper.primary.ExperimentReportMapper">
+
+    <select id="cutoff" resultType="long" useCache="false">
+        SELECT floor(extract(epoch FROM transaction_timestamp()) * 1000)::bigint
+        FROM (SELECT set_config('TimeZone',#{zone},true)) z
+    </select>
+    <insert id="prepare">
+        INSERT INTO ab_report_run(scope,run_id,file_name,source,scene,zone,from_ms,to_ms,file_digest,content,cuped_pre_days)
+        VALUES(#{r.scope},#{r.runId}::uuid,#{r.fileName},#{r.source},#{r.scene},#{r.zone},#{r.fromMs},#{r.toMs},#{r.digest},#{r.content},#{r.preDays})
+    </insert>
+    <insert id="capture" timeout="20">
+        INSERT INTO ab_report_segment(scope,run_id,ordinal,version,from_ms,to_ms,snapshot,digest)
+        SELECT scope,#{r.runId}::uuid,row_number() over(order by from_ms),version,
+               greatest(from_ms,#{r.fromMs}),least(to_ms,#{r.toMs}),snapshot,digest
+        FROM experiment_effective_v1 WHERE scope=#{r.scope} AND to_ms>#{r.fromMs} AND from_ms&lt;#{r.toMs}
+        ORDER BY from_ms LIMIT 101
+    </insert>
+    <select id="pending" resultType="com.recsys.offline.persistence.mapper.primary.ExperimentReportMapper$Staged" useCache="false">
+        SELECT file_name,file_digest AS digest,content FROM ab_report_run
+        WHERE scope=#{scope} AND report_id IS NULL ORDER BY proof_cutoff LIMIT 10
+    </select>
+    <select id="lock" resultType="string" useCache="false">
+        SELECT CASE WHEN report_id IS NULL THEN 'READY' ELSE 'PUBLISHED' END
+        FROM ab_report_run WHERE scope=#{scope} AND file_name=#{name} AND file_digest=#{digest}
+        FOR UPDATE
+    </select>
+    <update id="publish">
+        UPDATE ab_report_run r SET report_id=e.id,content=null FROM eval_report e
+        WHERE r.scope=#{scope} AND r.file_name=#{name} AND r.report_id IS NULL
+        AND e.name=r.file_name AND e.category='ab-report'
+        AND NOT EXISTS (
+            SELECT 1 FROM ab_report_segment s
+            LEFT JOIN ab_report_segment prev ON prev.scope=s.scope AND prev.run_id=s.run_id AND prev.ordinal=s.ordinal-1
+            WHERE s.scope=r.scope AND s.run_id=r.run_id
+              AND (s.from_ms&lt;r.from_ms OR s.to_ms>r.to_ms OR prev.to_ms>s.from_ms))
+    </update>
+
+</mapper>

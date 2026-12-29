@@ -85,15 +85,19 @@ public class FeedDeliveryService {
     public Optional<Operation> find(UUID id,String subject) { return repository.find(id,subject); }
     private Operation current(Request request) { return repository.find(request.operationId(),request.subject()).orElseThrow(); }
     private Settings settings(Request request) {
-        var variant=request.query()!=null && defaults.adsEnabled()?experiments.adVariant(request.userId()):null;
+        var frozen=experiments.freeze(null);
+        if(frozen==null) frozen=experiments;
+        var variant=request.query()!=null && defaults.adsEnabled()?frozen.adVariant(request.userId()):null;
         String bucket=variant==null?defaults.adBucket():variant.getName();
         double reserve=variant!=null && variant.getParams().containsKey("reserve-price")
                 ?Double.parseDouble(variant.getParams().get("reserve-price")):defaults.reserve();
-        return new Settings(defaults.adsEnabled(),defaults.adSlots(),defaults.maxAds(),bucket,reserve,defaults.policy());
+        return new Settings(defaults.adsEnabled(),defaults.adSlots(),defaults.maxAds(),bucket,reserve,defaults.policy(),frozen.pinnedVersion());
     }
     private Plan plan(Operation operation) {
         var request=operation.request(); var settings=operation.settings();
-        var candidates=recommender.naturalCandidates(new RecommendRequest(request.userId(),request.size(),request.scene(),request.query()));
+        var input=new RecommendRequest(request.userId(),request.size(),request.scene(),request.query());
+        var candidates=settings.experimentVersion()==null ? recommender.naturalCandidates(input)
+                : recommender.naturalCandidates(input,settings.experimentVersion());
         var organic=new LinkedHashMap<Long,RecommendItem>();
         for(var item:candidates.response().items()) {
             if(item.itemId()<=0) throw new IllegalStateException("自然候选身份非法");
