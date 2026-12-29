@@ -25,6 +25,13 @@ class CatalogShardingProfileTest {
             if(name.equals("catalog_identity"))assertThat(table.get("keyGenerateStrategy")).isEqualTo(Map.of("column","entity_id","keyGeneratorName","snowflake"));
             else assertThat(table).doesNotContainKey("keyGenerateStrategy");
         }
+        for(String name:Set.of("campaign_plan","campaign_group","campaign_ad","campaign_receipt")) {
+            var table=(Map<String,Object>)tables.remove(name);
+            assertThat(table.get("actualDataNodes")).isEqualTo("ds_${0..1}."+name);
+            assertThat(table.get("databaseStrategy")).isEqualTo(Map.of("standard",
+                    Map.of("shardingColumn","advertiser_id","shardingAlgorithmName","adv_db_inline")));
+            assertThat(table).doesNotContainKey("keyGenerateStrategy");
+        }
         var algorithms=(Map<String,Object>)sharding.get("shardingAlgorithms");
         assertThat(algorithms.remove("catalog_shard_inline")).isEqualTo(Map.of("type","INLINE","props",Map.of("algorithm-expression","ds_${shard_id}")));
         var snowflake=(Map<String,Object>)((Map<String,Object>)sharding.get("keyGenerators")).get("snowflake");

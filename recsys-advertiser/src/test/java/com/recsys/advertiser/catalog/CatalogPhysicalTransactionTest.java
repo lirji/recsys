@@ -326,7 +326,8 @@ class CatalogPhysicalTransactionTest {
         assertThat(mapper.control(0).shardId()).isZero();
         assertThat(zero.queryForObject("SELECT script_sha256 FROM advertiser_catalog_schema_history WHERE version=1",String.class)).isEqualTo(CatalogSchemaInstaller.checksum());
         assertThat(zero.queryForObject("SELECT script_sha256 FROM advertiser_catalog_schema_history WHERE version=2",String.class)).isEqualTo(CatalogSchemaInstaller.checksum(2));
-        assertThat(zero.queryForObject("SELECT count(*) FROM advertiser_catalog_schema_history",Integer.class)).isEqualTo(2);
+        assertThat(zero.queryForObject("SELECT script_sha256 FROM advertiser_catalog_schema_history WHERE version=3",String.class)).isEqualTo(CatalogSchemaInstaller.checksum(3));
+        assertThat(zero.queryForObject("SELECT count(*) FROM advertiser_catalog_schema_history",Integer.class)).isEqualTo(3);
     }
 
     @Test void previousTransactionFactInSameDatabaseCannotProveCurrentBusinessCommit() {

@@ -98,6 +98,30 @@ rules:
           standard:
             shardingColumn: shard_id
             shardingAlgorithmName: catalog_shard_inline
+      campaign_plan:
+        actualDataNodes: ds_${0..1}.campaign_plan
+        databaseStrategy:
+          standard:
+            shardingColumn: advertiser_id
+            shardingAlgorithmName: adv_db_inline
+      campaign_group:
+        actualDataNodes: ds_${0..1}.campaign_group
+        databaseStrategy:
+          standard:
+            shardingColumn: advertiser_id
+            shardingAlgorithmName: adv_db_inline
+      campaign_ad:
+        actualDataNodes: ds_${0..1}.campaign_ad
+        databaseStrategy:
+          standard:
+            shardingColumn: advertiser_id
+            shardingAlgorithmName: adv_db_inline
+      campaign_receipt:
+        actualDataNodes: ds_${0..1}.campaign_receipt
+        databaseStrategy:
+          standard:
+            shardingColumn: advertiser_id
+            shardingAlgorithmName: adv_db_inline
       advertiser:
         actualDataNodes: ds_${0..1}.advertiser
         databaseStrategy:

@@ -29,6 +29,13 @@ public class PilotConfiguration {
         return new FinanceCommandService(store,channel);
     }
 
+    /** 目录发布和交易都绑定本机指定的唯一权威广告源，缺配置不能启动试点。 */
+    @Bean @ConditionalOnProperty(name="recsys.ad.pilot.campaigns",havingValue="true")
+    public CampaignProjection campaignProjection(PilotStore store,
+            @Value("${recsys.ad.pilot.catalog-source}") java.util.UUID source) {
+        return new CampaignProjection(store,source);
+    }
+
     /** 受理独立分配的开关不启用旧版采样、模拟或增量出价。 */
     @Bean @ConditionalOnProperty(name="recsys.ad.pilot.trials",havingValue="true")
     public TrialAssignmentService trialAssignments(PilotStore store) { return new TrialAssignmentService(store); }

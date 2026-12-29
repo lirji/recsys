@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.recsys.advertiser.persistence.mapper.primary.CampaignMapper">
+    <sql id="owner">scope_code=#{scopeCode} AND advertiser_id=#{advertiserId}</sql>
+    <sql id="receipt">scope_code AS "scopeCode",advertiser_id AS "advertiserId",command_id AS "commandId",shard_id AS "shardId",actor_sha AS "actorSha",intent_sha AS "intentSha",generation,object_kind AS "objectKind",object_id AS "objectId",revision,snapshot_sha AS "snapshotSha",snapshot_bytes AS "snapshotBytes",phase</sql>
+    <select id="plans" resultType="com.recsys.advertiser.persistence.mapper.primary.CampaignMapper$Fact" useCache="false" flushCache="true">
+        SELECT campaign_id AS object_id,revision,spec_bytes FROM campaign_plan
+         WHERE <include refid="owner"/> ORDER BY campaign_id LIMIT 1001
+    </select>
+    <insert id="addPlan">
+        INSERT INTO campaign_plan(scope_code,advertiser_id,campaign_id,state,revision,spec_bytes)
+        VALUES(#{scopeCode},#{advertiserId},#{objectId},#{state},#{revision},#{specBytes})
+    </insert>
+    <update id="setPlan">
+        UPDATE campaign_plan SET state=#{state},revision=#{revision},spec_bytes=#{specBytes}
+         WHERE <include refid="owner"/> AND campaign_id=#{objectId} AND revision=#{expected}
+    </update>
+    <select id="groups" resultType="com.recsys.advertiser.persistence.mapper.primary.CampaignMapper$Fact" useCache="false" flushCache="true">
+        SELECT group_id AS object_id,revision,spec_bytes FROM campaign_group
+         WHERE <include refid="owner"/> ORDER BY group_id LIMIT 1001
+    </select>
+    <insert id="addGroup">
+        INSERT INTO campaign_group(scope_code,advertiser_id,group_id,campaign_id,state,revision,spec_bytes)
+        VALUES(#{scopeCode},#{advertiserId},#{objectId},#{parentId},#{state},#{revision},#{specBytes})
+    </insert>
+    <update id="setGroup">
+        UPDATE campaign_group SET state=#{state},revision=#{revision},spec_bytes=#{specBytes}
+         WHERE <include refid="owner"/> AND group_id=#{objectId} AND revision=#{expected} AND campaign_id=#{parentId}
+    </update>
+    <select id="ads" resultType="com.recsys.advertiser.persistence.mapper.primary.CampaignMapper$Fact" useCache="false" flushCache="true">
+        SELECT ad_id AS object_id,revision,spec_bytes FROM campaign_ad
+         WHERE <include refid="owner"/> ORDER BY ad_id LIMIT 1001
+    </select>
+    <insert id="addAd">
+        INSERT INTO campaign_ad(scope_code,advertiser_id,ad_id,group_id,ad_version,revision,spec_bytes)
+        VALUES(#{scopeCode},#{advertiserId},#{objectId},#{parentId},#{adVersion},#{revision},#{specBytes})
+    </insert>
+    <update id="setAd">
+        UPDATE campaign_ad SET ad_version=#{adVersion},group_id=#{parentId},revision=#{revision},spec_bytes=#{specBytes}
+         WHERE <include refid="owner"/> AND ad_id=#{objectId} AND revision=#{expected}
+    </update>
+    <select id="latest" resultType="com.recsys.advertiser.persistence.mapper.primary.CampaignMapper$Record" useCache="false" flushCache="true">
+        SELECT <include refid="receipt"/> FROM campaign_receipt WHERE <include refid="owner"/> ORDER BY generation DESC LIMIT 1
+    </select>
+    <select id="get" resultType="com.recsys.advertiser.persistence.mapper.primary.CampaignMapper$Record" useCache="false" flushCache="true">
+        SELECT <include refid="receipt"/> FROM campaign_receipt WHERE scope_code=#{k.scopeCode}
+           AND advertiser_id=#{k.advertiserId} AND command_id=#{id}
+    </select>
+    <insert id="record">
+        INSERT INTO campaign_receipt(scope_code,advertiser_id,command_id,shard_id,actor_sha,intent_sha,generation,object_kind,object_id,revision,snapshot_sha,snapshot_bytes,phase)
+        VALUES(#{scopeCode},#{advertiserId},#{commandId},#{shardId},#{actorSha},#{intentSha},#{generation},#{objectKind},#{objectId},#{revision},#{snapshotSha},#{snapshotBytes},#{phase})
+    </insert>
+    <update id="confirm">
+        UPDATE campaign_receipt SET phase='EFFECTIVE',updated_at=clock_timestamp() WHERE <include refid="owner"/>
+           AND command_id=#{commandId} AND generation=#{generation} AND snapshot_sha=#{snapshotSha} AND phase='PENDING'
+    </update>
+    <update id="touch">
+        UPDATE campaign_receipt SET updated_at=clock_timestamp() WHERE <include refid="owner"/>
+           AND command_id=#{commandId} AND generation=#{generation} AND phase='PENDING'
+    </update>
+    <select id="pending" resultType="com.recsys.advertiser.persistence.mapper.primary.CampaignMapper$Pending">
+        SELECT advertiser_id,command_id,updated_at FROM campaign_receipt WHERE scope_code=#{scope} AND phase='PENDING'
+         ORDER BY updated_at,advertiser_id LIMIT #{limit}
+    </select>
+</mapper>

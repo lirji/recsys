@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.recsys.ad.persistence.mapper.addb.CampaignProjectionMapper">
+    <select id="latest" resultType="com.recsys.ad.persistence.model.CampaignProjectionRows$Book" useCache="false" flushCache="true">
+        SELECT scope,advertiser_id AS "advertiserId",generation,source_id AS "sourceId",command_id AS "commandId",digest,payload,applied_ms AS "appliedMs" FROM ad_pilot_v1.campaign_book
+         WHERE scope=#{scope} AND advertiser_id=#{advertiserId} ORDER BY generation DESC LIMIT 1
+    </select>
+    <select id="version" resultType="com.recsys.ad.persistence.model.CampaignProjectionRows$Book" useCache="false" flushCache="true">
+        SELECT scope,advertiser_id AS "advertiserId",generation,source_id AS "sourceId",command_id AS "commandId",digest,payload,applied_ms AS "appliedMs" FROM ad_pilot_v1.campaign_book
+         WHERE scope=#{k.scope} AND advertiser_id=#{k.advertiserId} AND generation=#{version}
+    </select>
+    <insert id="save">
+        INSERT INTO ad_pilot_v1.campaign_book(scope,advertiser_id,generation,source_id,command_id,digest,payload,applied_ms)
+        VALUES(#{scope},#{advertiserId},#{generation},#{sourceId},#{commandId},#{digest},#{payload},#{appliedMs})
+    </insert>
+    <select id="ad" resultType="com.recsys.ad.persistence.model.CampaignProjectionRows$AdVersion" useCache="false" flushCache="true">
+        SELECT p.ad_id AS "adId",p.source_id AS "sourceId",p.aggregate_version AS "aggregateVersion",p.digest,p.payload,p.item_id AS "itemId",p.deleted
+          FROM catalog_projection p JOIN catalog_projection_control c ON c.source_id=p.source_id
+         WHERE p.source_id=#{source} AND p.ad_id=#{adId} AND c.singleton AND c.state='RUNNING'
+           AND c.lease_until&gt;clock_timestamp() AND c.error_code IS NULL FOR SHARE OF p,c
+    </select>
+    <sql id="bucket">
+        scope=#{scope} AND advertiser_id=#{advertiserId} AND day_id=#{dayId}
+        AND tier=#{tier} AND resource_id=#{resourceId}
+    </sql>
+    <select id="lock" resultType="com.recsys.ad.persistence.model.CampaignProjectionRows$Bucket" useCache="false" flushCache="true">
+        SELECT scope,advertiser_id AS "advertiserId",day_id AS "dayId",tier,resource_id AS "resourceId",held,charged,limit_micros AS "limitMicros",generation FROM ad_pilot_v1.budget WHERE <include refid="bucket"/> FOR UPDATE
+    </select>
+    <insert id="add">
+        INSERT INTO ad_pilot_v1.budget(scope,advertiser_id,day_id,tier,resource_id,held,charged,limit_micros,generation)
+        VALUES(#{scope},#{advertiserId},#{dayId},#{tier},#{resourceId},#{held},#{charged},#{limitMicros},#{generation})
+    </insert>
+    <update id="apply">
+        UPDATE ad_pilot_v1.budget SET held=held+#{held},charged=charged+#{charged},
+               limit_micros=CASE WHEN #{held}>0 THEN #{limitMicros} ELSE limit_micros END,
+               generation=CASE WHEN #{held}>0 THEN #{generation} ELSE generation END
+         WHERE <include refid="bucket"/> AND held+#{held}>=0
+           AND (#{held}&lt;0 OR held+charged+#{held}&lt;=#{limitMicros})
+    </update>
+</mapper>

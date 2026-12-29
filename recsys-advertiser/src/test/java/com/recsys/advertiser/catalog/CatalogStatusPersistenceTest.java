@@ -68,7 +68,7 @@ class CatalogStatusPersistenceTest {
             var a=pool.submit(()->{start.await();CatalogSchemaInstaller.install(fresh,0);return true;});
             var b=pool.submit(()->{start.await();CatalogSchemaInstaller.install(fresh,0);return true;});start.countDown();
             assertThat(a.get(12,java.util.concurrent.TimeUnit.SECONDS)).isTrue();assertThat(b.get(12,java.util.concurrent.TimeUnit.SECONDS)).isTrue();
-            assertThat(new org.springframework.jdbc.core.JdbcTemplate(fresh).queryForObject("SELECT count(*) FROM advertiser_catalog_schema_history",Integer.class)).isEqualTo(2);
+            assertThat(new org.springframework.jdbc.core.JdbcTemplate(fresh).queryForObject("SELECT count(*) FROM advertiser_catalog_schema_history",Integer.class)).isEqualTo(3);
         } finally {pool.shutdownNow();}
         var old=freshDatabase();installPublishedV1(old);var db=new org.springframework.jdbc.core.JdbcTemplate(old);
         UUID id=UUID.randomUUID();db.update("INSERT INTO catalog_identity(shard_id,source_id,command_id,entity_id) VALUES(0,?,?,123456)",SOURCE,id);

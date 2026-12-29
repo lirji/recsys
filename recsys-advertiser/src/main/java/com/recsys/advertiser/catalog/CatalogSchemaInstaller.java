@@ -15,7 +15,8 @@ import java.sql.SQLException;
 
 /** 只供显式受控安装调用；不是Bean或启动迁移，必须传入目标物理PostgreSQL源。 */
 public final class CatalogSchemaInstaller {
-    private static final String[] RESOURCES={"/db/ad-catalog/V001__catalog_recovery.sql","/db/ad-catalog/V002__catalog_status_tasks.sql"};
+    private static final String[] RESOURCES={"/db/ad-catalog/V001__catalog_recovery.sql","/db/ad-catalog/V002__catalog_status_tasks.sql",
+            "/db/ad-catalog/V003__campaigns.sql"};
     private CatalogSchemaInstaller() { }
 
     /** 两库分别安装，不通过SINGLE；已有相同迁移只核验，漂移和错库拒绝而不覆盖。 */
