@@ -62,6 +62,20 @@ public class RecommendOrchestrator {
     private final PreRankService preRankService;
     private final ContentGateway contentGateway;
     private final RecCache recCache;
+    // 新口径或特征试点旁路旧结果缓存，防止以同一个实验版本命中另一代结果。
+    private boolean isolatedInputs;
+    private String snapshotNamespace;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void selectInputs(@org.springframework.beans.factory.annotation.Value("${recsys.feature.release:}") String release,
+                      @org.springframework.beans.factory.annotation.Value("${recsys.feedback.policy:legacy}") String policy,
+                      @org.springframework.beans.factory.annotation.Value("${recsys.cache.snapshot-namespace:}") String namespace) {
+        if (!namespace.isEmpty()) {
+            if (!namespace.matches("[a-zA-Z0-9_-]{1,64}")) throw new IllegalArgumentException("缓存范围格式不合法");
+            snapshotNamespace = namespace + "/" + policy + "/" + release;
+        }
+        isolatedInputs = !release.isEmpty() || !"legacy".equals(policy);
+    }
     private final RecEngineProperties props;
     private final ExperimentService experimentService;
     private final RerankRouter rerankRouter;
@@ -183,13 +197,32 @@ public class RecommendOrchestrator {
             // 查询、策略对比和解释既不能借用普通结果，也不能回写。版本只取本次冻结值。
             boolean capture = legacyExposure && !req.hasQuery() && !explain && override == null
                     && rankRouter.evidenceEnabled();
-            RecCache.Scope scope = !capture && !req.hasQuery() && !explain && override == null
+            RecCache.Scope scope = (!isolatedInputs || snapshotNamespace != null) && !capture && !req.hasQuery() && !explain && override == null
                     && props.getCache().accepts(req.size(), req.scene())
                     ? new RecCache.Scope(req.userId(), req.scene(), req.size(), cacheVersion) : null;
+            Set<Long> checkedSeen = null;
+            if (scope != null && snapshotNamespace != null) {
+                var snapshot = props.getFilter().isSeenEnabled()
+                        ? seenItemsFilter.snapshot(req.userId()) : java.util.Optional.<Set<Long>>empty();
+                if (snapshot.isPresent() && snapshot.get().size() <= 10000 && snapshot.get().stream().allMatch(id -> id != null && id > 0)) {
+                    checkedSeen = snapshot.get();
+                    scope = scope.freeze(snapshotNamespace, checkedSeen);
+                } else {
+                    scope = null;
+                }
+            }
             if (scope == null) {
                 cacheEvent("bypass");
             } else {
                 RecCache.CacheEntry cached = recCache.get(scope);
+                // 结果缓存可能早于点击，也可能由旧请求迟写。只在新交付命中时核对同一已看源。
+                if (cached != null && props.getFilter().isSeenEnabled()) {
+                    if (checkedSeen == null) checkedSeen = seenItemsFilter.seenItems(req.userId());
+                    if (containsSeen(cached.items(), checkedSeen)) {
+                        cacheEvent("seen_changed");
+                        cached = null;
+                    }
+                }
                 if (cached != null) {
                     List<RecommendItem> delivered = deliveryItems(cached.items(), legacyExposure);
                     RecommendResponse response = new RecommendResponse(
@@ -249,8 +282,8 @@ public class RecommendOrchestrator {
             }
 
             // 已看过滤:剔除用户已正反馈过的物品。冷启动用户行为本就 < 阈值,过滤是空操作。
-            Set<Long> seen = props.getFilter().isSeenEnabled()
-                    ? seenItemsFilter.seenItems(req.userId()) : Set.of();
+            Set<Long> seen = checkedSeen != null ? checkedSeen : (props.getFilter().isSeenEnabled()
+                    ? seenItemsFilter.seenItems(req.userId()) : Set.of());
 
             Map<Long, Double> recallScore = new HashMap<>();
             Map<Long, List<String>> recallChannel = new LinkedHashMap<>();
@@ -415,6 +448,11 @@ public class RecommendOrchestrator {
             org.slf4j.MDC.remove("userId");
             org.slf4j.MDC.remove("scene");
         }
+    }
+
+    /** 最终列表命中任一已看项就重算整页，避免直接删行丢失必要补位。 */
+    static boolean containsSeen(List<RecommendItem> items, Set<Long> seen) {
+        return !seen.isEmpty() && items.stream().anyMatch(item -> seen.contains(item.itemId()));
     }
 
     private void cacheEvent(String reason) {

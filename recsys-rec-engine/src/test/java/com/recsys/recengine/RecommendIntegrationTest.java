@@ -135,6 +135,22 @@ class RecommendIntegrationTest {
     }
 
     @Test
+    void visibleClickInvalidatesCachedAndLateWrittenPage() throws Exception {
+        long user = 998873L;
+        var first = recommend(user, 5);
+        String key = com.recsys.common.constant.RedisKeys.recommendResult(user, "feed", 5, null);
+        String old = redis.opsForValue().get(key);
+        assertThat(old).isNotBlank();
+        long clicked = first.items().getFirst().itemId();
+        jdbc.update("INSERT INTO user_behavior(user_id,item_id,action,value) VALUES (?,?,'CLICK',1)", user, clicked);
+        for (int i = 0; i < 2; i++) {
+            if (i == 1) redis.opsForValue().set(key, old, java.time.Duration.ofSeconds(300));
+            var refreshed = recommend(user, 5);
+            assertThat(refreshed.items()).hasSize(5).extracting(RecommendItem::itemId).doesNotContain(clicked);
+        }
+    }
+
+    @Test
     void cacheHitCreatesFreshDeliveryExposureIds() throws Exception {
         RecommendResponse first = recommend(999_998L, 5);
         assertThat(first.items()).hasSize(5);

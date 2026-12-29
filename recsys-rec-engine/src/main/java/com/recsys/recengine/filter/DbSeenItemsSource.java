@@ -29,12 +29,16 @@ public class DbSeenItemsSource implements SeenItemsSource {
 
     @Override
     public Set<Long> seenItems(long userId) {
+        return snapshot(userId).orElseGet(Set::of);
+    }
+
+    @Override public java.util.Optional<Set<Long>> snapshot(long userId) {
         try {
             List<Long> ids = mapper.seenItems(userId);
-            return new HashSet<>(ids);
+            return java.util.Optional.of(new HashSet<>(ids));
         } catch (Exception e) {
             log.warn("已看查询失败(user_behavior),本次不过滤 user={}: {}", userId, e.getMessage());
-            return Set.of();
+            return java.util.Optional.empty();
         }
     }
 }

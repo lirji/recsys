@@ -34,23 +34,30 @@ public class ReplicaSeenItemsSource implements SeenItemsSource {
     /** 失败沿原fail-open；结果不携带历史完整性承诺。 */
     @Override
     public Set<Long> seenItems(long userId) {
+        return read(userId, false).orElseGet(Set::of);
+    }
+
+    @Override public java.util.Optional<Set<Long>> snapshot(long userId) {
+        return read(userId, true);
+    }
+
+    private java.util.Optional<Set<Long>> read(long userId, boolean strict) {
         try {
             Set<String> members = redis.opsForSet().members(RedisKeys.seenItems(userId));
-            if (members == null || members.isEmpty()) {
-                return Set.of();
-            }
+            if (members == null) return java.util.Optional.empty();
             Set<Long> out = new HashSet<>(members.size());
             for (String m : members) {
                 try {
                     out.add(Long.parseLong(m));
                 } catch (NumberFormatException ignore) {
-                    // 跳过脏成员
+                    // 老接口保留干净成员；版本缓存必须旁路整份异常快照。
+                    if (strict) return java.util.Optional.empty();
                 }
             }
-            return out;
+            return java.util.Optional.of(out);
         } catch (Exception e) {
             log.warn("已看查询失败，本次不过滤 type={}", e.getClass().getSimpleName());
-            return Set.of();
+            return java.util.Optional.empty();
         }
     }
 }

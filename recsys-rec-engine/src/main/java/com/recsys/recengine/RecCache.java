@@ -26,9 +26,34 @@ public class RecCache {
     }
 
     /** 冻结的请求维度同时用于 Redis 定位和载荷复核。 */
-    public record Scope(long userId, String scene, int size, String version) {
+    public record Scope(long userId, String scene, int size, String version,
+                        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+                        String feedback) {
+        public Scope(long userId, String scene, int size, String version) {
+            this(userId, scene, size, version, null);
+        }
+
+        /** 从本次实际读取的已看集合生成稳定版本，不依赖跨库失效通知。 */
+        Scope freeze(String namespace, java.util.Set<Long> seen) {
+            try {
+                var hash = java.security.MessageDigest.getInstance("SHA-256");
+                hash.update(namespace.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                var bytes = java.nio.ByteBuffer.allocate(Long.BYTES);
+                for (long id : new java.util.TreeSet<>(seen)) {
+                    bytes.putLong(0, id);
+                    hash.update(bytes.array());
+                }
+                return new Scope(userId, scene, size, version, java.util.HexFormat.of().formatHex(hash.digest()));
+            } catch (java.security.NoSuchAlgorithmException impossible) {
+                throw new IllegalStateException(impossible);
+            }
+        }
+
+        int schema() { return feedback == null ? 2 : 3; }
+
         String key() {
-            return RedisKeys.recommendResult(userId, scene, size, version);
+            return feedback == null ? RedisKeys.recommendResult(userId, scene, size, version)
+                    : RedisKeys.recommendSnapshot(userId, scene, size, version, feedback);
         }
     }
 
@@ -50,7 +75,7 @@ public class RecCache {
             String json = redis.opsForValue().get(scope.key());
             if (json == null) return null;
             Envelope value = mapper.readValue(json, Envelope.class);
-            if (value != null && value.schema() == 2 && scope.equals(value.scope()) && valid(scope, value.entry())) {
+            if (value != null && value.schema() == scope.schema() && scope.equals(value.scope()) && valid(scope, value.entry())) {
                 return value.entry();
             }
             event("invalid");
@@ -67,11 +92,17 @@ public class RecCache {
         try {
             var entry = new CacheEntry(items.stream().map(i -> i.withExposureId(null)).toList(), bucketTag);
             if (!valid(scope, entry)) return;
-            redis.opsForValue().set(scope.key(), mapper.writeValueAsString(new Envelope(2, scope, entry)),
-                    Duration.ofSeconds(props.getCache().getRecTtlSeconds()));
+            redis.opsForValue().set(scope.key(), mapper.writeValueAsString(new Envelope(scope.schema(), scope, entry)),
+                    Duration.ofSeconds(ttl(scope)));
         } catch (Exception unavailable) {
             event("write_error");
         }
+    }
+
+    /** 抖动仅缩短有效期，不延长配置的最大过期时间。 */
+    private long ttl(Scope scope) {
+        long limit = props.getCache().getRecTtlSeconds();
+        return scope.schema() == 2 ? limit : limit - java.util.concurrent.ThreadLocalRandom.current().nextLong(limit / 5 + 1);
     }
 
     private void event(String reason) {

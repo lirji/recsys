@@ -23,6 +23,11 @@ public class SeenItemsFilter {
         this.source = source;
     }
 
+    /** 读失败不可被缓存为空集合。 */
+    public java.util.Optional<Set<Long>> snapshot(long userId) {
+        return source.snapshot(userId);
+    }
+
     /** 返回该用户正反馈过的物品 id 集合;异常时返回空集(不过滤)。 */
     public Set<Long> seenItems(long userId) {
         return source.seenItems(userId);

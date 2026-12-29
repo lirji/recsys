@@ -68,6 +68,12 @@ public final class RedisKeys {
         return "cache:recommend:v2:" + mode + ":" + userId + ":" + size + ":" + segment(scene);
     }
 
+    /** v3 独立键，旧实例无法覆盖包含反馈快照的结果。 */
+    public static String recommendSnapshot(long userId, String scene, int size, String version, String digest) {
+        String mode = version == null ? "legacy" : "version:" + segment(version);
+        return "cache:recommend:v3:" + digest + ":" + mode + ":" + userId + ":" + size + ":" + segment(scene);
+    }
+
     private static String segment(String value) {
         return java.util.Base64.getUrlEncoder().withoutPadding()
                 .encodeToString(value.getBytes(java.nio.charset.StandardCharsets.UTF_8));

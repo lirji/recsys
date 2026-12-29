@@ -16,4 +16,9 @@ public interface SeenItemsSource {
 
     /** 该用户正反馈(CLICK/LIKE/PLAY/RATING)过的物品 id 集合;失败返回空集(fail-open,不过滤)。 */
     Set<Long> seenItems(long userId);
+
+    /** 只有可区分来源故障与有效空集的实现才能参与版本缓存。 */
+    default java.util.Optional<Set<Long>> snapshot(long userId) {
+        return java.util.Optional.empty();
+    }
 }

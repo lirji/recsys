@@ -46,6 +46,19 @@ class RecCacheRedisTest {
                 new RecommendItem(id, .5, List.of("HOT"), "ok", "one-use")).toList();
     }
 
+    @Test void v3SeparatesLateWritesScopesAndVersions() {
+        var cache = new RecCache(template, new ObjectMapper(), props, metrics);
+        var original = new RecCache.Scope(82, "feed", 3, null);
+        var old = original.freeze("a", java.util.Set.of(4L));
+        var fresh = original.freeze("a", java.util.Set.of(5L, 4L));
+        cache.put(fresh, items(3), "current");
+        cache.put(old, items(3), "late");
+        assertEquals("current", cache.get(original.freeze("a", java.util.Set.of(4L, 5L))).bucketTag());
+        assertNull(cache.get(original.freeze("b", java.util.Set.of(4L, 5L))));
+        assertNull(cache.get(original));
+        assertTrue(template.getExpire(fresh.key()) > 0);
+    }
+
     @Test void delayedWritesStayScoped() throws Exception {
         var cache = new RecCache(template, new ObjectMapper(), props, metrics);
         var small = new RecCache.Scope(7,"场:景",3,"v:1");
