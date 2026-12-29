@@ -54,8 +54,11 @@ class LocalIndexesIT {
                 .withUserConfiguration(RecallDerivedPersistenceConfiguration.class, EnginePersistenceConfiguration.class,
                         PublishedRecall.class, TwoTowerRecaller.class, MultiInterestRecaller.class,
                         GraphRecaller.class, TigerRecaller.class)
-                .withPropertyValues("recsys.recall-bundle.enabled=true", "recsys.recall-bundle.directory=" + directory,
-                        "recsys.recall-bundle.sha256=" + System.getenv("PROBE_RECALL_SHA256"));
+                .withInitializer(context -> context.getEnvironment().getPropertySources().addFirst(
+                        new org.springframework.core.env.SystemEnvironmentPropertySource("compose", Map.of(
+                                "RECSYS_RECALL_BUNDLE_ENABLED", "true", "RECSYS_RECALL_BUNDLE_DIRECTORY", directory.toString(),
+                                "RECSYS_RECALL_BUNDLE_SHA256", System.getenv("PROBE_RECALL_SHA256"),
+                                "RECSYS_VECTORS_CUTOFF_SECONDS", "1537799250"))));
     }
 
     @org.junit.jupiter.params.ParameterizedTest
@@ -67,7 +70,7 @@ class LocalIndexesIT {
                         PublishedEngineVectors.class, VectorRecaller.class, SemanticRecaller.class)
                 .withPropertyValues("recsys.embedding.provider=local", "recsys.vectors.enabled=true",
                         "recsys.vectors.scope=local48", "recsys.vectors.dataset=" + System.getenv("PROBE_DATA_ID"),
-                        "recsys.vectors.cutoff-seconds=1537799250", "recsys.vectors.version=" + System.getenv("PROBE_VECTOR_SHA256"))
+                        "recsys.vectors.version=" + System.getenv("PROBE_VECTOR_SHA256"))
                 .run(ctx -> {
                     assertThat(ctx).hasNotFailed();
                     var request = new RecallContext(1, 10, "feed", List.of(),

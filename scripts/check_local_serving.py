@@ -6,6 +6,8 @@ import hashlib
 import json
 import math
 import os
+import re
+import uuid
 from pathlib import Path
 import shutil
 import subprocess
@@ -60,7 +62,7 @@ def reference(data, model):
     return cutoff, fingerprint.hexdigest(), ','.join(map(str, scores.tolist()))
 
 
-def verify(project, temp):
+def prepare(project, temp, scope="isolated", vector="none"):
     data = project / 'recsys-offline/data/ml-latest-small'
     model = temp / 'model'
     model.mkdir()
@@ -70,10 +72,46 @@ def verify(project, temp):
     cutoff, dataset, scores = reference(data, model / 'model.onnx')
     files = [{'path': 'model/' + p.name, 'sha256': digest(p)} for p in sorted(model.iterdir())]
     manifest = temp / 'manifest.json'
-    manifest.write_text(json.dumps(dict(schemaVersion=1, scope='isolated', host='rec-engine',
+    manifest.write_text(json.dumps(dict(schemaVersion=1, scope=scope, host='rec-engine',
         bundleId='local-verification', featureVersion='dense-v5', datasetId=dataset,
-        vectorVersion='none', codeRevision='local', strategies=[dict(code='onnx', required=True,
+        vectorVersion=vector, codeRevision='local', strategies=[dict(code='onnx', required=True,
         files=files, probeRef='independent-csv')])), encoding='utf8')
+    return cutoff, dataset, scores, manifest, model
+
+
+def export_probe(project, directory, release, features, vector):
+    """把独立参考分与部署版本一起固定。不给未指定的共享环境选择数据。"""
+    scope, generation = release.split(':')
+    if not (re.fullmatch(r'[A-Za-z0-9_-]{1,48}', scope) and str(uuid.UUID(generation)) == generation
+            and (vector == 'none' or re.fullmatch(r'[a-f0-9]{64}', vector))):
+        raise ValueError('范围、发布编号或向量版本格式不正确')
+    if directory.exists() or directory.is_symlink():
+        raise ValueError('只允许导出至新目录')
+    raw = features.read_text(encoding='utf8').rstrip('\n')
+    parts = raw.split('|')
+    with tempfile.TemporaryDirectory(dir=directory.parent) as work:
+        temp = Path(work) / 'rank'
+        temp.mkdir()
+        cutoff, dataset, scores, manifest, model = prepare(project, temp, scope, vector)
+        if not (parts[:3] == [parts[0], dataset, str(cutoff)] and parts[0] in ('v2', 'v3', 'v4')
+                and re.fullmatch(r'[0-9a-f]{64}', parts[-1])):
+            raise ValueError('特征清单的数据集、截点或摘要不符')
+        expected = [dict(item=i, score=float(score)) for i, score in enumerate(scores.split(','), 1)]
+        probe = dict(schemaVersion=1, scope=scope, dataset=dataset, release=release,
+                     featureDigest=hashlib.sha256(raw.encode()).hexdigest(), manifest=digest(manifest),
+                     artifact=digest(model / 'model.onnx'), probeRef='independent-csv', user=1, expected=expected)
+        path = temp / 'probe.json'
+        path.write_text(json.dumps(probe, sort_keys=True, separators=(',', ':')), encoding='utf8')
+        pin = digest(path)
+        if directory.exists() or directory.is_symlink():
+            raise ValueError('输出目录已存在')
+        temp.rename(directory)
+        print('模型清单摘要', probe['manifest'], '参考文件摘要', pin)
+
+
+def verify(project, temp):
+    cutoff, dataset, scores, manifest, model = prepare(project, temp)
+    data = project / 'recsys-offline/data/ml-latest-small'
     env = dict(os.environ, PROBE_DATA=str(data), PROBE_CUTOFF=str(cutoff), PROBE_DATA_ID=dataset,
                PROBE_BUNDLE=str(temp), PROBE_MODEL=digest(model / 'model.onnx'),
                PROBE_MANIFEST=digest(manifest), PROBE_REFERENCE=scores)
@@ -95,5 +133,18 @@ def verify(project, temp):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--project', type=Path, default=ROOT)
-    with tempfile.TemporaryDirectory() as directory:
-        verify(parser.parse_args().project.resolve(), Path(directory))
+    parser.add_argument('--export', type=Path, help='在新目录导出仅供隔离核验的模型与独立参考分')
+    parser.add_argument('--feature-release')
+    parser.add_argument('--feature-manifest', type=Path)
+    parser.add_argument('--vector-version', default='none')
+    args = parser.parse_args()
+    if args.export is not None:
+        if not args.feature_manifest or not args.feature_release:
+            parser.error('导出时必须提供 --feature-release 和 --feature-manifest')
+        export_probe(args.project.resolve(), args.export.absolute(), args.feature_release,
+                     args.feature_manifest, args.vector_version)
+    else:
+        if args.feature_release or args.feature_manifest or args.vector_version != 'none':
+            parser.error('额外版本参数只用于导出')
+        with tempfile.TemporaryDirectory() as directory:
+            verify(args.project.resolve(), Path(directory))

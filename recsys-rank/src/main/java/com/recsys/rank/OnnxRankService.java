@@ -58,6 +58,11 @@ public class OnnxRankService implements RankService {
         static class Mounted {}
     }
 
+    /** 仅暴露已装载的逻辑引用，不返回文件、探针用户或本地路径。 */
+    public record Identity(String artifact, String manifest, String scope, String dataset, String feature,
+                           String vector, String probe) {}
+    private volatile Identity identity;
+    public Identity identity() { return ready ? identity : null; }
     private String artifact;
     String artifact() { return artifact; }
 
@@ -76,9 +81,9 @@ public class OnnxRankService implements RankService {
     void load() {
         try {
             boolean mounted = props.getOnnxBundleDir() != null || props.getOnnxBundleSha256() != null;
-            byte[] model = mounted
-                    ? ServingBundle.load(props.getOnnxBundleDir(), props.getOnnxBundleSha256())
-                    : readModel(props.getOnnxModelPath());
+            String manifest = props.getOnnxBundleSha256();
+            var bundle = mounted ? ServingBundle.verified(props.getOnnxBundleDir(), manifest) : null;
+            byte[] model = bundle != null ? bundle.model() : readModel(props.getOnnxModelPath());
             env = OrtEnvironment.getEnvironment();
             try (var options = new OrtSession.SessionOptions()) {
                 session = env.createSession(model, options);
@@ -96,6 +101,8 @@ public class OnnxRankService implements RankService {
             // 实际执行动态批次，避免把仅能创建会话的模型标记为可用。
             predict(new float[2][FeatureAssembler.dim()]);
             artifact = ServingBundle.digest(model);
+            if (bundle != null) identity = new Identity(artifact, manifest, bundle.scope(),
+                    bundle.dataset(), bundle.feature(), bundle.vector(), bundle.probe());
             ready = true;
             log.info("ONNX 排序模型加载成功，版本={}", artifact);
         } catch (Exception | LinkageError e) {

@@ -52,6 +52,30 @@ final class VersionPayload {
                 "staticLayers",layers,"overrides",normalized);
     }
 
+    /** 与 ExperimentService 的开关、零权重退首臂及动态参数约定一致。 */
+    boolean usesOnnx(String fallback) {
+        var layer = base.getLayers().get("rank");
+        if (layer == null || layer.getVariants().isEmpty()) return "onnx".equalsIgnoreCase(fallback);
+        var variants = layer.getVariants();
+        boolean enabled = (boolean) overrides.getOrDefault("enabled", base.isEnabled())
+                && (boolean) overrides.getOrDefault("rank.enabled", true);
+        boolean weighted = false;
+        if (enabled) {
+            for (var variant : variants) {
+                int weight = (int) overrides.getOrDefault("rank." + variant.getName() + ".weight", variant.getWeight());
+                if (weight <= 0) continue;
+                weighted = true;
+                if (onnx(variant, fallback)) return true;
+            }
+        }
+        return !weighted && onnx(variants.getFirst(), fallback);
+    }
+
+    private static boolean onnx(ExperimentProperties.Variant variant, String fallback) {
+        String strategy = variant.getParams() == null ? null : variant.getParams().get("strategy");
+        return "onnx".equalsIgnoreCase(strategy == null || strategy.isBlank() ? fallback : strategy);
+    }
+
     private static boolean bool(Map<String,?> input,Map<String,Object> values,Set<String> names,String key,boolean fallback) {
         check(names.add(key));
         if(!input.containsKey(key)) return fallback;

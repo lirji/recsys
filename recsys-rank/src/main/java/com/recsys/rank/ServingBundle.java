@@ -26,12 +26,19 @@ final class ServingBundle {
 
     /** 对实际交给推理引擎的同一份字节核验，避免核验后重新打开路径。 */
     static byte[] load(String directory, String expectedDigest) throws Exception {
+        return verified(directory, expectedDigest).model();
+    }
+
+    record Loaded(byte[] model, String scope, String dataset, String feature, String vector, String probe) {}
+
+    /** 元信息与实际会话使用相同清单，准入不能重读一个已被替换的文件。 */
+    static Loaded verified(String directory, String expectedDigest) throws Exception {
         require(directory != null && !directory.isBlank() && expectedDigest != null);
         Path root = Path.of(directory);
-        require(root.isAbsolute() && Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS));
+        require(root.isAbsolute() && root.normalize().equals(root) && Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS));
         byte[] manifest = read(root.resolve("manifest.json"), expectedDigest, 65536);
         JsonNode header = JSON.readTree(manifest);
-        require(header.path("schemaVersion").isInt() && header.path("schemaVersion").intValue() == 1);
+        require(header != null && header.path("schemaVersion").isInt() && header.path("schemaVersion").intValue() == 1);
         require("rec-engine".equals(header.path("host").textValue()));
         for (String key : Set.of("bundleId", "scope", "datasetId", "featureVersion", "vectorVersion", "codeRevision")) {
             require(header.path(key).isTextual() && !header.get(key).textValue().isBlank());
@@ -53,7 +60,10 @@ final class ServingBundle {
         require(Files.isDirectory(root.resolve("model"), LinkOption.NOFOLLOW_LINKS));
         JsonNode order = JSON.readTree(read(root.resolve(ORDER), hashes.get(ORDER), 65536));
         require(order.equals(JSON.valueToTree(FeatureAssembler.FEATURE_ORDER)));
-        return read(root.resolve(MODEL), hashes.get(MODEL), 256 * 1024 * 1024);
+        return new Loaded(read(root.resolve(MODEL), hashes.get(MODEL), 256 * 1024 * 1024),
+                header.get("scope").textValue(), header.get("datasetId").textValue(),
+                header.get("featureVersion").textValue(), header.get("vectorVersion").textValue(),
+                rank.get("probeRef").textValue());
     }
 
     private static byte[] read(Path path, String expected, int limit) throws Exception {

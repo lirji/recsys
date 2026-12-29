@@ -1,0 +1,11 @@
+# 与 compose.rank-bundle.yml 同时使用。先装配唯一成员名、既有鉴权、实验库 V002 与接流批次。
+services:
+  rec-engine:
+    environment:
+      RECSYS_EXPERIMENT_VERSIONS_ENABLED: "true"
+      RECSYS_EXPERIMENT_VERSIONS_INSTANCE: "${RECSYS_EXPERIMENT_VERSIONS_INSTANCE:?missing member identity}"
+      RECSYS_EXPERIMENT_VERSIONS_MODEL_ADMISSION: "true"
+      RECSYS_RANK_PROBE_FILE: /opt/recsys/rank/probe.json
+      RECSYS_RANK_PROBE_SHA256: "${RANK_PROBE_SHA256:?missing independent probe digest}"
+      RECSYS_FEEDBACK_POLICY: v2
+      RECSYS_FEATURE_RELEASE: "${FEATURE_RELEASE:?missing immutable feature release}"

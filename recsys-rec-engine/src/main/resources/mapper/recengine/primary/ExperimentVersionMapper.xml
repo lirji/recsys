@@ -40,6 +40,99 @@
         ON CONFLICT DO NOTHING
     </insert>
 
+    <insert id="recordProbe" timeout="2">
+        INSERT INTO experiment_rank_probe(scope,instance,boot,version,observed_ms,status,probe,artifact)
+        VALUES(#{scope},#{instance},#{boot}::uuid,#{version},
+               floor(extract(epoch FROM clock_timestamp())*1000)::bigint,#{status},#{proof.probe},#{proof.artifact})
+        ON CONFLICT (scope,instance,boot,observed_ms) DO UPDATE SET
+            version=excluded.version, observed_ms=excluded.observed_ms, status=excluded.status,
+            probe=excluded.probe, artifact=excluded.artifact
+    </insert>
+    <select id="ready" resultType="boolean" timeout="2">
+        WITH clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint AS ms),
+        current_batch AS MATERIALIZED (
+            SELECT m.*,c.ms FROM experiment_membership m CROSS JOIN clock c
+            WHERE scope=#{scope} AND from_ms &lt;= c.ms AND c.ms &lt; to_ms FOR SHARE OF m
+        ), live AS (
+            SELECT DISTINCT ON (a.instance,a.boot) a.instance,a.boot,a.version
+            FROM experiment_applied a JOIN current_batch m USING(scope)
+            WHERE a.at_ms BETWEEN greatest(m.from_ms,m.ms-m.max_gap_ms) AND m.ms
+            ORDER BY a.instance,a.boot,a.at_ms DESC
+        ), probes AS (
+            SELECT DISTINCT ON (p.instance,p.boot) p.* FROM experiment_rank_probe p JOIN current_batch m USING(scope)
+            WHERE p.observed_ms BETWEEN greatest(m.from_ms,m.ms-m.max_gap_ms) AND m.ms
+            ORDER BY p.instance,p.boot,p.observed_ms DESC
+        )
+        SELECT (SELECT count(*) FROM current_batch)=1 AND EXISTS (
+            SELECT 1 FROM current_batch m
+            WHERE cardinality(m.members)=(SELECT count(DISTINCT name) FROM unnest(m.members) t(name))
+              AND cardinality(m.members)=(SELECT count(*) FROM live)
+              AND cardinality(m.members)=(SELECT count(*) FROM probes)
+              AND cardinality(m.members)=(
+                  SELECT count(DISTINCT l.instance) FROM live l JOIN probes p USING(instance,boot,version)
+                  WHERE l.version=#{version} AND l.instance=ANY(m.members) AND p.status='READY'
+                    AND p.probe=#{proof.probe} AND p.artifact=#{proof.artifact}))
+    </select>
+    <insert id="bindRank">
+        INSERT INTO experiment_rank_binding(scope,version,probe,artifact)
+        VALUES(#{scope},#{version},#{proof.probe},#{proof.artifact})
+    </insert>
+    <select id="rankProof" resultType="com.recsys.recengine.persistence.mapper.primary.ExperimentVersionMapper$RankProof">
+        SELECT probe,artifact FROM experiment_rank_binding WHERE scope=#{scope} AND version=#{version}
+    </select>
+
+    <select id="databaseTime" resultType="long" useCache="false">
+        SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint
+    </select>
+    <select id="members" resultType="com.recsys.recengine.persistence.mapper.primary.ExperimentVersionMapper$Member"
+            timeout="3" useCache="false">
+        WITH batch AS (
+            SELECT * FROM experiment_membership WHERE scope=#{scope} AND from_ms &lt;= #{at} AND to_ms &gt; #{at}
+        ), epoch AS (
+            SELECT count(*) AS batches,max(greatest(from_ms,#{at}-max_gap_ms)) AS since FROM batch
+        ), expected AS (
+            SELECT name,count(*) AS declared FROM batch CROSS JOIN LATERAL unnest(members) t(name) GROUP BY name
+        ), applied AS (
+            SELECT DISTINCT ON (instance,boot) instance,boot,version FROM experiment_applied,epoch
+            WHERE scope=#{scope} AND at_ms BETWEEN since AND #{at} ORDER BY instance,boot,at_ms DESC
+        ), process AS (
+            SELECT instance,count(*) AS boots FROM applied GROUP BY instance
+        ), head AS (
+            SELECT version FROM experiment_version WHERE scope=#{scope}
+              AND effective_at &lt; to_timestamp((#{at}+1)/1000.0) ORDER BY revision DESC LIMIT 1
+        ), nodes AS (
+            SELECT coalesce(e.name,a.instance) AS name, e.declared,a.boots
+            FROM expected e FULL JOIN process a ON a.instance=e.name
+        ), facts AS (
+            SELECT n.*,epoch.batches,epoch.since,p.observed_ms,p.status,p.probe,p.artifact,p.version,h.version AS target,
+                   b.probe AS bound_probe,b.artifact AS bound_artifact,ok.observed_ms AS success,
+                   a.boot IS NOT NULL AS loaded
+            FROM nodes n CROSS JOIN epoch LEFT JOIN head h ON true
+            LEFT JOIN experiment_rank_binding b ON b.scope=#{scope} AND b.version=h.version
+            LEFT JOIN LATERAL (SELECT * FROM experiment_rank_probe
+                WHERE scope=#{scope} AND instance=n.name AND observed_ms &lt;= #{at}
+                ORDER BY observed_ms DESC,boot LIMIT 1) p ON true
+            LEFT JOIN LATERAL (SELECT observed_ms FROM experiment_rank_probe
+                WHERE scope=#{scope} AND instance=n.name AND status='READY' AND observed_ms &lt;= #{at}
+                ORDER BY observed_ms DESC LIMIT 1) ok ON true
+            LEFT JOIN applied a ON a.instance=n.name AND a.boot=p.boot AND a.version=p.version
+        )
+        SELECT name AS instance,declared IS NOT NULL AS expected,loaded,version,probe,artifact,
+               observed_ms,success AS last_success_ms,
+               CASE WHEN batches&lt;&gt;1 OR declared&gt;1 THEN 'AMBIGUOUS'
+                    WHEN declared IS NULL THEN 'UNLISTED'
+                    WHEN boots&gt;1 THEN 'DUPLICATE_BOOT'
+                    WHEN observed_ms IS NULL THEN 'MISSING'
+                    WHEN observed_ms&lt;since OR NOT loaded THEN 'STALE'
+                    WHEN version IS DISTINCT FROM target THEN 'VERSION_MISMATCH'
+                    WHEN status&lt;&gt;'READY' THEN status
+                    WHEN bound_probe IS NOT NULL AND (bound_probe&lt;&gt;probe OR bound_artifact&lt;&gt;artifact) THEN 'MISMATCH'
+                    WHEN (SELECT count(DISTINCT (probe,artifact)) FROM facts
+                          WHERE observed_ms&gt;=since AND status='READY')&gt;1 THEN 'MIXED'
+                    ELSE 'READY' END AS reason
+        FROM facts ORDER BY name
+    </select>
+
     <insert id="audit">
         INSERT INTO experiment_read_audit(scope,actor,operation,resource) VALUES(#{scope},#{actor},#{operation},#{resource})
     </insert>

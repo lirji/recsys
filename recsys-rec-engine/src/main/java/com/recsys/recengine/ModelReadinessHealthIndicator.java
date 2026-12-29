@@ -19,6 +19,11 @@ public class ModelReadinessHealthIndicator implements HealthIndicator {
 
     private final RankRouter rankRouter;
     private final RankProperties props;
+    private com.recsys.recengine.experiment.RankAdmission admission;
+
+    /** 未启用准入时保留原有就绪条件，选配模型故障不阻断规则基线。 */
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    void useAdmission(com.recsys.recengine.experiment.RankAdmission admission) { this.admission = admission; }
 
     public ModelReadinessHealthIndicator(RankRouter rankRouter, RankProperties props) {
         this.rankRouter = rankRouter;
@@ -29,7 +34,10 @@ public class ModelReadinessHealthIndicator implements HealthIndicator {
     public Health health() {
         String strategy = props.getStrategy() == null ? "v1" : props.getStrategy();
         boolean ready = rankRouter.activeStrategyReady();
+        String probe = admission == null ? "DISABLED" : admission.status();
+        if (admission != null && "onnx".equalsIgnoreCase(strategy)) ready &= "READY".equals(probe);
         Health.Builder b = ready ? Health.up() : Health.down();
+        if (admission != null) b.withDetail("rank.probe", probe);
         return b.withDetail("rank.strategy", strategy)
                 .withDetail("rank.modelReady", ready)
                 .build();

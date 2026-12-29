@@ -13,6 +13,22 @@ public interface ExperimentVersionMapper {
     record History(String actor,String intent,String state,String version) {}
     record Version(String scope,String version,long revision,String payload,String digest,String snapshot,
                    String parent,String rollback,String commandId) {}
+    record RankProof(String probe, String artifact) {}
+    /** 不记候选、分数、路径和用户。非 READY 也要覆盖本进程旧的可用状态。 */
+    int recordProbe(@Param("scope") String scope, @Param("instance") String instance, @Param("boot") String boot,
+                    @Param("version") String version, @Param("status") String status, @Param("proof") RankProof proof);
+    /** 当前批次中每个实例恰有一个有效进程，且版本、探针和模型全部相同。 */
+    boolean ready(@Param("scope") String scope, @Param("version") String version, @Param("proof") RankProof proof);
+    /** 与发布指针在相同事务中冻结，回退同样核对原始绑定。 */
+    int bindRank(@Param("scope") String scope, @Param("version") String version, @Param("proof") RankProof proof);
+    /** 仅取当前范围内指定实验版本的准入依据。 */
+    RankProof rankProof(@Param("scope") String scope, @Param("version") String version);
+    record Member(String instance, boolean expected, boolean loaded, String version, String probe,
+                  String artifact, Long observedMs, Long lastSuccessMs, String reason) {}
+    /** 以数据库时钟为准，禁止未来时刻推断。 */
+    long databaseTime();
+    /** 返回指定时点本范围的全部期望及额外实例，不含原始特征、探针身份或目录。 */
+    List<Member> members(@Param("scope") String scope, @Param("at") long at);
     /** 单独锁头。等待中的 JOIN 语句可能看不到前一事务刚创建的版本。 */
     String lockHead(@Param("scope")String scope);
     /** 在锁已获得后的新语句快照中获取完整版本。 */

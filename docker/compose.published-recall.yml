@@ -1,0 +1,29 @@
+# 专用派生库先导入 V001～V003 和完整数据。线上凭据只读，挂载不含原始训练样本。
+services:
+  rec-engine:
+    environment:
+      DERIVED_PG_DB: "${DERIVED_PG_DB:?missing isolated published database}"
+      RECSYS_RECALL_BUNDLE_ENABLED: "true"
+      RECSYS_RECALL_BUNDLE_DIRECTORY: /opt/recsys/recall
+      RECSYS_RECALL_BUNDLE_SHA256: "${RECALL_BUNDLE_SHA256:?missing recall digest}"
+      RECSYS_VECTORS_ENABLED: "true"
+      RECSYS_VECTORS_SCOPE: "${RECSYS_INTEGRATION_SCOPE:?missing isolated scope}"
+      RECSYS_VECTORS_DATASET: "${DATASET_ID:?missing dataset id}"
+      RECSYS_VECTORS_CUTOFF_SECONDS: "${CUTOFF_SECONDS:?missing cutoff in seconds}"
+      RECSYS_VECTORS_VERSION: "${VECTOR_VERSION:?missing vector space digest}"
+      EMBEDDING_PROVIDER: local
+      BGE_MODEL_PATH: /opt/recsys/bge/model.onnx
+      BGE_VOCAB_PATH: /opt/recsys/bge/vocab.txt
+    volumes:
+      - type: bind
+        source: "${RECALL_BUNDLE_DIR:?missing immutable recall directory}"
+        target: /opt/recsys/recall
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${BGE_MODEL_DIR:?missing immutable BGE directory}"
+        target: /opt/recsys/bge
+        read_only: true
+        bind:
+          create_host_path: false

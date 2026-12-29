@@ -37,6 +37,11 @@ public class ExperimentAuthority {
     });
     record Loaded(String version,long revision,VersionPayload payload) {}
     private volatile Loaded active;
+    private RankAdmission admission;
+
+    /** 旧版本库无需新表。开启单独准入时，先安装 V002 再启动全部成员。 */
+    @Autowired(required=false)
+    void useAdmission(RankAdmission admission) { this.admission=admission; }
 
     public ExperimentAuthority(ExperimentVersionMapper store,ResourceAccess access,ExperimentProperties props,
             ObjectProvider<StringRedisTemplate> redis,@Qualifier("dataSource")DataSource dataSource,
@@ -69,6 +74,8 @@ public class ExperimentAuthority {
     }
 
     void initialize(VersionPayload data) {
+        // 首次初始化没有上一批实例证明，只能从不依赖该模型的安全基线开始。
+        if(admission!=null && admission.required(data)) throw new PublicHttpException(ErrorCode.CONFLICT);
         write.executeWithoutResult(tx->{
             var first=append(data,null,null);
             affected(store.init(first));
@@ -80,12 +87,21 @@ public class ExperimentAuthority {
     /** 同一启动批次仅允许单调前进，读库失败时不写心跳。 */
     synchronized void refresh() {
         var head=head(false);
+        var observed=admission==null ? null : admission.inspect(scope);
         if(active==null || head.revision()>active.revision()) {
-            active=new Loaded(head.version(),head.revision(),restore(head));
+            var candidate=restore(head);
+            if(admission!=null && admission.required(candidate) && (observed.state()!=RankAdmission.State.READY
+                    || !observed.proof().equals(store.rankProof(scope,head.version())))) {
+                throw new PublicHttpException(ErrorCode.SERVICE_UNAVAILABLE);
+            }
+            active=new Loaded(head.version(),head.revision(),candidate);
         }
         if(!active.version().equals(head.version()) || active.revision()!=head.revision())
             throw new PublicHttpException(ErrorCode.SERVICE_UNAVAILABLE);
         store.observe(scope,instance,boot,active.version());
+        if(observed!=null) {
+            affected(store.recordProbe(scope,instance,boot,active.version(),observed.state().code,observed.proof()));
+        }
     }
 
     Loaded loaded(){ return active; }
@@ -124,6 +140,29 @@ public class ExperimentAuthority {
                     "allowedActions",h.writable()?actions:List.of());
         });
         affected(store.audit(scope,access.actor(),history?"versions":"legacy","current"));
+        return result;
+    }
+
+    /** 只读指定时点的部署成员证据。无清单或空分母返回未知，不能用单节点替代整个批次。 */
+    public Map<String,Object> readiness(Long asOf) {
+        access.require("experiment","current","view");
+        if (admission==null) throw new PublicHttpException(ErrorCode.NOT_FOUND);
+        var result=read.execute(tx -> {
+            long now=store.databaseTime();
+            long at=asOf==null ? now : asOf;
+            if(at<=0 || at>now) throw new PublicHttpException(ErrorCode.VALIDATION_FAILED);
+            var members=store.members(scope,at);
+            long expected=members.stream().filter(Member::expected).count();
+            long ready=members.stream().filter(m->"READY".equals(m.reason())).count();
+            Map<String,Object> body=new LinkedHashMap<>();
+            body.put("host","rec-engine"); body.put("strategy","onnx"); body.put("asOf",at);
+            body.put("expected",expected); body.put("ready",ready);
+            body.put("coverage",expected==0?null:(double)ready/expected);
+            body.put("complete",expected>0 && ready==expected && expected==members.size());
+            body.put("members",members);
+            return body;
+        });
+        affected(store.audit(scope,access.actor(),"readiness","onnx"));
         return result;
     }
 
@@ -167,9 +206,18 @@ public class ExperimentAuthority {
                 if(c.target()!=null && store.history(scope).stream().noneMatch(m->m.version().equals(c.target())))
                     throw new PublicHttpException(ErrorCode.NOT_FOUND);
                 var data=c.target()==null?restore(current).change(c):restore(store.version(scope,c.target()));
-                var next=append(data,current,c);
-                affected(store.advance(next));
-                receipt=new Receipt(c.commandId(),"COMPLETED",next.version());
+                boolean gated=admission!=null && admission.required(data);
+                var proof=gated ? admission.current() : null;
+                // 版本头已锁定。按当前部署成员核对同一旧版本上的探针，回退还须与原冻结模型匹配。
+                if(gated && (proof==null || !store.ready(scope,current.version(),proof)
+                        || c.target()!=null && !proof.equals(store.rankProof(scope,c.target())))) {
+                    receipt=new Receipt(c.commandId(),"REJECTED",current.version());
+                } else {
+                    var next=append(data,current,c);
+                    if(gated) affected(store.bindRank(scope,next.version(),proof));
+                    affected(store.advance(next));
+                    receipt=new Receipt(c.commandId(),"COMPLETED",next.version());
+                }
             }
             affected(store.finish(scope,actor,c.fingerprint(),c.action(),c.expected(),current.version(),receipt));
             return receipt;

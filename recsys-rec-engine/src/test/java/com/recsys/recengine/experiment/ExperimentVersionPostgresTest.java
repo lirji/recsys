@@ -31,6 +31,7 @@ class ExperimentVersionPostgresTest {
     private ExperimentAuthority service;
     private ResourceAccess access;
     private String v1;
+    private ExperimentVersionMapper mapper;
 
     @BeforeEach void setup() throws Exception {
         var ds=new DriverManagerDataSource(PG.getJdbcUrl(),PG.getUsername(),PG.getPassword());
@@ -40,7 +41,7 @@ class ExperimentVersionPostgresTest {
         ds.setSchema(schema);
         db.execute(new ClassPathResource("db/experiment-version/V001__experiment_version.sql")
                 .getContentAsString(StandardCharsets.UTF_8));
-        var mapper=new SqlSessionTemplate(new PrimaryMybatisConfiguration().sqlSessionFactory(ds))
+        mapper=new SqlSessionTemplate(new PrimaryMybatisConfiguration().sqlSessionFactory(ds))
                 .getMapper(ExperimentVersionMapper.class);
         access=mock(ResourceAccess.class);
         when(access.scope()).thenReturn("demo");
@@ -137,6 +138,80 @@ class ExperimentVersionPostgresTest {
         service.refresh();
         assertThat(service.loaded().version()).isEqualTo(receipt.version());
         assertThat(service.loadVersion(v1).version()).isEqualTo(v1);
+    }
+
+    @Test void admissionRequiresOneFreshMatchingBootFromEveryMemberAndKeepsRollback() throws Exception {
+        db.execute(new ClassPathResource("db/experiment-version/V002__rank_admission.sql")
+                .getContentAsString(StandardCharsets.UTF_8));
+        db.update("insert into experiment_membership values('demo',gen_random_uuid(),array['n1','n2'],1,9999999999999,60000)");
+        var gate = mock(RankAdmission.class);
+        var proof = new ExperimentVersionMapper.RankProof("a".repeat(64), "b".repeat(64));
+        when(gate.current()).thenReturn(proof);
+        when(gate.required(any())).thenAnswer(inv -> ((VersionPayload) inv.getArgument(0)).snapshot.get("enabled"));
+        when(gate.inspect("demo")).thenReturn(new RankAdmission.Observation(RankAdmission.State.READY, proof, 1));
+        service.useAdmission(gate);
+        service.refresh();
+        String enable = "\"action\":\"APPLY\",\"changes\":{\"enabled\":true,\"layers\":[]}";
+        var denied = command(UUID.randomUUID().toString(), v1, enable);
+        assertThatThrownBy(() -> service.submit(denied)).isInstanceOf(PublicHttpException.class);
+        assertThat(mapper.ready("demo", v1, proof)).isFalse();
+        var missing = service.readiness(null);
+        assertThat(missing.get("coverage")).isEqualTo(0.5);
+        assertThat(missing.get("complete")).isEqualTo(false);
+        assertThat(mapper.members("demo", (long) missing.get("asOf"))).extracting(ExperimentVersionMapper.Member::reason)
+                .containsExactly("READY","MISSING");
+        assertThatThrownBy(() -> service.readiness(Long.MAX_VALUE)).isInstanceOf(PublicHttpException.class);
+        var boot = UUID.randomUUID().toString();
+        mapper.observe("demo", "n2", boot, v1);
+        mapper.recordProbe("demo", "n2", boot, v1, "READY",
+                new ExperimentVersionMapper.RankProof(proof.probe(), "c".repeat(64)));
+        assertThat(service.readiness(null).get("coverage")).isEqualTo(0.0);
+        assertThat(mapper.ready("demo", v1, proof)).isFalse();
+        mapper.recordProbe("demo", "n2", boot, v1, "READY", proof);
+        assertThat(mapper.ready("demo", v1, proof)).isTrue();
+        assertThat(service.readiness(null).get("complete")).isEqualTo(true);
+        assertThat(service.readiness((long) missing.get("asOf")).get("coverage")).isEqualTo(0.5);
+        db.update("update experiment_rank_probe set observed_ms=observed_ms-90000 where instance='n2'");
+        assertThat(mapper.ready("demo", v1, proof)).isFalse();
+        mapper.recordProbe("demo", "n2", boot, v1, "READY", proof);
+        for (String name : List.of("n2", "extra")) {
+            String other = UUID.randomUUID().toString();
+            mapper.observe("demo", name, other, v1);
+            assertThat(service.readiness(null).get("complete")).isEqualTo(false);
+            assertThat(mapper.ready("demo", v1, proof)).isFalse();
+            db.update("update experiment_applied set at_ms=1 where boot=?::uuid", other);
+        }
+        // 已拒绝的命令不会因恢复后重投而改变含义，需显式发新命令。
+        assertThatThrownBy(() -> service.submit(denied)).isInstanceOf(PublicHttpException.class);
+        var active = service.submit(command(UUID.randomUUID().toString(), v1, enable));
+        assertThat(mapper.rankProof("demo", active.version())).isEqualTo(proof);
+        service.refresh();
+        assertThat(service.loaded().version()).isEqualTo(active.version());
+        when(gate.current()).thenReturn(null);
+        var back = service.submit(command(UUID.randomUUID().toString(), active.version(),
+                "\"action\":\"ROLLBACK\",\"targetVersion\":\"" + v1 + "\""));
+        assertThat(mapper.rankProof("demo", back.version())).isNull();
+        service.refresh();
+        assertThat(service.loaded().version()).isEqualTo(back.version());
+        doThrow(new PublicHttpException(com.recsys.common.error.ErrorCode.FORBIDDEN))
+                .when(access).require("experiment","current","view");
+        assertThatThrownBy(() -> service.readiness(null)).isInstanceOf(PublicHttpException.class);
+    }
+
+    @Test void admissionUsesActualVariantsIncludingDisabledLayerAndZeroWeights() {
+        var properties = new ExperimentProperties();
+        var layer = new ExperimentProperties.Layer();
+        var first = new ExperimentProperties.Variant();
+        first.setName("base"); first.setParams(Map.of("strategy","v1"));
+        var next = new ExperimentProperties.Variant();
+        next.setName("candidate"); next.setParams(Map.of("strategy","onnx"));
+        layer.setVariants(List.of(first,next));
+        properties.setLayers(Map.of("rank",layer));
+        assertThat(new VersionPayload(properties, Map.of()).usesOnnx("onnx")).isFalse();
+        assertThat(new VersionPayload(properties, Map.of("enabled",true)).usesOnnx("v1")).isTrue();
+        assertThat(new VersionPayload(properties, Map.of("enabled",true, "rank.enabled",false)).usesOnnx("v1")).isFalse();
+        assertThat(new VersionPayload(properties, Map.of("enabled",true, "rank.base.weight",0,
+                "rank.candidate.weight",0)).usesOnnx("onnx")).isFalse();
     }
 
     @Test void invalidPayloadNoWrites() {
