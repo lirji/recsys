@@ -1,6 +1,8 @@
 package com.recsys.ad;
 
 import com.recsys.common.ad.AdCandidate;
+import com.recsys.ad.trade.PilotAuction;
+import com.recsys.common.ad.pilot.CampaignBook.Charge;
 import com.recsys.common.ad.AdRecallContext;
 import com.recsys.common.ad.AdRecallService;
 import com.recsys.common.ad.SearchAdsResponse;
@@ -105,6 +107,38 @@ public class AdPipeline {
         this.upliftService = upliftService;
         this.upliftAssignmentService = upliftAssignmentService;
         this.adOutcomeService = adOutcomeService;
+    }
+
+    /** 受控试点只读召回和精确标准 GSP。拒绝旧扣款、保量分配、动态创意与未知优化类型。 */
+    public List<PilotAuction.Quote> pilotCandidates(long userId,String keyword,Charge mode,long floorMicros,boolean trial) {
+        if(props.getGd().isEnabled() || props.getDco().isEnabled()) return List.of();
+        var query=new StructuredQuery(keyword,keyword,List.of(new com.recsys.common.query.TermWeight(keyword,1)),
+                List.of(),List.of(keyword),null);
+        var matched=audienceTargeting.filter(userId,relevanceGate.filter(adRecallService.recall(
+                new AdRecallContext(query,userId,props.getRecall().getKw(),List.of()))));
+        if(matched.isEmpty()) return List.of();
+        Set<Long> ids=matched.stream().map(AdCandidate::adId).collect(Collectors.toSet());
+        var types=catalogReader.ocpcParams(ids);
+        var candidates=matched.stream().filter(c->types.containsKey(c.adId())
+                && mode.name().equals(types.get(c.adId()).optimizationType())).toList();
+        if(candidates.isEmpty()) return List.of();
+        var titles=catalogReader.titles(ids);
+        var scores=score(userId,candidates,"PILOT_FEED",true);
+        Map<Long,UpliftEstimate> estimates=trial?upliftService.estimate(userId,candidates,scores.pctr(),scores.pcvr()):Map.of();
+        String model=trial?upliftService.modelSha():null;
+        double floor=java.math.BigDecimal.valueOf(floorMicros,6).doubleValue();
+        var result=new ArrayList<PilotAuction.Quote>();
+        String calibration=props.getCalibModel();
+        // 与历史采集和增量出价开关分离，影子评分只能用于已分配用户的评价。
+        switch(mode) {
+            case CPM -> biddingService.auctionSandboxCpm(candidates,scores.pctr(),types,titles,calibration,10,floor)
+                    .forEach(q->result.add(PilotAuction.freeze(q.ad(),q.price().amount(),q.price(),model,estimates.get(q.ad().adId()))));
+            case CPC -> biddingService.auctionSandboxClick(candidates,scores.pctr(),scores.pcvr(),types,titles,calibration,10,floor)
+                    .forEach(q->result.add(PilotAuction.freeze(q.ad(),q.price().amount(),q.price(),model,estimates.get(q.ad().adId()))));
+            case CPA -> biddingService.auctionSandboxConversion(candidates,scores.pctr(),scores.pcvr(),types,titles,calibration,10,floor)
+                    .forEach(q->result.add(PilotAuction.freeze(q.ad(),q.price().amount(),q.price(),model,estimates.get(q.ad().adId()))));
+        }
+        return List.copyOf(result);
     }
 
     /** 新 sandbox 纯候选：不调用旧曝光、扣费、预算计数、GD 或分配写入；失败交给调用方恢复。 */

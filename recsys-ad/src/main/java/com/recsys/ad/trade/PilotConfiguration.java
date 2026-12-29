@@ -36,6 +36,19 @@ public class PilotConfiguration {
         return new CampaignProjection(store,source);
     }
 
+    /** 只有授权的资金和目录依赖全部存在才可签发，关闭新资格请使用版位开关。 */
+    @Bean @ConditionalOnProperty(name="recsys.ad.pilot.delivery",havingValue="true")
+    public PilotSettlement pilotSettlement(PilotStore store,CampaignProjection books,FinanceCommandService finance) {
+        return new PilotSettlement(store,books);
+    }
+
+    /** 仅复用纯候选和混排，不注入旧扣款与曝光记录器。 */
+    @Bean @ConditionalOnProperty(name="recsys.ad.pilot.delivery",havingValue="true")
+    public PilotDeliveryService pilotDelivery(PilotSettlement payments,com.recsys.ad.AdPipeline pipeline,
+            com.recsys.ad.AdMixer mixer,org.springframework.beans.factory.ObjectProvider<TrialAssignmentService> trials) {
+        return new PilotDeliveryService(payments,mixer,pipeline::pilotCandidates,trials.getIfAvailable());
+    }
+
     /** 受理独立分配的开关不启用旧版采样、模拟或增量出价。 */
     @Bean @ConditionalOnProperty(name="recsys.ad.pilot.trials",havingValue="true")
     public TrialAssignmentService trialAssignments(PilotStore store) { return new TrialAssignmentService(store); }

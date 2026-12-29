@@ -31,6 +31,7 @@ public class UpliftService {
     private OrtSession session;
     private int userBuckets, itemBuckets, adBuckets, advertiserBuckets;
     private String modelVersion;
+    private String modelSha;
     private volatile boolean ready;
 
     public UpliftService(AdProperties props, RelevanceGate relevanceGate) {
@@ -56,7 +57,11 @@ public class UpliftService {
             adBuckets = requiredPositive(schema, "ad_buckets");
             advertiserBuckets = requiredPositive(schema, "advertiser_buckets");
             env = OrtEnvironment.getEnvironment();
-            session = env.createSession(read(props.getUplift().getModelPath()), new OrtSession.SessionOptions());
+            byte[] artifact=read(props.getUplift().getModelPath());
+            modelSha=java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(artifact));
+            try(var options=new OrtSession.SessionOptions()) {
+                session=env.createSession(artifact,options);
+            }
             if (!session.getInputNames().containsAll(List.of("dense", "sparse"))) {
                 throw new IllegalStateException("uplift ONNX 输入必须是 dense+sparse");
             }
@@ -67,6 +72,9 @@ public class UpliftService {
             log.warn("uplift 模型加载失败,增量竞价将回退基线: {}", t.toString());
         }
     }
+
+    /** 分配侧固定实际加载字节，禁止使用仅可读的版本名代替制品摘要。 */
+    public String modelSha() {return ready?modelSha:null;}
 
     public boolean isReady() { return ready; }
 

@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.recsys.ad.persistence.mapper.addb.DeliveryPilotMapper">
+    <select id="policy" resultType="com.recsys.ad.persistence.model.DeliveryPilotRows$Placement" useCache="false" flushCache="true">
+        SELECT scope,source,placement,charge,keyword,floor_micros AS "floorMicros",per_ad AS "perAd",per_owner AS "perOwner",trial,trial_owner AS "trialOwner",issuing,receiving FROM ad_pilot_v1.placement
+         WHERE scope=#{scope} AND source=#{source} AND placement=#{placement} AND traffic='ISOLATED' FOR SHARE
+    </select>
+    <select id="member" resultType="com.recsys.ad.persistence.model.DeliveryPilotRows$Member" useCache="false" flushCache="true">
+        SELECT user_id AS "userId",audience_id AS "audienceId",active FROM ad_pilot_v1.member
+         WHERE scope=#{scope} AND source=#{source} AND subject=#{subject} FOR SHARE
+    </select>
+    <insert id="start">
+        INSERT INTO ad_pilot_v1.operation(scope,op_id,source,subject,device,placement,context_id,intent,proposal,digest,trial,state,reason,created_ms,deadline_ms)
+        VALUES(#{scope},#{opId},#{source},#{subject},#{device},#{placement},#{contextId},#{intent},#{proposal},#{digest},#{trial},#{state},#{reason},#{createdMs},#{deadlineMs}) ON CONFLICT DO NOTHING
+    </insert>
+    <select id="operation" resultType="com.recsys.ad.persistence.model.DeliveryPilotRows$Operation" useCache="false" flushCache="true">
+        SELECT scope,op_id AS "opId",source,subject,device,placement,context_id AS "contextId",intent,proposal,digest,trial,state,reason,created_ms AS "createdMs",deadline_ms AS "deadlineMs" FROM ad_pilot_v1.operation
+         WHERE scope=#{scope} AND op_id=#{id} <if test="lock">FOR UPDATE</if>
+    </select>
+    <update id="finish">
+        UPDATE ad_pilot_v1.operation SET state=#{state},reason=#{reason}
+         WHERE scope=#{o.scope} AND op_id=#{o.opId} AND state='PREPARED'
+    </update>
+    <select id="gaps" resultType="int" useCache="false" flushCache="true">
+        SELECT count(*) FROM ad_pilot_v1.operation WHERE scope=#{scope} AND trial=#{trial} AND reason='UNKNOWN'
+    </select>
+    <select id="frequency" resultType="com.recsys.ad.persistence.model.DeliveryPilotRows$Frequency" useCache="false" flushCache="true">
+        SELECT count(*) FILTER (WHERE ad_id=#{ad}) AS ads,count(*) AS total FROM ad_pilot_v1.qualification
+         WHERE scope=#{scope} AND subject=#{subject} AND advertiser_id=#{owner} AND day_id=#{day}
+           AND (state&lt;&gt;'RELEASED' OR visible_ms IS NOT NULL)
+    </select>
+    <insert id="create">
+        INSERT INTO ad_pilot_v1.qualification(scope,ref,op_id,source,subject,advertiser_id,ad_id,campaign_id,group_id,generation,position_no,charge,amount,day_id,issued_ms,expires_ms,visible_ms,state,terminal_ms,settlement)
+        VALUES(#{scope},#{ref},#{opId},#{source},#{subject},#{advertiserId},#{adId},#{campaignId},#{groupId},#{generation},#{positionNo},#{charge},#{amount},#{dayId},#{issuedMs},#{expiresMs},#{visibleMs},#{state},#{terminalMs},#{settlement})
+    </insert>
+    <select id="issued" resultType="com.recsys.ad.persistence.model.DeliveryPilotRows$Qualification" useCache="false" flushCache="true">
+        SELECT scope,ref,op_id AS "opId",source,subject,advertiser_id AS "advertiserId",ad_id AS "adId",campaign_id AS "campaignId",group_id AS "groupId",generation,position_no AS "positionNo",charge,amount,day_id AS "dayId",issued_ms AS "issuedMs",expires_ms AS "expiresMs",visible_ms AS "visibleMs",state,terminal_ms AS "terminalMs",settlement FROM ad_pilot_v1.qualification WHERE scope=#{scope} AND op_id=#{id}
+    </select>
+    <select id="get" resultType="com.recsys.ad.persistence.model.DeliveryPilotRows$Qualification" useCache="false" flushCache="true">
+        SELECT scope,ref,op_id AS "opId",source,subject,advertiser_id AS "advertiserId",ad_id AS "adId",campaign_id AS "campaignId",group_id AS "groupId",generation,position_no AS "positionNo",charge,amount,day_id AS "dayId",issued_ms AS "issuedMs",expires_ms AS "expiresMs",visible_ms AS "visibleMs",state,terminal_ms AS "terminalMs",settlement FROM ad_pilot_v1.qualification WHERE scope=#{scope} AND ref=#{ref}
+        <if test="lock">FOR UPDATE</if>
+    </select>
+    <select id="receipt" resultType="com.recsys.ad.persistence.model.DeliveryPilotRows$Proof" useCache="false" flushCache="true">
+        SELECT scope,command_id AS "commandId",ref,intent,kind,accepted,accepted_ms AS "acceptedMs" FROM ad_pilot_v1.receipt WHERE scope=#{scope} AND command_id=#{id}
+    </select>
+    <insert id="accept">
+        INSERT INTO ad_pilot_v1.receipt(scope,command_id,ref,intent,kind,accepted,accepted_ms)
+        VALUES(#{scope},#{commandId},#{ref},#{intent},#{kind},#{accepted},#{acceptedMs}) ON CONFLICT DO NOTHING
+    </insert>
+    <update id="visible">
+        UPDATE ad_pilot_v1.qualification SET visible_ms=#{now}
+         WHERE scope=#{q.scope} AND ref=#{q.ref} AND state='HELD' AND visible_ms IS NULL AND expires_ms>#{now}
+    </update>
+    <update id="close">
+        UPDATE ad_pilot_v1.qualification SET terminal_ms=#{now},state=#{state},settlement=#{settlement}
+         WHERE scope=#{q.scope} AND ref=#{q.ref} AND state='HELD'
+    </update>
+    <select id="expired" resultType="string" useCache="false" flushCache="true">
+        SELECT ref FROM ad_pilot_v1.qualification WHERE scope=#{scope} AND state='HELD' AND expires_ms&lt;=#{now}
+        ORDER BY expires_ms,ref LIMIT #{limit}
+    </select>
+    <update id="lapse">
+        UPDATE ad_pilot_v1.operation SET state='ORGANIC',reason='PREPARE_EXPIRED' WHERE scope=#{scope} AND state='PREPARED'
+         AND op_id IN (SELECT op_id FROM ad_pilot_v1.operation WHERE scope=#{scope} AND state='PREPARED'
+                  AND deadline_ms&lt;=#{now} ORDER BY deadline_ms,op_id LIMIT #{limit} FOR UPDATE SKIP LOCKED)
+    </update>
+    <insert id="append">
+        INSERT INTO ad_pilot_v1.outbox(scope,event_id,ref,kind,payload,digest,created_ms,next_ms,attempt,sent_ms)
+        VALUES(#{scope},#{eventId},#{ref},#{kind},#{payload},#{digest},#{createdMs},#{nextMs},#{attempt},#{sentMs})
+    </insert>
+    <select id="claim" resultType="com.recsys.ad.persistence.model.DeliveryPilotRows$Event" useCache="false" flushCache="true" affectData="true">
+        WITH batch AS (
+            SELECT scope,event_id FROM ad_pilot_v1.outbox WHERE scope=#{scope} AND sent_ms IS NULL AND next_ms&lt;=#{now}
+             ORDER BY next_ms,event_id LIMIT #{limit} FOR UPDATE SKIP LOCKED
+        )
+        UPDATE ad_pilot_v1.outbox e SET attempt=e.attempt+1,next_ms=#{now}+30000 FROM batch b
+         WHERE e.scope=b.scope AND e.event_id=b.event_id RETURNING e.scope,e.event_id AS "eventId",e.ref,e.kind,e.payload,e.digest,e.created_ms AS "createdMs",e.next_ms AS "nextMs",e.attempt,e.sent_ms AS "sentMs"
+    </select>
+    <update id="sent">
+        UPDATE ad_pilot_v1.outbox SET sent_ms=#{now} WHERE scope=#{e.scope} AND event_id=#{e.eventId}
+          AND attempt=#{e.attempt} AND sent_ms IS NULL AND next_ms>#{now}
+    </update>
+</mapper>

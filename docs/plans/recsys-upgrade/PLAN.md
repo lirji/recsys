@@ -36,6 +36,7 @@
 |37|[五目标排序](PRODUCT.md#objectives)以可见样本生成条件标签，真实五头模型支持同类限制、完整回退、按实际槽位留证和撤权回滚|真实标签授权、分组效果和长期保护指标，隔离完播校准仍有退化|
 |41|[单实例图片检索](PRODUCT.md#image-lab)已用隔离的本地图案验证纯图与图文授权、交付及过期清理。[图片页面](CONSOLE.md#personal-search-ui)覆盖选择、确认、取消、移除和回查|真实海报与通用模型授权、跨实例处置|
 |38～40|[中文词典](PRODUCT.md#alias-pilot)及[有界联想、增量发布、混合检索与精排](PRODUCT.md#search-lab)已用真实数据库、模型与 79 个样例对照。[本人搜索](CONSOLE.md#personal-search-ui)覆盖联想与纠错、反馈、返回恢复|正式词典、独立人工盲评|
+|18、23|[受控签发与可见后收费](INTEGRATION.md#controlled-ad-delivery)覆盖最终混排、独立试验、CPM/CPC、CPA 等待、释放及事件故障恢复|回传联调、正式来源与计费迁移|
 |42|[双分片计划与三层预算](BUSINESS.md#campaign-projection)覆盖归属、状态、命令恢复、投放端版本与原日结算|管理链路、真实广告迁移及差异清单|
 |43|[单位置 CPC 模拟](BUSINESS.md#cpc-replay)支持模拟预算、频控和用户簇重抽样分位数|受权样本、总体估计、混排模拟、命令及运行账|
 |45|[隔离资金账本](BUSINESS.md#isolated-finance)覆盖分权审批、广告冻结、同号渠道恢复、并发退款、日结及冲正|管理链路、实际期初与渠道核准、联合恢复|

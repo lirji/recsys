@@ -32,11 +32,13 @@ final class CampaignPilotFixture {
                 """);
     }
 
-    void ad(long version,boolean active) throws Exception {
+    void ad(long version,boolean active) throws Exception {ad(version,active,Charge.CPC);}
+
+    void ad(long version,boolean active,Charge charge) throws Exception {
         var now=Instant.ofEpochMilli(f.time.get());
         var e=new VersionedAdCatalogEvent(1,CatalogEventType.AD_SNAPSHOT,source,1,VersionedAdCatalogEvent.TOPOLOGY,
                 CatalogEventCodec.eventId(source,18,version),18,f.advertiser,version,1,UUID.randomUUID(),now,now,
-                Lifecycle.PRESENT,active,new Ad(42,"title","/ad",1,active?"active":"paused","approved",null,"CPC",null,null),
+                Lifecycle.PRESENT,active,new Ad(42,"title","/ad",1,active?"active":"paused","approved",null,charge.name(),charge==Charge.CPA?1d:null,null),
                 "active",List.of(new Bidword(13,"movie","EXACT",5,"CPC")),List.of(),
                 new Embedding(EmbeddingState.UNKNOWN,42L,null,null,now,EmbeddingReason.MISSING),true,null);
         CatalogEventCodec.validate(e);

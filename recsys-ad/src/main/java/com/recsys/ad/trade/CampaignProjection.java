@@ -79,7 +79,7 @@ public final class CampaignProjection implements Publisher {
             if(!hash.equals(a.digest()) || !event.servable() || event.advertiserId()!=owner || !source.equals(event.sourceId())
                     || event.advertiserVersion()!=book.advertiserVersion() || event.aggregateVersion()!=a.aggregateVersion()
                     || event.ad().itemId()!=itemId || event.ad().audienceId()!=null && !event.ad().audienceId().equals(audience)
-                    || Set.of("OCPC","OCPM").contains(event.ad().optimizationType())) return null;
+                    || !charge.name().equals(event.ad().optimizationType())) return null;
             return new Terms(owner,e.campaign().id(),e.group().id(),book.version(),head.digest(),a.aggregateVersion(),hash,
                     e.accountLimit(),e.campaignLimit(),e.groupLimit());
         } catch(java.io.IOException | IllegalArgumentException invalid) {return null;}
