@@ -48,7 +48,8 @@ class LocalServingIT {
         factory.afterPropertiesSet();
         factory.start();
         var redis = new StringRedisTemplate(factory);
-        var reader = new RedisFeatureService(redis);
+        var metrics = new io.micrometer.core.instrument.simple.SimpleMeterRegistry();
+        var reader = new RedisFeatureService(redis, new com.recsys.feature.FeatureReadProperties(), metrics);
         try {
             var release = FeatureRelease.parse(redis.opsForValue().get("rec:local:active"));
             reader.bindRelease(release.id(), "v2");
@@ -74,7 +75,11 @@ class LocalServingIT {
                         assertEquals(ids.size(), decision.items().size());
                         var result = RankComparison.compare(1, ids, reader, content,
                                 context.getBean(RuleRankService.class), context.getBean(OnnxRankService.class));
-                        assertTrue(result.comparable());
+                        assertTrue(result.comparable(), () -> result.reason() + " featureRead="
+                                + metrics.find("recsys.feature.read").counters().stream()
+                                .map(c -> c.getId().getTag("outcome") + "=" + c.count()).toList());
+                        assertTrue(metrics.find("recsys.feature.read").counters().stream()
+                                .allMatch(c -> c.count() == 0), "特征降级不能当成有效评分验收");
                         assertEquals(decision.artifact(), result.artifact());
                         assertEquals(ids.size(), result.rows().size());
                         for (var row : result.rows()) {
