@@ -1,0 +1,16 @@
+{
+  "planVersion": "demo1",
+  "audienceVersion": "synthetic",
+  "modelVersion": "fixture",
+  "from": 10,
+  "until": 20,
+  "budgetMicros": 100,
+  "bidMicros": 100,
+  "frequencyCap": 1,
+  "seed": 7,
+  "rows": [
+    {"time": 10, "anonymousUnit": 1, "eligible": true, "clickProbability": 1.0, "conversionGivenClick": 1.0, "rivalBidMicros": 70, "rivalClickProbability": 1.0},
+    {"time": 11, "anonymousUnit": 1, "eligible": true, "clickProbability": 1.0, "conversionGivenClick": 1.0, "rivalBidMicros": 70, "rivalClickProbability": 1.0},
+    {"time": 12, "anonymousUnit": 2, "eligible": true, "clickProbability": 1.0, "conversionGivenClick": 1.0, "rivalBidMicros": 70, "rivalClickProbability": 1.0}
+  ]
+}
