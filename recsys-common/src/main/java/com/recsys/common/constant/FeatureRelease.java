@@ -21,7 +21,20 @@ public record FeatureRelease(String scope, UUID generation) {
 
     /** 只接受完整发布清单，拒绝空壳、错误版本、缺分区以及截断摘要。 */
     public static boolean validManifest(String value) {
-        return value != null && value.matches("v2[|][0-9a-f]{64}([|][1-9][0-9]{0,11}){5}[|][0-9a-f]{64}");
+        // v3 额外包含 i2i、u2u、Swing、文档、词干与原词数量，任意一个为零都不能读。
+        if (value == null || value.length() > 384) return false;
+        return value.matches("v2[|][0-9a-f]{64}([|][1-9][0-9]{0,11}){5}[|][0-9a-f]{64}")
+                || value.matches("v3[|][0-9a-f]{64}([|][1-9][0-9]{0,11}){11}[|][0-9a-f]{64}");
+    }
+
+    /** 旧配置保持原键。版本化读方不得在某类索引缺失时回读其他版本。 */
+    public static String checkedPrefix(String id, String policy, java.util.function.Function<String, String> read) {
+        if (id.isEmpty()) return "";
+        var selected = parse(id);
+        if (!"v2".equals(policy) || !validManifest(read.apply(selected.manifest()))) {
+            throw new IllegalStateException("特征清单不完整或反馈口径不符");
+        }
+        return selected.prefix();
     }
 
     public String id() { return scope + ":" + generation; }

@@ -36,9 +36,12 @@ class DatasetFeaturesPostgresTest {
     private LettuceConnectionFactory factory;
     private String id;
 
-    @BeforeEach void prepare() throws Exception {
+    @BeforeAll static void schema() {
         var source = new DriverManagerDataSource(PG.getJdbcUrl(), PG.getUsername(), PG.getPassword());
         new ResourceDatabasePopulator(new ClassPathResource("db/dataset/V001__dataset.sql")).execute(source);
+    }
+
+    @BeforeEach void prepare() throws Exception {
         factory = new LettuceConnectionFactory(REDIS.getHost(), REDIS.getMappedPort(6379));
         factory.afterPropertiesSet();
         factory.start();
@@ -60,6 +63,59 @@ class DatasetFeaturesPostgresTest {
                 "--dataset-id=" + id, "--cutoff-seconds=" + cutoff, "--DATASET_JDBC_URL=" + PG.getJdbcUrl(),
                 "--DATASET_DB_USER=" + PG.getUsername(), "--DATASET_DB_PASSWORD=" + PG.getPassword(),
                 "--DATASET_REDIS_HOST=" + REDIS.getHost(), "--DATASET_REDIS_PORT=" + REDIS.getMappedPort(6379)});
+    }
+
+    @Test void publishesEveryIndexOrNoneAndChecksScoresWithoutRepair() throws Exception {
+        Files.writeString(directory.resolve("movies.csv"),
+                "movieId,title,genres\n1,Running,Drama\n2,Funny,Comedy\n3,Walking,Family\n4,Later,Family\n");
+        Files.writeString(directory.resolve("ratings.csv"), "userId,movieId,rating,timestamp\n"
+                + "1,1,5,100\n1,2,4,100\n2,1,5,100\n2,2,4,100\n2,3,5,101\n2,4,5,201\n3,4,1,100\n");
+        var check = new DatasetPreflightJob(directory.toString());
+        String data = check.inspect(201).digest();
+        new DatasetImportJob(check, PG.getJdbcUrl(), PG.getUsername(), PG.getPassword()).run(
+                new DefaultApplicationArguments("--dataset-id=" + data, "--cutoff-seconds=201"));
+        var job = new DatasetFeaturesJob(PG.getJdbcUrl(), PG.getUsername(), PG.getPassword(),
+                REDIS.getHost(), REDIS.getMappedPort(6379), "");
+        var args = new DefaultApplicationArguments("--scope=indexed", "--dataset-id=" + data,
+                "--expected-release=none", "--cutoff-seconds=200", "--indexes=cf-idf");
+        job.run(args);
+        var active = FeatureRelease.parse(redis.opsForValue().get("rec:indexed:active"));
+        String manifest = redis.opsForValue().get(active.manifest());
+        assertTrue(FeatureRelease.validManifest(manifest));
+        assertTrue(manifest.startsWith("v3|" + data + "|200|6|4|3|3|3|1|2|4|"));
+        assertFalse(FeatureRelease.validManifest(manifest.replace("|3|1|2|4|", "|3|0|2|4|")));
+        String prefix = active.prefix();
+        assertEquals("4", redis.opsForValue().get(prefix + RedisKeys.IDF_DOC_COUNT));
+        assertEquals("1.916291", redis.opsForHash().get(prefix + RedisKeys.IDF_LEXEMES, "run"));
+        assertEquals("1.916291", redis.opsForHash().get(prefix + RedisKeys.IDF_TERMS, "running"));
+        var context = new RecallContext(1, 10, "feed").withRecentPositiveItems(List.of(1L));
+        var props = new RecallProperties();
+        var i2i = new com.recsys.recall.channel.I2iRecaller(null, redis, props);
+        var swing = new com.recsys.recall.channel.SwingRecaller(null, redis, props);
+        var u2u = new com.recsys.recall.channel.UserCfRecaller(redis, props);
+        for (String key : List.of(RedisKeys.i2i(1), RedisKeys.swing(1), RedisKeys.u2u(1))) {
+            redis.opsForZSet().add(key, "999", 500);
+            assertTrue(redis.getExpire(prefix + key) > 0);
+        }
+        i2i.bindRelease(active.id(), "v2");
+        swing.bindRelease(active.id(), "v2");
+        u2u.bindRelease(active.id(), "v2");
+        assertEquals(List.of(2L, 3L), i2i.recall(context).stream().map(r -> r.itemId()).toList());
+        assertEquals(1.0 / 3, swing.recall(context).getFirst().recallScore(), 1e-12);
+        assertEquals(List.of(3L), u2u.recall(context).stream().map(r -> r.itemId()).toList());
+        var verify = new DefaultApplicationArguments("--scope=indexed", "--dataset-id=" + data,
+                "--verify-release=" + active.id(), "--cutoff-seconds=200", "--indexes=cf-idf");
+        job.run(verify);
+        assertThrows(PublicErrorException.class, () -> job.run(args));
+        var sparse = new DefaultApplicationArguments("--scope=indexed", "--dataset-id=" + data,
+                "--expected-release=" + active.id(), "--cutoff-seconds=100", "--indexes=cf-idf");
+        assertThrows(PublicErrorException.class, () -> job.run(sparse));
+        assertEquals(active.id(), redis.opsForValue().get(active.pointer()));
+        redis.opsForZSet().add(prefix + RedisKeys.u2u(1), "3", 99);
+        assertThrows(PublicErrorException.class, () -> job.run(verify));
+        assertEquals(99d, redis.opsForZSet().score(prefix + RedisKeys.u2u(1), "3"));
+        redis.delete(prefix + RedisKeys.u2u(1));
+        assertTrue(u2u.recall(context).isEmpty());
     }
 
     @Test void publishAndPinWithoutLeakingFutureOrLegacyValues() throws Exception {

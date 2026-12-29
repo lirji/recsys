@@ -1,10 +1,30 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.recsys.offline.persistence.mapper.dataset.DatasetMapper">
+    <sql id="category">
+        CASE WHEN trim(m.genres) IN ('','(no genres listed)') THEN 'Unknown'
+             ELSE trim(split_part(m.genres,'|',1)) END
+    </sql>
+    <sql id="document">
+        SELECT m.title || ' ' || <include refid="category"/> AS content
+        FROM training_v1.published_movie m WHERE m.dataset_id=#{id}
+    </sql>
+    <select id="corpus" resultType="string"><include refid="document"/></select>
+    <select id="frequencies" resultType="com.recsys.offline.persistence.mapper.dataset.DatasetMapper$Frequency">
+        SELECT word,count(*) AS documents
+        FROM (<include refid="document"/>) docs,
+             LATERAL unnest(tsvector_to_array(to_tsvector('english',content))) AS t(word)
+        GROUP BY word
+    </select>
+    <select id="lexemes" resultType="com.recsys.offline.persistence.mapper.dataset.DatasetMapper$Lexeme">
+        SELECT raw,words[1] AS lexeme FROM (
+            SELECT raw,tsvector_to_array(to_tsvector('english',raw)) AS words
+            FROM unnest(#{tokens,jdbcType=ARRAY,typeHandler=com.recsys.persistence.typehandler.TextListTypeHandler}::text[]) AS t(raw)
+        ) x WHERE cardinality(words)=1
+    </select>
     <select id="samples" resultType="com.recsys.offline.persistence.mapper.dataset.DatasetMapper$Sample">
         SELECT r.row_no,r.user_id,r.item_id,r.rating::float8 AS rating,
-               CASE WHEN trim(m.genres) IN ('','(no genres listed)') THEN 'Unknown'
-                    ELSE trim(split_part(m.genres,'|',1)) END AS category
+               <include refid="category"/> AS category,r.event_seconds
         FROM training_v1.published_rating r JOIN training_v1.published_movie m USING(dataset_id,item_id)
         WHERE r.dataset_id=#{id} AND r.event_seconds &lt;= #{cutoff} AND r.row_no > #{after}
         ORDER BY r.row_no LIMIT #{limit}

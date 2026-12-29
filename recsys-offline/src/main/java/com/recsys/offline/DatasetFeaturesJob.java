@@ -69,7 +69,12 @@ public final class DatasetFeaturesJob implements OfflineJob {
         if (!expected.equals("none")) FeatureRelease.parse(expected);
         var release = verify ? FeatureRelease.parse(expected) : new FeatureRelease(scope, UUID.randomUUID());
         LOG.info("准备训练特征版本={} 来源={} 截点={}", release.id(), id, cutoff);
-        var data = aggregate(mapper, id, cutoff);
+        boolean expanded = switch (JobArguments.text(args, "indexes", "base")) {
+            case "base" -> false;
+            case "cf-idf" -> true;
+            default -> throw new PublicErrorException(ErrorCode.JOB_INVALID_ARGUMENT);
+        };
+        var data = aggregate(mapper, id, cutoff, expanded);
         var factory = new LettuceConnectionFactory(config);
         try {
             factory.afterPropertiesSet();
@@ -89,10 +94,16 @@ public final class DatasetFeaturesJob implements OfflineJob {
         }
     }
 
-    record Data(int rows, Map<Long, Stats> items, Map<Long, Stats> users, Map<Long, Double> hot) {}
+    record Data(int rows, Map<Long, Stats> items, Map<Long, Stats> users, Map<Long, Double> hot,
+                DatasetIndexes indexes) {
+        Data(int rows, Map<Long, Stats> items, Map<Long, Stats> users, Map<Long, Double> hot) {
+            this(rows, items, users, hot, null);
+        }
+    }
 
     /** 所有评分进入统计，只有 v2 兴趣事件进入热榜。只读不可变数据，游标按原文件行号推进。 */
-    static Data aggregate(DatasetMapper mapper, String id, long cutoff) {
+    static Data aggregate(DatasetMapper mapper, String id, long cutoff, boolean expanded) {
+        var positives = new TreeMap<Long, java.util.List<DatasetMapper.Sample>>();
         var items = new TreeMap<Long, Stats>();
         var users = new TreeMap<Long, Stats>();
         var hot = new TreeMap<Long, Double>();
@@ -107,13 +118,16 @@ public final class DatasetFeaturesJob implements OfflineJob {
                 user.add(row.rating());
                 user.categories.computeIfAbsent(row.category(), k -> new Stats()).add(row.rating());
                 double weight = FeedbackPolicy.interestWeight(ActionType.RATING, row.rating());
-                if (weight > 0) hot.merge(row.itemId(), weight, Double::sum);
+                if (weight > 0) {
+                    hot.merge(row.itemId(), weight, Double::sum);
+                    if (expanded) positives.computeIfAbsent(row.userId(), k -> new java.util.ArrayList<>()).add(row);
+                }
                 after = row.rowNo();
                 count++;
             }
         }
         if (hot.isEmpty()) throw new PublicErrorException(ErrorCode.JOB_NO_BEHAVIOR);
-        return new Data(count, items, users, hot);
+        return new Data(count, items, users, hot, expanded ? DatasetIndexes.build(positives, mapper, id) : null);
     }
 
     /** 与旧 build-features 的字段名、总体标准差和四位舍入保持一致。 */

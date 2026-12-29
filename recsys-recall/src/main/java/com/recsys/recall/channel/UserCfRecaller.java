@@ -30,6 +30,16 @@ public class UserCfRecaller implements ChannelRecaller {
     private final StringRedisTemplate redis;
     private final RecallProperties props;
 
+    private String readPrefix = "";
+
+    /** 进程绑定一次。未构建本路的版本按缺失处理，不能混入同名旧键。 */
+    @org.springframework.beans.factory.annotation.Autowired
+    public void bindRelease(@org.springframework.beans.factory.annotation.Value("${recsys.feature.release:}") String id,
+                            @org.springframework.beans.factory.annotation.Value("${recsys.feedback.policy:legacy}") String policy) {
+        readPrefix = com.recsys.common.constant.FeatureRelease.checkedPrefix(id, policy,
+                key -> redis.opsForValue().get(key));
+    }
+
     public UserCfRecaller(StringRedisTemplate redis, RecallProperties props) {
         this.redis = redis;
         this.props = props;
@@ -45,7 +55,7 @@ public class UserCfRecaller implements ChannelRecaller {
         int limit = props.getQuota().getU2u();
         try {
             Set<ZSetOperations.TypedTuple<String>> rows =
-                    redis.opsForZSet().reverseRangeWithScores(RedisKeys.u2u(ctx.userId()), 0, limit - 1);
+                    redis.opsForZSet().reverseRangeWithScores(readPrefix + RedisKeys.u2u(ctx.userId()), 0, limit - 1);
             if (rows == null || rows.isEmpty()) {
                 return List.of();
             }

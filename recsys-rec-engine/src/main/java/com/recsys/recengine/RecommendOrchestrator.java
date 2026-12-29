@@ -71,7 +71,24 @@ public class RecommendOrchestrator {
                       @org.springframework.beans.factory.annotation.Value("${recsys.feedback.policy:legacy}") String policy,
                       @org.springframework.beans.factory.annotation.Value("${recsys.cache.snapshot-namespace:}") String namespace,
                       java.util.Optional<com.recsys.recall.PublishedVectorIndex> vectors,
-                      java.util.Optional<com.recsys.recall.PublishedRecall> recall) {
+                      java.util.Optional<com.recsys.recall.PublishedRecall> recall,
+                      org.springframework.beans.factory.ObjectProvider<org.springframework.data.redis.core.StringRedisTemplate> redis) {
+        // 对同时发布的多源输入做交叉核验，即使单个清单均合法也不能让不同范围的物品编号相遇。
+        if (!release.isEmpty() && (vectors.isPresent() || recall.isPresent())) {
+            var selected = com.recsys.common.constant.FeatureRelease.parse(release);
+            String manifest = redis.getObject().opsForValue().get(selected.manifest());
+            if (!com.recsys.common.constant.FeatureRelease.validManifest(manifest)) {
+                throw new IllegalStateException("特征版本不可读");
+            }
+            String[] parts = manifest.split("[|]");
+            if (vectors.filter(v -> !selected.scope().equals(v.revision().scope())
+                    || !parts[1].equals(v.revision().dataset())
+                    || Long.parseLong(parts[2]) != v.revision().cutoffSeconds()).isPresent()
+                    || recall.filter(r -> !selected.scope().equals(r.artifacts().scope())
+                    || !parts[1].equals(r.artifacts().dataset())).isPresent()) {
+                throw new IllegalStateException("特征与召回来源、范围或时间不一致");
+            }
+        }
         if (!namespace.isEmpty()) {
             if (!namespace.matches("[a-zA-Z0-9_-]{1,64}")) throw new IllegalArgumentException("缓存范围格式不合法");
             snapshotNamespace = namespace + "/" + policy + "/" + release

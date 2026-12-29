@@ -48,6 +48,16 @@ public class IdfWeighter {
                 }
             });
 
+    private String readPrefix = "";
+
+    /** 进程绑定一次。未构建本路的版本按缺失处理，不能混入同名旧键。 */
+    @org.springframework.beans.factory.annotation.Autowired
+    public void bindRelease(@org.springframework.beans.factory.annotation.Value("${recsys.feature.release:}") String id,
+                            @org.springframework.beans.factory.annotation.Value("${recsys.feedback.policy:legacy}") String policy) {
+        readPrefix = com.recsys.common.constant.FeatureRelease.checkedPrefix(id, policy,
+                key -> redisProvider.getObject().opsForValue().get(key));
+    }
+
     public IdfWeighter(ObjectProvider<StringRedisTemplate> redisProvider,
                        ObjectProvider<LexemeMapper> mapperProvider,
                        QueryProperties props) {
@@ -105,8 +115,8 @@ public class IdfWeighter {
             if (System.currentTimeMillis() - loadedAtMs < props.getIdf().getRefreshMs() && loadedAtMs != 0) {
                 return;
             }
-            rawIdf = load(RedisKeys.IDF_TERMS, rawIdf);
-            lexemeIdf = load(RedisKeys.IDF_LEXEMES, lexemeIdf);
+            rawIdf = load(readPrefix + RedisKeys.IDF_TERMS, rawIdf);
+            lexemeIdf = load(readPrefix + RedisKeys.IDF_LEXEMES, lexemeIdf);
             loadedAtMs = System.currentTimeMillis();
         }
     }

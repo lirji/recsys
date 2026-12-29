@@ -32,13 +32,7 @@ public class RedisFeatureService implements FeatureService {
     @org.springframework.beans.factory.annotation.Autowired
     public void bindRelease(@org.springframework.beans.factory.annotation.Value("${recsys.feature.release:}") String id,
                             @org.springframework.beans.factory.annotation.Value("${recsys.feedback.policy:legacy}") String policy) {
-        if (id.isEmpty()) return;
-        var release = com.recsys.common.constant.FeatureRelease.parse(id);
-        if (!"v2".equals(policy) || !com.recsys.common.constant.FeatureRelease.validManifest(
-                redis.opsForValue().get(release.manifest()))) {
-            throw new IllegalStateException("特征版本未发布或反馈口径不符");
-        }
-        readPrefix = release.prefix();
+        readPrefix = com.recsys.common.constant.FeatureRelease.checkedPrefix(id, policy, key -> redis.opsForValue().get(key));
     }
     private final java.util.concurrent.ThreadPoolExecutor reads;
     private final io.micrometer.core.instrument.MeterRegistry meters;

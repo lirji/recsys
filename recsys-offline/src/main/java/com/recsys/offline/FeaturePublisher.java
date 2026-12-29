@@ -26,6 +26,10 @@ final class FeaturePublisher {
             local current = redis.call('GET', KEYS[1]) or 'none'
             if current ~= ARGV[1] or redis.call('EXISTS', KEYS[2]) ~= 0 then return 0 end
             if redis.call('TTL', KEYS[3]) < 86400 then return 0 end
+            for i = 4, #KEYS, 128 do
+                local last = math.min(i + 127, #KEYS)
+                if redis.call('EXISTS', unpack(KEYS, i, last)) ~= last - i + 1 then return 0 end
+            end
             redis.call('SET', KEYS[2], ARGV[3], 'EXAT', ARGV[4])
             redis.call('SET', KEYS[1], ARGV[2], 'EXAT', ARGV[4])
             return 1
@@ -43,8 +47,20 @@ final class FeaturePublisher {
         require(millis != null);
         long expires = millis / 1000 + RETENTION.toSeconds() - 3600;
         String manifest = process(release, dataset, cutoff, data, true);
-        require(Long.valueOf(1).equals(redis.execute(PUBLISH,
-                List.of(release.pointer(), release.manifest(), claim), expected, release.id(), manifest, Long.toString(expires))));
+        // 仅单机隔离小批次使用。最后一次原子核对精确键集，覆盖早期页回读后被逐出的情况。
+        var keys = new ArrayList<>(List.of(release.pointer(), release.manifest(), claim));
+        String prefix = release.prefix();
+        data.items().keySet().forEach(id -> keys.add(prefix + RedisKeys.itemFeature(id)));
+        data.users().keySet().forEach(id -> keys.add(prefix + RedisKeys.userFeature(id)));
+        keys.add(prefix + RedisKeys.HOT_RECALL);
+        var indexes = data.indexes();
+        if (indexes != null) {
+            indexes.itemCf().keySet().forEach(id -> keys.add(prefix + RedisKeys.i2i(id)));
+            indexes.userCf().keySet().forEach(id -> keys.add(prefix + RedisKeys.u2u(id)));
+            indexes.swing().keySet().forEach(id -> keys.add(prefix + RedisKeys.swing(id)));
+            keys.addAll(List.of(prefix + RedisKeys.IDF_TERMS, prefix + RedisKeys.IDF_LEXEMES, prefix + RedisKeys.IDF_DOC_COUNT));
+        }
+        require(Long.valueOf(1).equals(redis.execute(PUBLISH, keys, expected, release.id(), manifest, Long.toString(expires))));
     }
 
     /** 只读重算和逐字段对照，允许检查仍在服务的旧代，绝不刷新其过期时间。 */
@@ -70,8 +86,102 @@ final class FeaturePublisher {
         if (!entries.isEmpty()) flushHot(hot, entries, build);
         require(Long.valueOf(data.hot().size()).equals(redis.opsForZSet().size(hot)));
         require(redis.getExpire(hot) > 0);
-        return "v2|" + dataset + "|" + cutoff + "|" + data.rows() + "|" + data.items().size()
-                + "|" + data.users().size() + "|" + data.hot().size() + "|" + HexFormat.of().formatHex(hash.digest());
+        String counts = dataset + "|" + cutoff + "|" + data.rows() + "|" + data.items().size()
+                + "|" + data.users().size() + "|" + data.hot().size();
+        if (data.indexes() == null) return "v2|" + counts + "|" + HexFormat.of().formatHex(hash.digest());
+
+        var index = data.indexes();
+        ranked(release, RedisKeys::i2i, index.itemCf(), hash, build);
+        ranked(release, RedisKeys::u2u, index.userCf(), hash, build);
+        ranked(release, RedisKeys::swing, index.swing(), hash, build);
+        var idf = index.idf();
+        dictionary(release, RedisKeys.IDF_LEXEMES, idf.lexemes(), hash, build);
+        dictionary(release, RedisKeys.IDF_TERMS, idf.rawTerms(), hash, build);
+        String docs = release.prefix() + RedisKeys.IDF_DOC_COUNT;
+        if (build) require(Boolean.TRUE.equals(redis.opsForValue().setIfAbsent(docs,
+                Integer.toString(idf.totalDocuments()), RETENTION)));
+        require(Integer.toString(idf.totalDocuments()).equals(redis.opsForValue().get(docs)) && redis.getExpire(docs) > 0);
+        String manifest = "v3|" + counts + "|" + index.itemCf().size() + "|" + index.userCf().size()
+                + "|" + index.swing().size() + "|" + idf.totalDocuments() + "|" + idf.lexemes().size()
+                + "|" + idf.rawTerms().size() + "|" + HexFormat.of().formatHex(hash.digest());
+        require(FeatureRelease.validManifest(manifest));
+        return manifest;
+    }
+
+    /** 每个有序集一次写入并设置 TTL。管线返回的基数、分数与有效期必须全部对应。 */
+    private void ranked(FeatureRelease release, java.util.function.LongFunction<String> name,
+                        Map<Long, Map<Long, Double>> rows, MessageDigest hash, boolean build) {
+        var iterator = rows.entrySet().iterator();
+        while (iterator.hasNext()) {
+            var page = new ArrayList<Map.Entry<String, Map<Long, Double>>>();
+            while (iterator.hasNext() && page.size() < PAGE) {
+                var row = iterator.next();
+                String logical = name.apply(row.getKey());
+                hash.update(bytes(logical + "\n"));
+                row.getValue().forEach((id, score) -> {
+                    require(Double.isFinite(score) && score > 0);
+                    hash.update(bytes(id + "=" + score + "\n"));
+                });
+                page.add(Map.entry(release.prefix() + logical, row.getValue()));
+            }
+            var results = redis.executePipelined((RedisCallback<Object>) c -> {
+                for (var entry : page) {
+                    byte[] key = bytes(entry.getKey());
+                    if (build) {
+                        var args = new ArrayList<byte[]>();
+                        args.add(key);
+                        args.add(bytes(Long.toString(RETENTION.toSeconds())));
+                        entry.getValue().forEach((id, score) -> {
+                            args.add(bytes(score.toString()));
+                            args.add(bytes(id.toString()));
+                        });
+                        c.scriptingCommands().eval(bytes("local n=redis.call('ZADD',KEYS[1],unpack(ARGV,2)); "
+                                        + "redis.call('EXPIRE',KEYS[1],ARGV[1]); return n"),
+                                org.springframework.data.redis.connection.ReturnType.INTEGER, 1, args.toArray(byte[][]::new));
+                    }
+                    c.keyCommands().ttl(key);
+                    c.zSetCommands().zCard(key);
+                    c.zSetCommands().zMScore(key, entry.getValue().keySet().stream()
+                            .map(id -> bytes(id.toString())).toArray(byte[][]::new));
+                }
+                return null;
+            });
+            require(results.size() == page.size() * (build ? 4 : 3));
+            int pos = 0;
+            for (var entry : page) {
+                var expected = entry.getValue();
+                if (build) require(Long.valueOf(expected.size()).equals(results.get(pos++)));
+                require(results.get(pos++) instanceof Long ttl && ttl > 0);
+                require(Long.valueOf(expected.size()).equals(results.get(pos++)));
+                require(List.copyOf(expected.values()).equals(results.get(pos++)));
+            }
+        }
+    }
+
+    /** 词典可能大于 Lua 调用栈上限，分页写入、分页比对，另验总字段数防止多余词条。 */
+    private void dictionary(FeatureRelease release, String name, Map<String, String> values,
+                            MessageDigest hash, boolean build) {
+        String key = release.prefix() + name;
+        hash.update(bytes(name + "\n"));
+        var entries = new java.util.TreeMap<>(values).entrySet().iterator();
+        var write = new DefaultRedisScript<Long>("local n=redis.call('HSET',KEYS[1],unpack(ARGV,2)); "
+                + "redis.call('EXPIRE',KEYS[1],ARGV[1]); return n", Long.class);
+        var fields = redis.<String,String>opsForHash();
+        while (entries.hasNext()) {
+            var args = new ArrayList<String>();
+            args.add(Long.toString(RETENTION.toSeconds()));
+            var page = new java.util.LinkedHashMap<String, String>();
+            while (entries.hasNext() && page.size() < PAGE) {
+                var e = entries.next();
+                page.put(e.getKey(), e.getValue());
+                args.add(e.getKey());
+                args.add(e.getValue());
+                hash.update(bytes(e.getKey().length() + ":" + e.getKey() + "=" + e.getValue() + "\n"));
+            }
+            if (build) require(Long.valueOf(page.size()).equals(redis.execute(write, List.of(key), args.toArray())));
+            require(List.copyOf(page.values()).equals(fields.multiGet(key, page.keySet())));
+        }
+        require(Long.valueOf(values.size()).equals(fields.size(key)) && redis.getExpire(key) > 0);
     }
 
     /** 每页同时回读，不将短写、旧字段或丢失的过期时间当作完成。 */

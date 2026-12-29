@@ -32,6 +32,16 @@ public class SwingRecaller implements ChannelRecaller {
     private final StringRedisTemplate redis;
     private final RecallProperties props;
 
+    private String readPrefix = "";
+
+    /** 进程绑定一次。未构建本路的版本按缺失处理，不能混入同名旧键。 */
+    @org.springframework.beans.factory.annotation.Autowired
+    public void bindRelease(@org.springframework.beans.factory.annotation.Value("${recsys.feature.release:}") String id,
+                            @org.springframework.beans.factory.annotation.Value("${recsys.feedback.policy:legacy}") String policy) {
+        readPrefix = com.recsys.common.constant.FeatureRelease.checkedPrefix(id, policy,
+                key -> redis.opsForValue().get(key));
+    }
+
     public SwingRecaller(RecentPositiveItemsSource recentItemsSource, StringRedisTemplate redis, RecallProperties props) {
         this.recentItemsSource = recentItemsSource;
         this.redis = redis;
@@ -53,7 +63,7 @@ public class SwingRecaller implements ChannelRecaller {
         Map<Long, Double> best = new LinkedHashMap<>();
         for (long seed : seeds) {
             Set<ZSetOperations.TypedTuple<String>> sims =
-                    redis.opsForZSet().reverseRangeWithScores(RedisKeys.swing(seed), 0, perSeed - 1);
+                    redis.opsForZSet().reverseRangeWithScores(readPrefix + RedisKeys.swing(seed), 0, perSeed - 1);
             if (sims == null) {
                 continue;
             }

@@ -22,6 +22,30 @@ class IdfWeighterTest {
 
     @Test
     @SuppressWarnings("unchecked")
+    void pinnedDictionaryCannotFallBackToOtherGenerations() {
+        ObjectProvider<StringRedisTemplate> provider = mock(ObjectProvider.class);
+        ObjectProvider<LexemeMapper> mapper = mock(ObjectProvider.class);
+        StringRedisTemplate redis = mock(StringRedisTemplate.class);
+        var selected = new com.recsys.common.constant.FeatureRelease("demo", java.util.UUID.randomUUID());
+        org.springframework.data.redis.core.ValueOperations<String, String> values =
+                mock(org.springframework.data.redis.core.ValueOperations.class);
+        HashOperations<String, Object, Object> hashes = mock(HashOperations.class);
+        when(provider.getIfAvailable()).thenReturn(redis);
+        when(provider.getObject()).thenReturn(redis);
+        when(redis.opsForValue()).thenReturn(values);
+        when(redis.opsForHash()).thenReturn(hashes);
+        when(values.get(selected.manifest())).thenReturn("v3|" + "1".repeat(64) + "|1".repeat(11) + "|" + "2".repeat(64));
+        when(hashes.entries(RedisKeys.IDF_TERMS)).thenReturn(Map.of("news", "100"));
+        when(hashes.entries(selected.prefix() + RedisKeys.IDF_TERMS)).thenReturn(Map.of("news", "1.75"));
+        var table = new IdfWeighter(provider, mapper, new QueryProperties());
+        table.bindRelease(selected.id(), "v2");
+        assertThat(table.weight("news")).isEqualTo(1.75);
+        verify(hashes, org.mockito.Mockito.never()).entries(RedisKeys.IDF_TERMS);
+        verify(hashes).entries(selected.prefix() + RedisKeys.IDF_LEXEMES);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
     void unknownRawInflectionFallsBackToCanonicalPostgresLexeme() {
         ObjectProvider<StringRedisTemplate> redisProvider = mock(ObjectProvider.class);
         ObjectProvider<LexemeMapper> mapperProvider = mock(ObjectProvider.class);

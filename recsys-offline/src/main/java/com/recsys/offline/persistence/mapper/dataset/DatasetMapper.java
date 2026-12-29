@@ -10,7 +10,16 @@ public interface DatasetMapper {
     record Movie(int rowNo, long itemId, String title, String genres) {}
     record Rating(int rowNo, long userId, long itemId, int halfStars, long eventSeconds) {}
 
-    record Sample(int rowNo, long userId, long itemId, double rating, String category) {}
+    record Sample(int rowNo, long userId, long itemId, double rating, String category, long eventSeconds) {}
+    record Frequency(String word, long documents) {}
+    record Lexeme(String raw, String lexeme) {}
+
+    /** 文档频率与查询侧共用 PostgreSQL english 词干规则，只读冻结目录。 */
+    List<Frequency> frequencies(@Param("id") String id);
+    /** 原始标题与首分类用作分词别名。 */
+    List<String> corpus(@Param("id") String id);
+    /** 一次只处理一页词项，过滤停用词和多词干结果。 */
+    List<Lexeme> lexemes(@Param("tokens") List<String> tokens);
 
     /** 只读取已发布版本，按原行号取确定顺序。 */
     List<Sample> samples(@Param("id") String id, @Param("cutoff") long cutoff,

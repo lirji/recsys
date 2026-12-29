@@ -36,6 +36,16 @@ public class BanditScorer {
     private volatile Loaded loaded;
     private volatile long loadedAt = -1;
 
+    private String readPrefix = "";
+
+    /** 进程绑定一次。未构建本路的版本按缺失处理，不能混入同名旧键。 */
+    @org.springframework.beans.factory.annotation.Autowired
+    public void bindRelease(@org.springframework.beans.factory.annotation.Value("${recsys.feature.release:}") String id,
+                            @org.springframework.beans.factory.annotation.Value("${recsys.feedback.policy:legacy}") String policy) {
+        readPrefix = com.recsys.common.constant.FeatureRelease.checkedPrefix(id, policy,
+                key -> redis.opsForValue().get(key));
+    }
+
     public BanditScorer(StringRedisTemplate redis) {
         this.redis = redis;
     }
@@ -77,7 +87,7 @@ public class BanditScorer {
 
     private Loaded load() {
         try {
-            String json = redis.opsForValue().get(RedisKeys.BANDIT_MODEL);
+            String json = redis.opsForValue().get(readPrefix + RedisKeys.BANDIT_MODEL);
             if (json == null || json.isBlank()) {
                 return null;
             }

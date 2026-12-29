@@ -87,6 +87,14 @@ public class IdfJob implements OfflineJob {
             df.put(row.word(), row.documents());
         });
 
+        Set<String> rawTokens = new HashSet<>();
+        mapper.scanRawText(source, context -> rawTokens.addAll(QueryTokens.tokenize(context.getResultObject())));
+
+        return snapshot(total, minDf, df, mapRawTokens(rawTokens));
+    }
+
+    /** 旧目录与冻结批次只在语料来源上不同，权重、词干和别名使用同一算法。 */
+    static IdfSnapshot snapshot(int total, int minDf, Map<String, Long> df, Map<String, String> rawToLexeme) {
         Map<String, String> lexemes = new HashMap<>(df.size() * 2);
         for (Map.Entry<String, Long> e : df.entrySet()) {
             if (e.getValue() >= minDf) {
@@ -95,11 +103,7 @@ public class IdfJob implements OfflineJob {
             }
         }
 
-        Set<String> rawTokens = new HashSet<>();
-        mapper.scanRawText(source, context -> rawTokens.addAll(QueryTokens.tokenize(context.getResultObject())));
-
-        Map<String, String> rawToLexeme = mapRawTokens(rawTokens);
-        Map<String, String> rawTerms = new HashMap<>(rawTokens.size() * 2 + lexemes.size());
+        Map<String, String> rawTerms = new HashMap<>(rawToLexeme.size() * 2 + lexemes.size());
         // canonical key 也放进兼容 Hash，旧实例即使收到已经 canonicalized 的词仍可命中。
         rawTerms.putAll(lexemes);
         rawToLexeme.forEach((raw, lexeme) -> {

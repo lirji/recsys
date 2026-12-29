@@ -244,3 +244,13 @@ mvn -pl recsys-rec-engine -am test -Dtest=LocalIndexesIT -Dsurefire.failIfNoSpec
 测试读取独占库的 DATASET_JDBC_URL、DATASET_DB_USER、DATASET_DB_PASSWORD，以及导出的 PROBE_DATA_ID、PROBE_RECALL_DIR、PROBE_RECALL_SHA256 和 PROBE_VECTOR_SHA256。此次向量摘要 `d85e8601e92e3d6dbe83922b4f79dde1f89f31bad98488d440cec2e6690218ff`，召回摘要 `369f5459eb0bed9c0ed52dde88bdfe8a3cb2c728fd20f8350f212ebb2b4c3f14`。在服务端显式选择 `recsys.vectors.{enabled,scope,dataset,cutoff-seconds,version}` 与 `recsys.recall-bundle.{enabled,directory,sha256}`。两者均默认关闭，读取使用派生库的只读权限。新输入绕开旧推荐缓存，配置隔离缓存时把两个摘要纳入键。
 
 双塔 9,105 行、MIND 5,226 行、图用户 521 行、图物品 5,226 行、TIGER 码 9,105 行。双塔只有 6,316 种不同向量，近似搜索曾把相似度 0.3190 的重复行排在真实首位 0.7102 之前。MIND 使用数据库默认搜索宽度时曾漏掉一个已知近邻。该规模的 64 维表统一精确排序并用物品编号打破平局，768 维内容向量保留 HNSW。扩展更大索引应重新评估性能及召回率。以固定行为输入校验用户 1 的双塔前两名 2899、3439，图近邻 1197，四兴趣近邻 1718、131724、52328、56286，以及 TIGER 实际返回。双塔挂载损坏仅使双塔不可用。真实用户流量、线上分层收益和生产切换不在本次验证范围内。
+
+<a id="cf-release"></a>
+
+## 协同过滤、Swing 与 IDF 统一发布 · 2026-12-30
+
+`dataset-features` 省略 `--indexes` 保留基础 v2 清单。使用 `--indexes=cf-idf` 生成 v3，发布和 `--verify-release` 逐项重算都传同一参数。读实例使用 `recsys.feedback.policy=v2` 和完整 `recsys.feature.release`，不在请求中追随变动的指针。向量、召回清单和特征同时启用时核对范围与数据版本，向量和特征还要对齐截点。缺少某条索引返回该通道无结果，禁止读取旧键补齐。
+
+- 评分统计覆盖截点内所有记录。只有 4～5 星进入热榜和协同计算，每用户截取最新 500 个不同物品，同秒按原行号倒序。IUF、IIF、Swing 的默认参数与原作业一致，每个索引保留前 50 项。Swing 按完整用户号去重，避免算术合并两个编号时冲突。
+- IDF 使用冻结标题和首分类，按 PostgreSQL english 词干在多少篇不同文档出现计算，保留原词别名。键内每条分数和词权均需核对，同时校验数量、TTL 和确定性摘要。单机 Redis 在同一脚本内检查旧指针、建造标记及所有预期键，再写清单和指针。仅用于当前规模的小批次，不在在线 Redis 执行全库扫描。
+- 本地 100,836 条评分生成 9,724 组物品特征、610 组用户特征、6,298 个热榜物品、6,191 个 i2i、609 个 u2u、3,629 个 Swing 倒排。9,742 篇文档对应 8,397 组词干、11,766 个兼容词项。只读全量重算一致，内容摘要 `de9c66aed8d38c3111a598ff695930eb2084d3d2f2d0935126c46c3c36c00ec8`。注入截点外评分、稀疏分区、过期发布条件、错误类型、分数篡改和旧键污染，分别验证拒绝、指针不动及读方隔离。
