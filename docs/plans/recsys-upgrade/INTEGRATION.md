@@ -157,3 +157,11 @@
 ```
 
 本地 DFM 的训练与验证行分别为 17,035 和 2,965，单路概率输出可用。Uplift 分别为 4,800 和 1,200，两个潜在结果头均可用。当前 CSV 旁未找到匹配的冻结来源、逐行血缘和审批清单，不能证明转化成熟、真实随机化、无投放对照或真实收益。没有训练新模型、启用线上评分或修改实验。10、11、23 仍按原条件验收。
+
+<a id="local-authorization"></a>
+
+## 从主仓库定位隔离授权验收资料
+
+执行 `python3 scripts/check_local_authz.py`。脚本从 Git 公共目录定位主仓库同级的 `auth-platform`，即使在独立工作树也使用同一份来源。其他布局可传 `--source`。锁定 [S14 原始验收记录](../../design/enterprise-reliability/ER-S14_RESULT.md) 的源码提交和 SpiceDB 镜像 ID。要求已缓存 Maven 依赖及本地 `authzed/spicedb:v1.56.2`。源码归档到临时目录，离线编译权限服务并取同提交的 `recsys.zed`。不改相邻仓库，不使用现有授权关系。
+
+可分别选 `--suite console`、`--suite click-conversion` 或 `--suite reconciliation`。默认串行运行，以免并发重编译共享的 protobuf 生成类。控制台验收额外加载测试资源定义，检查各权限的独立授予、其他主体、其他范围及删除关系后的拒绝。转化和对账复用既有独占宿主。以上均使用隔离身份，不能证明真实组织登录和网关透传。执行 `python3 -B scripts/test_local_authz.py` 可检查镜像不符、缺制品和工作树定位。
