@@ -125,8 +125,10 @@ final class FrozenFeedback {
         }
     }
 
-    /** 只使用每次交付当时的五维特征，绝不根据当前用户或物品状态回填历史。 */
-    Model bandit(String scope, String dataset, long cutoff) throws IOException {
+    record TrainingRow(Exposure fact,long issued,List<Double> dense,Long firstClick) {}
+
+    /** 统一接收已成熟、带决策时特征的可见样本。所有下游的点击标签必须等于同一归因结果。 */
+    List<TrainingRow> trainingRows(String scope,String dataset,long cutoff) {
         var p = plan();
         require(mature && p.scope().equals(scope) && snapshot.dataset.equals(dataset)
                 && p.watermark() <= Math.multiplyExact(cutoff, 1000L)
@@ -138,18 +140,28 @@ final class FrozenFeedback {
                     && row.dense.stream().allMatch(n -> n != null && Double.isFinite(n) && n >= 0 && n <= 1)
                     && contexts.putIfAbsent(row.exposure, row) == null);
         }
-        var model = LinUcbModel.create(snapshot.order.size(), 1);
-        long positive = 0;
+        var rows=new ArrayList<TrainingRow>();
         for (var entry : receipts.entrySet()) {
             var exposure = result.eligible().get(entry.getKey());
             if (exposure == null || exposure.at() < p.start()) continue;
             var context = contexts.remove(exposure.id());
             require(context != null && context.available >= 0 && context.available <= entry.getValue().issued);
-            int reward = result.clicked().contains(exposure.id()) ? 1 : 0;
-            model.accumulate(context.dense.stream().mapToDouble(Double::doubleValue).toArray(), reward);
+            rows.add(new TrainingRow(exposure,entry.getValue().issued,List.copyOf(context.dense),result.firstClick().get(exposure.id())));
+        }
+        require(contexts.isEmpty());
+        return List.copyOf(rows);
+    }
+
+    /** 只使用每次交付当时的五维特征，绝不根据当前用户或物品状态回填历史。 */
+    Model bandit(String scope, String dataset, long cutoff) throws IOException {
+        var model = LinUcbModel.create(snapshot.order.size(), 1);
+        long positive = 0;
+        for(TrainingRow row:trainingRows(scope,dataset,cutoff)) {
+            int reward = row.firstClick()!=null ? 1 : 0;
+            model.accumulate(row.dense.stream().mapToDouble(Double::doubleValue).toArray(), reward);
             positive += reward;
         }
-        require(contexts.isEmpty() && positive > 0 && positive < model.getN());
+        require(positive > 0 && positive < model.getN());
         var payload = JSON.writeValueAsString(BanditModelDto.from(snapshot.order, model));
         return new Model(hash, ExperimentReportBinding.digest(payload.getBytes(StandardCharsets.UTF_8)), model.getN(), payload);
     }

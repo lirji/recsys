@@ -9,7 +9,11 @@ import java.util.function.Function;
 
 /** 本人硬限制先于普通已看过滤。全看完时的恢复只能取自这一集合。 */
 public record PersonalRanking(Snapshot preferences, Function<List<Long>,Set<Long>> permitted,
-                              SessionInterestScorer interests) {
+                              SessionInterestScorer interests,ObjectivePilot.Target objectives) {
+    /** 未选择多目标的请求始终保留原融合。 */
+    public PersonalRanking(Snapshot preferences,Function<List<Long>,Set<Long>> permitted,SessionInterestScorer interests) {
+        this(preferences,permitted,interests,null);
+    }
     /** 不带会话的请求保留原策略。 */
     public PersonalRanking(Snapshot preferences,Function<List<Long>,Set<Long>> permitted) {
         this(preferences,permitted,SessionInterestScorer.NONE);

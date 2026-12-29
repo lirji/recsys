@@ -27,6 +27,13 @@ public class OfflineApplication {
             }
             return;
         }
+        if (requested != null && requested.contains(ObjectiveSamplesJob.NAME)) {
+            ReleaseAuditPlan.require(requested.size()==1);
+            var application = new SpringApplication(ObjectiveSamplesJob.class, JobRunner.class);
+            application.setWebApplicationType(WebApplicationType.NONE);
+            application.run(args).close();
+            return;
+        }
         if (requested != null && requested.contains(DatasetRecallJob.NAME)) {
             if (requested.size() != 1) {
                 throw new com.recsys.common.error.PublicErrorException(com.recsys.common.error.ErrorCode.JOB_INVALID_ARGUMENT);

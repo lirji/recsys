@@ -124,3 +124,26 @@
 4. 计分采用 120 秒半衰期，单次点击权重 1，停留 15 秒、播放 30 秒各达到权重 1，每项封顶。各类目按衰减得分求和，分母取总分与 3 的较大值，最高增益为原分数绝对值的 15%。在交付事务中登记政策、会话代和增益状态。没有新鲜投影时加分为零。过期、跨设备、硬屏蔽和被撤销的授权不能通过该会话签发。停用时先关增益，再关受理，保留回查、关闭、发送、投影和清理直至存量收尾。
 
 `PersonalSessionPostgresTest`、`PersonalDeliveryPostgresTest` 和 `SessionInterestScorerTest` 验证并发、拒绝、回滚、撤权、类别切换和衰减。`SessionProjectionTest` 用真实 Kafka、Redis 和 Flink 验证同代冲突、乱序、绝对 TTL、关闭后从旧检查点恢复及继续消费。上述参数仅供隔离验证，正式窗口、保留期、增益和多样性阈值须在 Q7 中单列。
+
+<a id="objectives"></a>
+
+## 37　隔离五目标排序
+
+**从可见样本生成标签。** `--job=objective-samples` 需要 [冻结反馈](QUALITY.md#frozen-feedback) 的 `--observations`、`--observations-sha256`、同批的 `--targets`、`--targets-sha256`、截止秒 `--cutoff` 和新的绝对文件 `--output`。仅使用交付时已经可读的五维特征。侧表格式见 [ObjectiveSamplesJob](../../../recsys-offline/src/main/java/com/recsys/offline/ObjectiveSamplesJob.java)，绑定来源、范围、数据集、特征版本、授权引用和主输入摘要。正式来源还要逐一匹配环境中两个批准摘要 `RECSYS_VERIFIED_OBSERVATIONS_SHA256` 与 `RECSYS_VERIFIED_OBJECTIVES_SHA256`。样本只写私有新文件，保留具体特征数值，仍需按输入审批范围保管。
+
+点击额定分母为有效可见，播放、收藏须有同一物品与主体的实测覆盖和合格点击。播放在首次合格点击之后、归因上限之前。合并同号重投及重叠的内容进度区间，按可核实时长封顶，覆盖全部内容才算完播。没有时长只用播放头。未采集的收藏保持空值，LIKE 不推定为收藏。用户首次可见后第 7 至第 8 个整日之间的回访，每人最多计一次，未成熟不记流失。分区按可见时刻排列，归因跨越边界的行剔除并计数。
+
+**推理与回退。** [训练器](../../../recsys-offline/train/train_objectives.py) 使用与既有双头模型分开的 MMoE、有效标签掩码、独立校准分区和动态批 ONNX。输出列依次为点击、点击后播放、播放后的期望观看比例、播放后完播、点击后收藏。对权重和为一的非负向量，令 c、p、w、e、f 为上述五项，得分为 `a·c + b·c·p·w + d·c·p·e + g·c·f - 重复惩罚 - 疲劳惩罚`。重复以已看为准，同步且已启用增益的会话才按同类不同物品数累计疲劳，五件封顶。应用偏好后限制同类总数。资格过滤早于打分，未取到完整输入、模型不符、缺头或非有限值均整页回原融合。原排分、旧模型和搜索不受影响。
+
+执行 [V003](../../../recsys-rec-engine/src/main/resources/db/personal-delivery/V003__objectives.sql) 后，需同时启用本人隔离测量、`recsys.personal.objectives.enabled`、绝对目录 `directory`、独立 `sha256` 和匹配的 `recsys.feature.release`。同一 scope、source、政策、实验版本在 `objective_release` 有唯一未过期的批准清单，且本人有测量授权，才可对信息流启用。登记时固定版本，提交时重查，撤权后不得落下半页或得分。只按实际交付物品保存分解，个人页面不披露内部数值。关闭批准条目或服务开关退回原融合，保留审计。正式可见来源禁止启用该试验。
+
+**复现。** 在安装了 `requirements-deepfm.txt` 的本地环境用下列命令生成合成数据。JVM 测试另外提供输出目录下的 bundle 和训练日志独立记录的清单摘要。若仅运行样本导出可加 `--samples-only`。
+
+```sh
+python3 scripts/check_local_objectives.py --jar "$OFFLINE_JAR" --output "$NEW_PRIVATE_DIRECTORY"
+mvn -B -pl recsys-rec-engine,recsys-offline -am test -Dsurefire.failIfNoSpecifiedTests=false \
+  -Dtest=ObjectiveSamplesJobTest,MultiObjectivePolicyTest,ObjectiveModelIT,ObjectivePilotIT,PersonalDeliveryPostgresTest \
+  -Dobjective.dir="$NEW_PRIVATE_DIRECTORY/bundle" -Dobjective.sha256="$OBJECTIVES_SHA256"
+```
+
+本地同一批 2,400 个隔离样本分为 1,200 训练、600 校准、600 留出。7 日留存演算 212/600，只验证计数。五头在真实 JVM 与 Python 三个固定向量上核对。留出点击、条件播放、完播和收藏 AUC 约为 0.685、0.709、0.686、0.660。观看比例采用均方误差，约 0.060。完播校准误差从 0.038 升至 0.109。分母、长短内容、冷暖用户、校准前后误差逐项写入 evaluation.json。该结果不可作为正式校准改善、收益或上线证据。

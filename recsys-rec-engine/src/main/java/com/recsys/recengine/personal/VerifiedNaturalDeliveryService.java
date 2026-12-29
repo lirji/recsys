@@ -31,6 +31,14 @@ public final class VerifiedNaturalDeliveryService {
     private final boolean verified;
     private SessionInterestClient sessions;
     private boolean gain;
+    private ObjectivePilot objectives;
+
+    /** 多目标仅接入隔离测量试验，生产来源不得复用。 */
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    void configureObjectives(ObjectivePilot objectives) {
+        if(verified) throw new IllegalStateException("多目标试点仅支持隔离流量");
+        this.objectives=objectives;
+    }
 
     /** 独立启用会话采集与增益。关闭配置时不创建可选的行为域依赖。 */
     @org.springframework.beans.factory.annotation.Autowired(required=false)
@@ -117,7 +125,14 @@ public final class VerifiedNaturalDeliveryService {
             String mode=!gain?"OFF":!context.synchronizedView()?"MISSING":interests.boosts().isEmpty()?"EMPTY":"ACTIVE";
             usage=new SessionUsage(op.deliveryId(),state.policy(),state.generation(),mode);
         }
-        var result=ranking.personalCandidates(req,op.experimentVersion(),new PersonalRanking(prefs,ids->store.permitted(p,ids),interests));
+        ObjectivePilot.Target objective=null;
+        if(objectives!=null && prefs.measure() && "FEED".equals(request.scene())
+                && store.sql.allowsObjectives(op.deliveryId(),objectives.pin())) {
+            var signals=usage!=null && "ACTIVE".equals(usage.outcome())?context.snapshot():null;
+            objective=objectives.target(p,signals,store.sql.now());
+        }
+        var result=ranking.personalCandidates(req,op.experimentVersion(),
+                new PersonalRanking(prefs,ids->store.permitted(p,ids),interests,objective));
         if(result==null || !op.experimentVersion().equals(result.version()) || result.response()==null
                 || result.response().userId()!=prefs.userId() || !req.scene().equals(result.response().scene())
                 || result.bucket()==null || result.bucket().length()>2000) throw unavailable();
@@ -152,7 +167,10 @@ public final class VerifiedNaturalDeliveryService {
             var current=session(p,latest,request.sessionRef());
             if("ACTIVE".equals(usage.outcome()) && !context.equals(current)) throw conflict();
         }
-        store.complete(p,finalResult,entries,usage);
+        if(result.objectives()!=null && (objective==null || !objective.pin().equals(result.objectives().manifest())
+                || !latest.measure())) throw conflict();
+        if(!chosen.isEmpty() && objective!=null && result.objectives()==null) throw unavailable();
+        store.complete(p,finalResult,entries,usage,result.objectives());
     }
 
     private PersonalSession.Context session(PersonalIdentity p,Snapshot access,UUID ref) {

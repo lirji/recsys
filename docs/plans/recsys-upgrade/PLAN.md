@@ -32,6 +32,7 @@
 |16、30a|[持久交付与兼容投影](QUALITY.md#legacy-outbox)双库验证实际归因、丢确认、并发收件、租约接管和停写排空|获准的旧来源迁移演练和容量窗口|
 |15、16、30b、34、36|[本人交付、回执与理由](QUALITY.md#personal-receipts)验证屏蔽、撤权、身份与资格，隔离库经真实 Kafka 重复投递后 Redis 已看一项，并提供[个人推荐、理由和偏好](CONSOLE.md#personal-ui)。[真实授权码](INTEGRATION.md#authorized-browser)覆盖双账号、跨标签、撤权和消费重启|正式流量与独立部署复核|
 |35|[会话签发、事件、投影与计分](PRODUCT.md#session-pilot)验证撤权、重投、过期及 Flink 检查点恢复，[会话开关、离线回执和到期退出](CONSOLE.md#personal-ui)已接入|真实设备授权和分组指标|
+|37|[五目标排序](PRODUCT.md#objectives)以可见样本生成条件标签，真实五头模型支持同类限制、完整回退、按实际槽位留证和撤权回滚|真实标签授权、分组效果和长期保护指标，隔离完播校准仍有退化|
 |38|[中文词典](PRODUCT.md#alias-pilot)隔离别名读写与检索|正式词典授权、在线增量同步、分组评测和联想界面|
 |43|[单位置 CPC 模拟](BUSINESS.md#cpc-replay)支持模拟预算、频控和用户簇重抽样分位数|受权样本、总体估计、混排模拟、命令及运行账|
 |48|[单次请求分析](BUSINESS.md#trace-analysis)按次核验、证据引用、缺失拒答和模拟撤权|跨来源诊断与真实授权联调|

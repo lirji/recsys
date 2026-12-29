@@ -66,7 +66,8 @@ final class ServingBundle {
                 rank.get("probeRef").textValue());
     }
 
-    private static byte[] read(Path path, String expected, int limit) throws Exception {
+    /** 只验证一次并把同一份受限字节交给固定契约的加载器。 */
+    static byte[] read(Path path, String expected, int limit) throws Exception {
         require(Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS));
         long size = Files.size(path);
         require(size > 0 && size <= limit);

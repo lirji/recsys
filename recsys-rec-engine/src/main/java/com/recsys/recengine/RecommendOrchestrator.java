@@ -1,6 +1,7 @@
 package com.recsys.recengine;
 
 import com.recsys.recengine.personal.PersonalRanking;
+import com.recsys.recengine.personal.ObjectivePilot;
 import com.recsys.common.dto.RecommendExplain;
 import com.recsys.common.dto.RecommendItem;
 import com.recsys.common.dto.RecommendRequest;
@@ -207,7 +208,11 @@ public class RecommendOrchestrator {
     }
 
     /** 受权交付在同一计算内携带实际排序证据，旧测试交付继续允许无证据的二参构造。 */
-    public record NaturalCandidates(RecommendResponse response, String bucket, String version, RankRouter.Decision scoring) {
+    public record NaturalCandidates(RecommendResponse response, String bucket, String version, RankRouter.Decision scoring,
+                                    ObjectivePilot.Decision objectives) {
+        public NaturalCandidates(RecommendResponse response,String bucket,String version,RankRouter.Decision scoring) {
+            this(response,bucket,version,scoring,null);
+        }
         public NaturalCandidates(RecommendResponse response,String bucket) { this(response,bucket,null,null); }
     }
 
@@ -391,8 +396,11 @@ public class RecommendOrchestrator {
             }
 
             // 已看过滤:剔除用户已正反馈过的物品。冷启动用户行为本就 < 阈值,过滤是空操作。
-            if(checkedSeen==null && settings.isCandidateChecks() && props.getFilter().isSeenEnabled()) {
+            var objectives=personal!=null && !queryDriven && "feed".equals(req.scene())?personal.objectives():null;
+            boolean feedbackKnown=props.getFilter().isSeenEnabled();
+            if(checkedSeen==null && (settings.isCandidateChecks() || objectives!=null) && props.getFilter().isSeenEnabled()) {
                 var current=seenItemsFilter.snapshot(req.userId());
+                feedbackKnown=current.isPresent();
                 if(current.isEmpty()) { unknownFeedback();scope=null; }
                 checkedSeen=current.orElseGet(Set::of);
             }
@@ -520,7 +528,13 @@ public class RecommendOrchestrator {
             }
             List<Long> fusedIds = fused.stream().map(RerankCandidate::itemId).toList();
             Map<Long, Item> itemMap = personal==null?contentGateway.findByIds(fusedIds):contentGateway.requiredItems(fusedIds);
+            // 新策略在完整基线计算后逐批替换，任何一个头失效都保留原列表、实验参数和分数。
+            var objective=objectives==null?null:objectives.evaluate(ranked,itemMap,feedbackKnown?seen:null);
+            if(objective!=null && objective.applied()) {
+                fused=fused.stream().map(c->new RerankCandidate(c.itemId(),objective.scores().get(c.itemId()).total())).toList();
+            }
             if(personal!=null) fused=personal.apply(fused,itemMap);
+            if(objective!=null && objective.applied()) fused=objectives.cap(fused,itemMap);
             // 先限制交付集合，避免解释、曝光和实际返回条数不一致。
             List<RecommendItem> rankedItems = rerankRouter.rerank(
                     rerankStrategy, fused, new RerankInput(req.size(), recallChannel, itemMap, rerankParams));
@@ -552,7 +566,7 @@ public class RecommendOrchestrator {
                     items.stream().map(i->i.withExposureId(null)).toList(),bucketTag));
             log.debug("推荐完成 user={} cold={} bucket=[{}] trace={} items={}",
                     req.userId(), cold, bucketTag, traceId, items.size());
-            return new NaturalCandidates(resp,bucketTag,cacheVersion,personal==null?null:scoring);
+            return new NaturalCandidates(resp,bucketTag,cacheVersion,personal==null?null:scoring,objective);
         } catch (Exception e) {
             outcome = "error";
             // 兼容新模式已承诺先提交，不能把交付失败包装为成功空集。

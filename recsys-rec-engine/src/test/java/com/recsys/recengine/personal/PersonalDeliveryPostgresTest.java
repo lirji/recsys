@@ -129,6 +129,43 @@ class PersonalDeliveryPostgresTest {
         return new PersonalProof.Request(PERSON,UUID.fromString(item.exposureId()),UUID.fromString(item.receiptRef()));
     }
 
+    @Test void objectiveScopeFenceAndContributionAreAtomic() throws Exception {
+        db.execute(new ClassPathResource("db/personal-delivery/V003__objectives.sql").getContentAsString(StandardCharsets.UTF_8));
+        var pin="a".repeat(64);
+        var pilot=mock(ObjectivePilot.class);
+        when(pilot.pin()).thenReturn(pin);
+        var target=new ObjectivePilot.Target(pin,null,null,Map.of(),new io.micrometer.core.instrument.simple.SimpleMeterRegistry());
+        when(pilot.target(eq(PERSON),isNull(),anyLong())).thenReturn(target);
+        service.configureObjectives(pilot);
+        db.update("""
+                INSERT INTO personal_delivery_v1.objective_release(scope,source,policy,experiment,manifest,approval,enabled,valid_until)
+                VALUES('test',?,'natural-text-v1','version-1',?,'isolated',true,now()+interval '1 day')
+                """,PERSON.source(),pin);
+        var s=new com.recsys.rank.MultiObjectivePolicy.Score(.2,.15,.1,.05,0,.01);
+        var choice=new ObjectivePilot.Decision(pin,"APPLIED",Map.of(10L,s,11L,s,12L,s));
+        var once=new AtomicInteger();
+        doAnswer(call->{
+            assertThat(call.<PersonalRanking>getArgument(2).objectives()).isSameAs(target);
+            if(once.getAndIncrement()==0) db.update("UPDATE personal_delivery_v1.objective_release SET enabled=false");
+            var baseline=result();
+            return new RecommendOrchestrator.NaturalCandidates(baseline.response(),baseline.bucket(),baseline.version(),
+                    baseline.scoring(),choice);
+        }).when(rank).personalCandidates(any(),anyString(),any());
+        assertThatThrownBy(()->service.issue(PERSON,req)).isInstanceOf(PublicHttpException.class);
+        assertThat(db.queryForObject("SELECT count(*) FROM personal_delivery_v1.delivery_snapshot",Integer.class)).isZero();
+        assertThat(db.queryForObject("SELECT count(*) FROM personal_delivery_v1.objective_attempt",Integer.class)).isZero();
+        db.update("UPDATE personal_delivery_v1.objective_release SET enabled=true");
+        var first=service.issue(PERSON,req);
+        assertThat(first.items()).hasSize(2);
+        assertThat(service.issue(PERSON,req)).isEqualTo(first);
+        assertThat(once.get()).isEqualTo(2);
+        assertThat(db.queryForObject("SELECT outcome FROM personal_delivery_v1.objective_attempt",String.class)).isEqualTo("APPLIED");
+        assertThat(db.queryForList("SELECT item_id FROM personal_delivery_v1.objective_score ORDER BY item_id",Long.class))
+                .containsExactly(10L,11L);
+        assertThat(db.queryForObject("SELECT sum(click+watched+completed+favorite-repeat_penalty-fatigue_penalty) FROM personal_delivery_v1.objective_score",Double.class))
+                .isCloseTo(.98,within(1e-8));
+    }
+
     @Test void issuedSessionBelongsToOneDeviceAndActiveGenerationMustSurviveScoring() throws Exception {
         db.execute(new ClassPathResource("db/personal-delivery/V002__session_usage.sql").getContentAsString(StandardCharsets.UTF_8));
         var p=PersonalIdentity.fromClaims("test","issuer","org","a","client","device-id");

@@ -19,6 +19,13 @@ public interface PersonalDeliveryMapper {
     record SessionUsage(String deliveryId,String policy,long generation,String outcome) {}
     /** 与交付槽位一起冻结本次会话增益口径。 */
     int usage(SessionUsage usage);
+    /** 只允许既定策略、实验与清单同时匹配的隔离交付。 */
+    boolean allowsObjectives(@Param("id") String delivery,@Param("sha") String manifest);
+    /** 提交时重新核验开关，拒绝计算中已撤回的版本。 */
+    int recordObjective(@Param("id") String delivery,@Param("sha") String manifest,@Param("status") String outcome);
+    /** 只保留实际签发过的物品分解。 */
+    int contribution(@Param("scope") String scope,@Param("id") String delivery,@Param("item") long item,
+                     @Param("s") com.recsys.rank.MultiObjectivePolicy.Score score);
     record Entry(long itemId,int position,String exposureId,String receiptRef,String category,String contentSha,
                  String reasonRef,String reasonCode,String template) {}
 

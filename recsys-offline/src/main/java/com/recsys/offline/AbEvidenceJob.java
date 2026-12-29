@@ -37,7 +37,9 @@ public class AbEvidenceJob implements OfflineJob {
     record Input(Plan plan, List<Exposure> exposures, List<Click> clicks) {}
     record Unit(String arm, int exposures, int clicks, Double preCtr, boolean crossed) {}
     record Result(Map<String, Unit> units, Map<String, Object> metrics,
-                  Map<String, Exposure> eligible, Set<String> clicked) {}
+                  Map<String, Exposure> eligible, Map<String,Long> firstClick) {
+        Set<String> clicked() { return firstClick.keySet(); }
+    }
 
     @Override public String name() { return "ab-evidence"; }
 
@@ -157,7 +159,7 @@ public class AbEvidenceJob implements OfflineJob {
             byUser.computeIfAbsent(e.user,k -> new ArrayList<>()).add(e);
         }
         var events = new HashMap<String,Click>();
-        var clicked = new HashSet<String>();
+        var firstClick = new HashMap<String,Long>();
         for (Click c : input.clicks) {
             require(token(c.id));
             Click old = events.putIfAbsent(c.id,c);
@@ -170,7 +172,11 @@ public class AbEvidenceJob implements OfflineJob {
             else if (!Objects.equals(e.arm,c.arm)) count(m,"wrong_arm");
             else if (c.at >= p.watermark) count(m,"late_click");
             else if (c.at < e.at || c.at >= e.at + p.horizon) count(m,"outside_horizon");
-            else if (!clicked.add(e.id)) count(m,"repeat_click");
+            else {
+                // 多个可验证点击只计一个标签，播放和收藏的下界取实际最早的点击时间。
+                if(firstClick.containsKey(e.id)) count(m,"repeat_click");
+                firstClick.merge(e.id,c.at,Math::min);
+            }
         }
 
         var units = new TreeMap<String,Unit>();
@@ -181,7 +187,7 @@ public class AbEvidenceJob implements OfflineJob {
             String arm = null;
             boolean crossed = false;
             for (Exposure e : rows) {
-                int hit = clicked.contains(e.id) ? 1 : 0;
+                int hit = firstClick.containsKey(e.id) ? 1 : 0;
                 if (e.at < p.start) { pre++; preY += hit; continue; }
                 if (arm == null) arm = e.arm;
                 crossed |= !arm.equals(e.arm);
@@ -218,7 +224,7 @@ public class AbEvidenceJob implements OfflineJob {
         compare(m,"raw",b,t,false,p.alpha);
         if (model.applied()) compare(m,"cuped",b,t,true,p.alpha);
         m.put("blockers",String.join("|",blocked));
-        return new Result(units, m, Map.copyOf(eligible), Set.copyOf(clicked));
+        return new Result(units, m, Map.copyOf(eligible), Map.copyOf(firstClick));
     }
 
     private static List<CupedObservation> observations(Map<String,Unit> users,String arm) {

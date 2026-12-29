@@ -76,4 +76,24 @@
         INSERT INTO personal_delivery_v1.session_usage(delivery_id,policy,generation,outcome)
         VALUES(#{deliveryId}::uuid,#{policy},#{generation},#{outcome})
     </insert>
+    <sql id="objectiveRelease">
+        FROM personal_delivery_v1.delivery d
+        JOIN personal_delivery_v1.policy p ON p.scope=d.scope AND p.source=d.source AND p.version=d.policy_version
+        JOIN personal_delivery_v1.objective_release r ON r.scope=d.scope AND r.source=d.source
+          AND r.policy=d.policy_version AND r.experiment=d.experiment_version
+        WHERE d.delivery_id=#{id}::uuid AND d.scene='FEED' AND p.traffic='ISOLATED' AND p.active AND NOT p.revoked
+          AND r.enabled AND r.valid_until>clock_timestamp() AND r.manifest=#{sha}
+    </sql>
+    <select id="allowsObjectives" resultType="boolean" useCache="false" flushCache="true">
+        SELECT EXISTS(SELECT 1 <include refid="objectiveRelease"/>)
+    </select>
+    <insert id="recordObjective">
+        INSERT INTO personal_delivery_v1.objective_attempt(delivery_id,manifest,outcome)
+        SELECT d.delivery_id,r.manifest,#{status} <include refid="objectiveRelease"/>
+          AND d.state='COMPLETE' FOR SHARE OF r,p
+    </insert>
+    <insert id="contribution">
+        INSERT INTO personal_delivery_v1.objective_score(scope,delivery_id,item_id,click,watched,completed,favorite,repeat_penalty,fatigue_penalty)
+        VALUES(#{scope},#{id}::uuid,#{item},#{s.click},#{s.watched},#{s.completed},#{s.favorite},#{s.repeat},#{s.fatigue})
+    </insert>
 </mapper>
