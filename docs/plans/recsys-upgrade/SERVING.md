@@ -200,3 +200,11 @@ java -jar recsys-offline/target/recsys-offline-*.jar --job=dataset-vectors \
 ### 复测边界
 
 同机并行启动多组 Testcontainers 时，有一轮 LocalServingIT 进入不可比较分支，原断言未记录具体原因。原生独立数据库复验通过。补充失败原因、特征读取错误计数断言后，使用原 100 ms 读取预算与真实容器独占复跑通过，未发生特征降级。不能据此判定混合负载稳定或证明上次失败的根因。现有本地 ONNX 的 label 输出声明固定为 1，批量运行有形状警告。本次实际消费的 probabilities 形状及五个参考分核对通过，未改写原模型。
+
+<a id="cold-readiness"></a>
+
+## 冷启动目录门槛
+
+`recsys.recall.initialize-catalog=true` 在启动阶段按 COLD 配额直接读目录一次，避开召回中的异常兜底和用户行为路径。单独启用只观察。配置 `recsys.recall.require-catalog=true` 隐含预读，并通过 `coldCatalogReadiness` 阻止未就绪实例接流。两项都默认关闭，关闭后重启恢复旧行为。若配置中心覆盖 readiness 组，必须同时保留 readinessState、modelReadiness 和 coldCatalogReadiness。存活探针不依赖目录。
+
+启动等待上限 5 秒。空结果为 EMPTY，配额不可用或依赖异常为 UNAVAILABLE，超时为 TIMEOUT。强制模式由后续健康检查触发重试，间隔至少 30 秒，旧读取仍在运行时禁止并发重试。首次成功后固定为 READY，只证明启动时可读取。运行期可用性及独占和混合负载下各 600 次满额仍须独立验证。通过 `ColdCatalogInitializationTest` 复验默认关闭、空库策略、故障恢复、并发探测和取消。

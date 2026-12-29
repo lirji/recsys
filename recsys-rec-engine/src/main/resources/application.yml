@@ -505,7 +505,7 @@ management:
       group:
         # readiness 组纳入模型就绪探针(E4):模型策略但模型没加载 → readiness DOWN,k8s 不导流
         readiness:
-          include: readinessState,modelReadiness
+          include: readinessState,modelReadiness,coldCatalogReadiness
   # 分布式追踪:无后端时默认不采样；scripts/dev-local.sh obs 自动切到全采，生产按 QPS 设为 0.01~0.1。
   # 要导出 span 到后端:加 opentelemetry-exporter-otlp 依赖 + management.otlp.tracing.endpoint 指向 Tempo/Jaeger。
   tracing:
