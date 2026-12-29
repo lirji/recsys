@@ -33,6 +33,11 @@ public final class VerifiedNaturalDeliveryService {
     private boolean gain;
     private ObjectivePilot objectives;
     private PersonalSearchService search;
+    private ImageQueryService images;
+
+    /** 图片引用只由同一实例的获准临时对象服务解析。 */
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    void configureImages(ImageQueryService images) { this.images=images; }
 
     /** 本地检索独立开关，禁止用于正式测量来源。 */
     @org.springframework.beans.factory.annotation.Autowired(required=false)
@@ -73,16 +78,18 @@ public final class VerifiedNaturalDeliveryService {
     }
 
     /** 业务输入摘要不持久化原始搜索文本，禁止重放时替换关键词。 */
-    public record Request(UUID id,String scene,int size,String query,UUID sessionRef) {
+    public record Request(UUID id,String scene,int size,String query,UUID sessionRef,UUID imageRef) {
+        public Request(UUID id,String scene,int size,String query,UUID sessionRef) { this(id,scene,size,query,sessionRef,null); }
         public Request(UUID id,String scene,int size,String query) { this(id,scene,size,query,null); }
         public Request {
             input(id!=null && size>=1 && size<=50 && ("FEED".equals(scene) || "SEARCH".equals(scene)));
-            input("SEARCH".equals(scene)==(query!=null));
+            input("SEARCH".equals(scene)==(query!=null || imageRef!=null));
             if(query!=null) input(!query.isBlank() && query.length()<=128 && query.equals(query.strip())
                     && query.chars().noneMatch(Character::isISOControl));
         }
         String intent() {
             String base=PersonalIdentity.reference("delivery",scene,Integer.toString(size),Objects.toString(query));
+            if(imageRef!=null) base=PersonalIdentity.reference("image-delivery",base,imageRef.toString());
             return sessionRef==null?base:PersonalIdentity.reference("session-delivery",base,sessionRef.toString());
         }
         @Override public String toString() { return "PersonalRequest["+id+"]"; }
@@ -101,10 +108,11 @@ public final class VerifiedNaturalDeliveryService {
         if(op!=null && "COMPLETE".equals(op.state())) return show(p,op,prefs);
         // 关闭本人搜索后仅允许已完成的历史回查。新原词不能穿透至通用问答或外部向量服务。
         if(!admission || "SEARCH".equals(request.scene()) && search==null) throw denied();
+        if(request.imageRef()!=null && images==null) throw denied();
         var context=request.sessionRef()==null?null:session(p,prefs,request.sessionRef());
         if(op==null) {
             var policy=policy(p,null);
-            if(request.query()!=null && !policy.allowSearch()) throw denied();
+            if("SEARCH".equals(request.scene()) && !policy.allowSearch()) throw denied();
             String version=experiments.freeze(null).pinnedVersion();
             if(version==null || version.isBlank()) throw unavailable();
             op=store.start(new Start(owner,id,UUID.randomUUID().toString(),request.intent(),request.scene(),
@@ -144,7 +152,8 @@ public final class VerifiedNaturalDeliveryService {
         SearchPipeline.Decision decision=null;
         if("SEARCH".equals(request.scene()) && search!=null) {
             if(!policy.allowSearch()) throw denied();
-            decision=search.search(p,request.query(),request.size(),op.experimentVersion(),personal,null);
+            var visual=request.imageRef()==null?null:images.resolve(p,request.imageRef());
+            decision=search.search(p,request.query(),request.size(),op.experimentVersion(),personal,visual);
         }
         var result=decision==null?ranking.personalCandidates(req,op.experimentVersion(),personal):decision.result();
         if(result==null || !op.experimentVersion().equals(result.version()) || result.response()==null

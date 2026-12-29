@@ -97,6 +97,7 @@
 |PUT `/sessions/{c}`，PUT `/session-events/{c}`|会话传 action=OPEN/CLOSE、sessionRef?；事件传 sessionRef、seq、deliveryId、itemId、kind、occurredAt、durationMs|服务端签发会话引用及截止时间。事件按会话、序号和意图去重，过期拒收，隐藏期间不计时|
 |GET `/deliveries/{id}/reasons/{itemId}`|只使用原目标 ID|templateCode、safeLabel、actionAllowed。无可披露依据返回空理由，禁止重算旧事实|
 |POST `/suggestions`|prefix、locale、limit，建议最多 10 条|suggestions[{text,kind}]、dictionaryVersion。禁止原词进入 URL 或持久历史|
+|GET `/image-examples`|仅隔离试验可用，禁止请求携带图片链接|只返回本机合成的样板数组，每项为 label、mediaType、data。data 为样板 Base64，用户请求体不提供下载通道|
 |PUT `/images/{c}`，DELETE `/images/{c}`|受限二进制和媒体类型，建议仅 JPEG/PNG、单张 5 MiB、解码 1600 万像素内|仅返回短期 imageRef、状态、expiresAt。GET 回查不返回原图。删除幂等且先撤引用，清理异步完成后可核查。未批上传不发请求|
 
 **本人路径核对示例。** 试点客户端以操作号 A 请求一批 FEED，取回交付 D、测量版本 P、曝光 E 和资格 R。网络中断后用 A 查回 D。若后来启用 P2，旧资格仍依 P 和原到期时刻核验，已撤权的主体直接拒绝。以 V 提交 E、R、P 的可见回执，再以 C 提交点击。重发 C 或对 E 另号重报同一点击，都只能产生一条有效点击；用 P2 替换 P、跨主体引用 R 或过期后补报可见，均不得新增有效事实。

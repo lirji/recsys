@@ -161,7 +161,7 @@ class PersonalDeliveryPostgresTest {
         db.update("UPDATE search_v2.dictionary SET active=true");
     }
 
-    @Test void personalSearchOnlyApprovedTermsRateAndAtomicRanks() throws Exception {
+    @Test void personalSearchOnlyApprovedTermsRateAndAtomicRanks(@org.junit.jupiter.api.io.TempDir java.nio.file.Path temp) throws Exception {
         dictionary();
         var meters=new io.micrometer.core.instrument.simple.SimpleMeterRegistry();
         try(var redis=new org.testcontainers.containers.GenericContainer<>("redis:7-alpine").withExposedPorts(6379)) {
@@ -201,6 +201,7 @@ class PersonalDeliveryPostgresTest {
                 var empty=service.issue(PERSON,new VerifiedNaturalDeliveryService.Request(UUID.randomUUID(),"SEARCH",3,"无对应片名"));
                 assertThat(empty.items()).isEmpty();
                 assertThat(empty.emptyReason()).isNotBlank();
+                verifyImageDelivery(pilot,access,temp);
                 var key="me:search:"+PersonalIdentity.reference("search-limit","test",PERSON.source(),PERSON.subject(),"suggest");
                 template.opsForValue().set(key,"8",java.time.Duration.ofSeconds(3));
                 http.perform(post(PATH+"suggestions").contentType("application/json").content(payload))
@@ -211,6 +212,45 @@ class PersonalDeliveryPostgresTest {
                 verify(rank,never()).personalCandidates(any(),anyString(),any());
             } finally { connection.destroy(); }
         } finally { meters.close(); }
+    }
+
+    private void verifyImageDelivery(PersonalSearchService pilot,PersonalAccess access,java.nio.file.Path temp) throws Exception {
+        var index=ImageQueryServiceTest.index(temp,System.currentTimeMillis());
+        try(var images=new ImageQueryService(pilot,index,90,System::currentTimeMillis)) {
+            service.configureImages(images);
+            var web=MockMvcBuilders.standaloneSetup(new PersonalImageController(access,images),
+                    new PersonalDeliveryController(access,service,users)).setControllerAdvice(new GlobalExceptionHandler()).build();
+            var sample=json.readTree(web.perform(get(PATH+"image-examples")).andExpect(status().isOk())
+                    .andReturn().getResponse().getContentAsByteArray()).get(0);
+            String path=PATH+"images/"+UUID.randomUUID();
+            var bytes=Base64.getDecoder().decode(sample.get("data").asText());
+            String type=sample.get("mediaType").asText();
+            web.perform(put(path).contentType(type).header("Content-Disposition","name=ignored").content(bytes))
+                    .andExpect(status().isBadRequest());
+            var stored=web.perform(put(path).contentType(type).content(bytes))
+                    .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+            assertThat(stored).doesNotContain("vector","data","digest").contains("READY");
+            var ref=json.readTree(stored).get("imageRef").asText();
+            web.perform(get(path)).andExpect(status().isOk()).andExpect(content().json(stored));
+            String imageOnly=json.writeValueAsString(Map.of("scene","SEARCH","size",5,"imageRef",ref));
+            String original=PATH+"deliveries/"+UUID.randomUUID();
+            web.perform(put(original).contentType("application/json").content(imageOnly)).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.items[0].itemId").value("10")).andExpect(jsonPath("$.items.length()").value(1));
+            var combined=service.issue(PERSON,new VerifiedNaturalDeliveryService.Request(UUID.randomUUID(),
+                    "SEARCH",3,"海上",null,UUID.fromString(ref)));
+            assertThat(combined.items()).extracting(PersonalViews.Item::itemId).containsExactly("10");
+            assertThat(db.queryForObject("""
+                    SELECT count(*) FROM personal_delivery_v1.search_rank r
+                    JOIN personal_delivery_v1.search_attempt a USING(delivery_id)
+                    WHERE r.visual_rank=1 AND r.item_id=10 AND a.image='OK' AND a.image_version=?
+                    """,Integer.class,index.version())).isEqualTo(2);
+            web.perform(delete(path)).andExpect(status().isOk()).andExpect(jsonPath("$.state").value("DELETED"));
+            web.perform(get(path)).andExpect(status().isOk()).andExpect(jsonPath("$.imageRef").doesNotExist());
+            web.perform(put(PATH+"deliveries/"+UUID.randomUUID()).contentType("application/json").content(imageOnly))
+                    .andExpect(status().isNotFound());
+            web.perform(put(original).contentType("application/json").content(imageOnly)).andExpect(status().isOk());
+            assertThat(images.storedVectors()).isZero();
+        }
     }
 
     @Test void objectiveScopeFenceAndContributionAreAtomic() throws Exception {

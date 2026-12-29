@@ -102,6 +102,12 @@ public final class PersonalSearchService implements AutoCloseable {
         if(policy==null || !policy.allowSearch() || policy.revoked() || !"ISOLATED".equals(policy.traffic())) throw denied();
     }
 
+    /** 上传前、推理后、搜索时、交付时及后台清理都从当前权威核对本人资格。 */
+    void imagesAllowed(PersonalIdentity person) {
+        authorize(person);
+        users.read(person);
+    }
+
     /** Redis 只记录短期、分 API 的主体计数。限额服务不可用时不旁路。 */
     void acquire(PersonalIdentity p,String operation,int maximum) {
         authorize(p);

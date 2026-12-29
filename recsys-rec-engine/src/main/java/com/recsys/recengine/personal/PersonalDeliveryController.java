@@ -37,11 +37,12 @@ public class PersonalDeliveryController {
     @PutMapping(value="/api/me/deliveries/{id}",consumes="application/json")
     public ResponseEntity<View> issue(@PathVariable String id,HttpServletRequest request) {
         var p=access.current();
-        var data=body(request,"scene","size","query","sessionRef");
+        var data=body(request,"scene","size","query","sessionRef","imageRef");
         String scene=text(data,"scene",12);
         String query=data.has("query")?text(data,"query",128):null;
         return reply(deliveries.issue(p,new VerifiedNaturalDeliveryService.Request(uuid(id),scene,number(data,"size",1,50),query,
-                data.has("sessionRef")?uuid(text(data,"sessionRef",36)):null)));
+                data.has("sessionRef")?uuid(text(data,"sessionRef",36)):null,
+                data.has("imageRef")?uuid(text(data,"imageRef",36)):null)));
     }
 
     /** 丢响应、刷新或新设备恢复均按原命令号读取。 */
