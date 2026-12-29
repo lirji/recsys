@@ -66,6 +66,11 @@ public class DataQualityJob implements OfflineJob {
     /** 三项独立执行后持久化实际状态；失败或缺数据不能被零告警伪装成通过。 */
     @Override
     public void run(ApplicationArguments args) throws Exception {
+        if (args.containsOption("cvr-directory")) {
+            Path directory = Path.of(JobArguments.text(args, "cvr-directory", null));
+            log.info("CVR 冻结窗口质量 {}", FrozenAdCvrSamples.quality(directory));
+            return;
+        }
         BehaviorSource behaviorSource = BehaviorQuery.source(args);
         CatalogTable itemSource = ItemQuery.source(args);
         AdEventSource adSource = AdEventQuery.source(args);

@@ -11,34 +11,24 @@
   - converted=0: (1−p) + p·e^(−λe)        → NLL = −log((1−p) + p·e^(−λe))
 关键去偏:e 小(刚点击)时 e^(−λe)→1 ⇒ 负例几乎不罚(还判断不了);e 大才逐渐当真负例。
 
-输入:同目录 ad_cvr_samples.csv(由 Java 作业 gen-ad-cvr-samples 生成),表头:
-      converted, delay_days, elapsed_days, user_id, item_id, category, <5 稠密特征>, split
-
-在线契约与 DeepFM 完全一致(复用 recsys-ad DfmCvrService = DeepFmRankService 镜像):双输入
-dense[N,5] float32 + sparse[N,3] int64、**单输出 pcvr[N,1]**、同一 SparseFeatureEncoder 编码。
-导出到 recsys-ad/src/main/resources/model/:model_dfm_cvr.onnx + dfm_cvr_schema.json + dfm_cvr_category_vocab.json。
-
-用法:
-    pip install -r requirements-deepfm.txt   # 依赖同 DeepFM(torch + onnx + onnxruntime)
-    python train_dfm.py
+仅接受 gen-ad-cvr-samples 生成的冻结目录。使用 train_dfm.py --help 查看门槛与版本参数。
 """
+import argparse
+import hashlib
+import io
 import json
 import os
-import sys
+import re
+import tempfile
+from datetime import datetime, timezone
+from importlib.metadata import version
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-
-HERE = os.path.dirname(os.path.abspath(__file__))
-SAMPLES = os.path.join(HERE, "ad_cvr_samples.csv")
-# 注意:导出到 recsys-ad(不是 recsys-rank)——A6 广告 CVR 模型归属广告库
-MODEL_DIR = os.path.normpath(os.path.join(HERE, "..", "..", "recsys-ad", "src", "main", "resources", "model"))
-MODEL_PATH = os.path.join(MODEL_DIR, "model_dfm_cvr.onnx")
-SCHEMA_PATH = os.path.join(MODEL_DIR, "dfm_cvr_schema.json")
-VOCAB_PATH = os.path.join(MODEL_DIR, "dfm_cvr_category_vocab.json")
 
 # 稀疏编码契约(与 Java SparseFeatureEncoder / train_deepfm.py 逐位一致)
 USER_BUCKETS = 5000
@@ -66,91 +56,6 @@ def encode_sparse(df, vocab):
     item = (df["item_id"].astype("int64") % ITEM_BUCKETS).to_numpy()
     cat = df["category"].map(lambda c: vocab.get(c, 0) if isinstance(c, str) else 0).to_numpy()
     return np.stack([user, item, cat], axis=1).astype("int64")
-
-
-def main():
-    if not os.path.exists(SAMPLES):
-        sys.exit(f"找不到 {SAMPLES};请先跑 Java 作业:--job=sim-ad-events 再 --job=gen-ad-cvr-samples")
-
-    df = pd.read_csv(SAMPLES)
-    need = DENSE_COLS + SPARSE_ORDER + ["converted", "delay_days", "elapsed_days"]
-    missing = [c for c in need if c not in df.columns]
-    if missing:
-        sys.exit(f"ad_cvr_samples.csv 缺列 {missing};请用最新 gen-ad-cvr-samples 重新生成")
-
-    converted = df["converted"].to_numpy().astype("float32")
-    naive_rate = float(converted.mean())
-    print(f"样本 {len(df)} 行 | 观测转化率(朴素,被删失低估)= {naive_rate:.4f} "
-          f"| 转化 {int(converted.sum())} / 点击 {len(df)}")
-
-    vocab = build_vocab(df["category"])
-    cat_card = len(vocab) + 1
-    cardinalities = [USER_BUCKETS, ITEM_BUCKETS, cat_card]
-    print(f"类目 vocab 大小 {len(vocab)}(+OOV);稀疏基数 = {cardinalities}")
-
-    sparse = encode_sparse(df, vocab)
-    dense = df[DENSE_COLS].to_numpy().astype("float32")
-    delay = df["delay_days"].to_numpy().astype("float32")
-    delay = np.clip(delay, 0.0, None)   # 未转化行 delay 可能是 -1,不参与转化项(乘 converted 掩掉)
-    elapsed = np.clip(df["elapsed_days"].to_numpy().astype("float32"), 0.0, None)
-
-    rng = np.random.default_rng(42)
-    is_train = rng.random(len(df)) < 0.85
-
-    torch.manual_seed(42)
-    device = torch.device("cpu")
-    model = Dfm(cardinalities, n_dense=len(DENSE_COLS), embed_dim=EMBED_DIM).to(device)
-
-    x_d = torch.from_numpy(dense)
-    x_s = torch.from_numpy(sparse)
-    y_c = torch.from_numpy(converted)
-    y_d = torch.from_numpy(delay)
-    y_e = torch.from_numpy(elapsed)
-    tr = torch.from_numpy(np.where(is_train)[0])
-    va = torch.from_numpy(np.where(~is_train)[0])
-
-    opt = torch.optim.Adam(model.parameters(), lr=1e-3, weight_decay=1e-5)
-    batch = 1024
-    best_loss, best_state, patience, bad = float("inf"), None, 4, 0
-
-    for epoch in range(1, 41):
-        model.train()
-        perm = tr[torch.randperm(len(tr))]
-        total = 0.0
-        for i in range(0, len(perm), batch):
-            idx = perm[i:i + batch]
-            opt.zero_grad()
-            cvr_logit, delay_log = model(x_d[idx], x_s[idx])
-            loss = dfm_nll(cvr_logit, delay_log, y_c[idx], y_d[idx], y_e[idx])
-            loss.backward()
-            opt.step()
-            total += loss.item() * len(idx)
-        model.eval()
-        with torch.no_grad():
-            vcl, vdl = model(x_d[va], x_s[va])
-            vloss = dfm_nll(vcl, vdl, y_c[va], y_d[va], y_e[va]).item()
-        print(f"epoch {epoch:2d} | train_nll {total / len(tr):.4f} | valid_nll {vloss:.4f}")
-        if vloss < best_loss - 1e-5:
-            best_loss, bad = vloss, 0
-            best_state = {k: v.clone() for k, v in model.state_dict().items()}
-        else:
-            bad += 1
-            if bad >= patience:
-                print(f"早停(valid_nll {patience} 轮未改善)")
-                break
-
-    if best_state is not None:
-        model.load_state_dict(best_state)
-    model.eval()
-    with torch.no_grad():
-        cl, _ = model(x_d, x_s)
-        p_hat = torch.sigmoid(cl).squeeze(1).numpy()
-    mean_phat = float(p_hat.mean())
-    print(f"\n==== 去偏自检 ====\n朴素观测转化率 = {naive_rate:.4f}(被延迟删失低估)"
-          f"\nDFM 恢复 pCVR 均值 = {mean_phat:.4f}(应 > 朴素;= 终值转化概率)")
-
-    export_onnx(model, vocab, cardinalities)
-    print(f"\n✅ 导出完成:\n  {MODEL_PATH}\n  {SCHEMA_PATH}\n  {VOCAB_PATH}")
 
 
 def dfm_nll(cvr_logit, delay_log, converted, delay, elapsed):
@@ -204,59 +109,184 @@ class CvrHead(nn.Module):
         return torch.sigmoid(cvr_logit)
 
 
-def export_onnx(model, vocab, cardinalities):
-    os.makedirs(MODEL_DIR, exist_ok=True)
-    head = CvrHead(model)
-    head.eval()
-    dummy_dense = torch.zeros(2, len(DENSE_COLS), dtype=torch.float32)
-    dummy_sparse = torch.zeros(2, len(SPARSE_ORDER), dtype=torch.int64)
-    torch.onnx.export(
-        head,
-        (dummy_dense, dummy_sparse),
-        MODEL_PATH,
-        input_names=["dense", "sparse"],
-        output_names=["pcvr"],
-        dynamic_axes={"dense": {0: "N"}, "sparse": {0: "N"}, "pcvr": {0: "N"}},
-        opset_version=17,
-    )
-    # Java onnxruntime 仅支持 IR≤9 且需单文件自包含(从 classpath 以 byte[] 加载)——同 train_deepfm.py
+MODEL = "model_dfm_cvr.onnx"
+SCHEMA = "dfm_cvr_schema.json"
+VOCAB = "dfm_cvr_category_vocab.json"
+TOLERANCE = 1e-5
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def canonical(value):
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, allow_nan=False).encode("utf-8")
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def dataset(args):
+    """使用同一份字节校验与解析，避免校验后又读到另一个版本。"""
+    directory = args.samples_dir
+    metadata = (directory / "manifest.json").read_bytes()
+    m = json.loads(metadata)
+    require(m["schemaVersion"] == 1 and m["featureOrder"] == DENSE_COLS, "错误的样本版本或特征顺序")
+    w = m["window"]
+    times = [datetime.fromisoformat(w[k].replace("Z", "+00:00")) for k in ("start", "split", "cutoff", "watermark")]
+    require(all(t.tzinfo == timezone.utc for t in times) and times[0] < times[1] < times[2]
+            and times[1] < times[3] and w["gaps"] == [] and w["zone"] and w["sourceId"] and w["snapshotId"]
+            and w["source"] in ("ad_event", "ad_event_log") and re.fullmatch("[a-f0-9]{64}", m["snapshotSha256"])
+            and type(w["horizonSeconds"]) is int and w["horizonSeconds"] > 0, "窗口或来源不可用")
+    require(args.min_per_class > 0 and np.isfinite(args.max_valid_nll) and args.epochs > 0
+            and re.fullmatch("[a-f0-9]{40,64}", args.code_revision), "必须提供有效训练门槛及代码提交")
+    policy = {"samplesManifestSha256": digest(metadata), "codeRevision": args.code_revision,
+              "codeSha256": digest(Path(__file__).read_bytes()), "minPerClass": args.min_per_class,
+              "maxValidNll": args.max_valid_nll, "epochs": args.epochs, "seed": 42}
+    # 训练审批独立绑定数据、执行代码、阈值和训练参数。合成包始终只能用于隔离校验。
+    if m["mode"] != "SYNTHETIC":
+        require(m["mode"] == "APPROVED" and m["approvalRef"].strip() and
+                digest(canonical(policy)) == os.getenv("RECSYS_CVR_APPROVED_TRAINING_SHA256"), "缺少训练审批")
+    csv = (directory / "samples.csv").read_bytes()
+    lineage = (directory / "lineage.jsonl").read_bytes()
+    require(digest(csv) == m["samplesSha256"] and digest(lineage) == m["lineageSha256"], "样本摘要不符")
+    df = pd.read_csv(io.BytesIO(csv), dtype=str, keep_default_na=False, engine="python")
+    require(list(df) == ["converted", "delay_days", "elapsed_days"] + SPARSE_ORDER + DENSE_COLS + ["split"]
+            and df.index.equals(pd.RangeIndex(len(df))) and not df.isna().any().any(), "错误的样本格式")
+    require(df.converted.isin(["0", "1"]).all() and df.split.isin(["train", "valid"]).all()
+            and df.category.str.strip().ne("").all(), "非法标签、分区或类目")
+    for name in ("user_id", "item_id"):
+        require(df[name].str.fullmatch("[1-9][0-9]{0,18}").all()
+                and all(int(x) < 2**63 for x in df[name]), "稀疏 ID 非法")
+    links = [json.loads(line) for line in lineage.splitlines()]
+    require(len(links) == len(df) <= m["sourceRows"] <= 100000 and len({x[0] for x in links}) == len(df)
+            and all(link[3] == part and link[2] and (link[1] != "") == (label == "1")
+                    for link, part, label in zip(links, df.split, df.converted)), "样本关联不符")
+    for part in ("train", "valid"):
+        labels = df.converted[df.split == part]
+        positives = int((labels == "1").sum())
+        negatives = len(labels) - positives
+        q = m["quality"]
+        require(min(positives, negatives) >= args.min_per_class and len(labels) == q[part + "Rows"]
+                and positives == q[part + "Positive"] and negatives == q[part + "Negative"], "类目数量或质量门槛未通过")
+    train = (df.split == "train").to_numpy()
+    vocab = build_vocab(df.category[train])
+    sparse = encode_sparse(df, vocab)
+    dense = df[DENSE_COLS].to_numpy(dtype=np.float64)
+    delay = df.delay_days.to_numpy(dtype=np.float64)
+    elapsed = df.elapsed_days.to_numpy(dtype=np.float64)
+    converted = df.converted.to_numpy(dtype=np.float32)
+    require(np.all(elapsed == w["horizonSeconds"] / 86400.0) and np.all(np.where(
+        converted == 1, (delay >= 0) & (delay < elapsed), delay == -1)), "非法延迟、哨兵或未成熟样本")
+    # 未转化只参加删失似然。已转化时间不允许被裁剪、下溢或舍入到窗口外。
+    delay = np.where(converted == 1, delay, 0)
+    with np.errstate(over="raise", invalid="raise"):
+        for data in (dense, delay, elapsed):
+            reduced = data.astype(np.float32)
+            require(np.isfinite(reduced).all() and not np.any((reduced == 0) & (data != 0)), "非有限或下溢特征")
+        require(np.all(delay.astype(np.float32) < elapsed.astype(np.float32)), "时间精度不足")
+    tensors = [torch.tensor(data, dtype=torch.float32) for data in (dense, converted, delay, elapsed)]
+    return m, policy, vocab, train, (tensors[0], torch.from_numpy(sparse), *tensors[1:])
+
+
+def fit(data, train, policy, cardinalities):
+    torch.manual_seed(policy["seed"])
+    torch.set_num_threads(1)
+    model = Dfm(cardinalities, n_dense=len(DENSE_COLS), embed_dim=EMBED_DIM)
+    tr, va = (torch.from_numpy(np.flatnonzero(mask)) for mask in (train, ~train))
+    opt = torch.optim.Adam(model.parameters(), lr=1e-3, weight_decay=1e-5)
+    best_loss, best_state, best_epoch = float("inf"), None, 0
+
+    def loss_at(idx):
+        dense, sparse, converted, delay, elapsed = (x[idx] for x in data)
+        cvr, rate = model(dense, sparse)
+        loss = dfm_nll(cvr, rate, converted, delay, elapsed)
+        require(all(torch.isfinite(x).all() for x in (cvr, rate, loss)), "非有限预测或损失")
+        return loss
+
+    for epoch in range(1, policy["epochs"] + 1):
+        model.train()
+        for idx in tr[torch.randperm(len(tr))].split(1024):
+            opt.zero_grad()
+            loss_at(idx).backward()
+            require(all(p.grad is not None and torch.isfinite(p.grad).all() for p in model.parameters()), "梯度异常")
+            opt.step()
+        model.eval()
+        with torch.no_grad():
+            valid = sum(loss_at(ix).item() * len(ix) for ix in va.split(1024)) / len(va)
+        if valid < best_loss - 1e-5:
+            best_loss, best_epoch = valid, epoch
+            best_state = {k: v.clone() for k, v in model.state_dict().items()}
+        elif epoch - best_epoch >= 4:
+            break
+    require(best_state is not None and best_loss <= policy["maxValidNll"], "无可发布的最佳模型")
+    model.load_state_dict(best_state)
+    return model.eval(), {"bestEpoch": best_epoch, "validNll": best_loss}
+
+
+def export_onnx(stage, model, vocab, cardinalities, data):
     import onnx
-    consolidated = onnx.load(MODEL_PATH)
-    consolidated.ir_version = 9
-    onnx.save_model(consolidated, MODEL_PATH, save_as_external_data=False)
-    data_file = MODEL_PATH + ".data"
-    if os.path.exists(data_file):
-        os.remove(data_file)
-    schema = {
-        "model": "dfm_cvr",
-        "dense_order": DENSE_COLS,
-        "sparse_order": SPARSE_ORDER,
-        "user_buckets": USER_BUCKETS,
-        "item_buckets": ITEM_BUCKETS,
-        "embed_dim": EMBED_DIM,
-        "sparse_cardinalities": cardinalities,
-        "semantic_id": False,
-    }
-    with open(SCHEMA_PATH, "w") as f:
-        json.dump(schema, f, ensure_ascii=False, indent=2)
-    with open(VOCAB_PATH, "w") as f:
-        json.dump(vocab, f, ensure_ascii=False, indent=2)
-    verify()
+    import onnxruntime as ort
+
+    head = CvrHead(model).eval()
+    # 固定样本和 Java 空特征默认值一致，验证 OOV、非零 ID 和跨运行时误差。
+    dense = torch.tensor([[0., .7, 0., .7, .7]])
+    sparse = torch.tensor([[42, 1, 0]], dtype=torch.int64)
+    path = stage / MODEL
+    torch.onnx.export(head, (dense, sparse), str(path), input_names=["dense", "sparse"], output_names=["pcvr"],
+                      dynamic_axes={name: {0: "N"} for name in ("dense", "sparse", "pcvr")},
+                      opset_version=17, **({"dynamo": False} if int(torch.__version__.split(".")[1]) >= 5 else {}))
+    graph = onnx.load(path, load_external_data=False)
+    require(all(not onnx.external_data_helper.uses_external_data(x) for x in graph.graph.initializer), "禁止外部权重")
+    graph.ir_version = 9
+    onnx.checker.check_model(graph)
+    onnx.save_model(graph, path, save_as_external_data=False)
+    options = ort.SessionOptions()
+    options.intra_op_num_threads = 1
+    session = ort.InferenceSession(path.read_bytes(), options, providers=["CPUExecutionProvider"])
+    signature = [(i.name, i.type, i.shape) for i in session.get_inputs() + session.get_outputs()]
+    require(signature == [("dense", "tensor(float)", ["N", 5]), ("sparse", "tensor(int64)", ["N", 3]),
+                          ("pcvr", "tensor(float)", ["N", 1])], "ONNX 契约不符")
+    with torch.no_grad():
+        for d, s in [(dense, sparse), (dense.repeat(3, 1), sparse.repeat(3, 1)), (data[0][:1024], data[1][:1024])]:
+            pred = session.run(["pcvr"], {"dense": d.numpy(), "sparse": s.numpy()})[0]
+            require(pred.shape == (len(d), 1) and np.all((pred >= 0) & (pred <= 1))
+                    and np.allclose(pred, head(d, s).numpy(), rtol=0, atol=TOLERANCE), "推理概率或精度错误")
+    schema = {"model": "dfm_cvr", "dense_order": DENSE_COLS, "sparse_order": SPARSE_ORDER,
+              "user_buckets": USER_BUCKETS, "item_buckets": ITEM_BUCKETS, "embed_dim": EMBED_DIM,
+              "sparse_cardinalities": cardinalities, "semantic_id": False}
+    (stage / SCHEMA).write_bytes(canonical(schema))
+    (stage / VOCAB).write_bytes(canonical(vocab))
+    return head(dense, sparse).item()
 
 
-def verify():
-    try:
-        import onnxruntime as ort
-    except Exception:
-        print("(未装 onnxruntime,跳过回读校验)")
-        return
-    sess = ort.InferenceSession(MODEL_PATH, providers=["CPUExecutionProvider"])
-    ins = {i.name: i.shape for i in sess.get_inputs()}
-    d = np.zeros((3, len(DENSE_COLS)), dtype="float32")
-    s = np.zeros((3, len(SPARSE_ORDER)), dtype="int64")
-    out = sess.run(None, {"dense": d, "sparse": s})
-    print(f"onnxruntime 回读 OK:输入={ins},输出名={[o.name for o in sess.get_outputs()]},"
-          f"输出形状={out[0].shape}")
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="训练冻结 CVR 样本并校验独立候选包")
+    parser.add_argument("--samples-dir", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--min-per-class", type=int, required=True)
+    parser.add_argument("--max-valid-nll", type=float, required=True)
+    parser.add_argument("--code-revision", required=True)
+    parser.add_argument("--epochs", type=int, default=40)
+    args = parser.parse_args(argv)
+    require(not args.output.exists() and not args.output.is_symlink(), "禁止覆盖制品版本")
+    m, policy, vocab, train, data = dataset(args)
+    cardinalities = [USER_BUCKETS, ITEM_BUCKETS, len(vocab) + 1]
+    model, metrics = fit(data, train, policy, cardinalities)
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=args.output.parent) as folder:
+        stage = Path(folder)
+        probe = export_onnx(stage, model, vocab, cardinalities, data)
+        manifest = {"schemaVersion": 1, "mode": m["mode"], "dataset": m, "training": policy, "metrics": metrics,
+                    "probe": probe, "tolerance": TOLERANCE,
+                    "dependencies": {n: version(n) for n in ("torch", "numpy", "pandas", "onnx", "onnxruntime")},
+                    "files": {name: digest((stage / name).read_bytes()) for name in (MODEL, SCHEMA, VOCAB)}}
+        content = canonical(manifest)
+        (stage / "manifest.json").write_bytes(content)
+        stage.rename(args.output)
+    print(f'{m["mode"]} 已通过 Python 校验，待 Java 隔离验收，清单 SHA-256 {digest(content)}')
 
 
 if __name__ == "__main__":

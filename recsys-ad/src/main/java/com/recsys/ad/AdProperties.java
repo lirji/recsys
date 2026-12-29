@@ -60,6 +60,13 @@ public class AdProperties {
      */
     public static class Cvr {
         private boolean enabled = false;
+        private String manifestPath = "classpath:model/dfm_cvr_manifest.json";
+        private String manifestSha256 = "";
+        public String getManifestPath() { return manifestPath; }
+        public void setManifestPath(String path) { manifestPath = path; }
+        public String getManifestSha256() { return manifestSha256; }
+        public void setManifestSha256(String pin) { manifestSha256 = pin; }
+
         private String modelPath = "classpath:model/model_dfm_cvr.onnx";
         private String schemaPath = "classpath:model/dfm_cvr_schema.json";
         private String vocabPath = "classpath:model/dfm_cvr_category_vocab.json";

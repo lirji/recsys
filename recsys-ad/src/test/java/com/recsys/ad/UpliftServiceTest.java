@@ -48,6 +48,8 @@ class UpliftServiceTest {
     void scoringSwitchKeepsBaselinePathUntouched() {
         AdProperties props = new AdProperties();
         UpliftService service = new UpliftService(props, new RelevanceGate(props));
+        service.load();
+        org.junit.jupiter.api.Assertions.assertFalse(service.isReady());
         assertTrue(service.estimate(1L, List.of(
                 new AdCandidate(1L, 1L, 1L, 0L, 1.0, AdChannel.HOT_AD, 1.0, 1.0)),
                 Map.of(), Map.of()).isEmpty());

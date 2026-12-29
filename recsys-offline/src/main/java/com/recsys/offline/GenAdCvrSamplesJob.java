@@ -29,7 +29,9 @@ import java.util.Random;
 import java.util.Set;
 
 /**
- * 作业 gen-ad-cvr-samples:为 A6 延迟反馈 DFM({@code train_dfm.py})造**带删失标签**的广告点击 CVR 样本。
+ * 作业 gen-ad-cvr-samples。传入 --cvr-snapshot、--cvr-snapshot-sha256 和 --cvr-output 后，
+ * {@link FrozenAdCvrSamples} 核对冻结来源并生成 train_dfm.py 接受的完整数据目录。
+ * 以下旧 CSV 行为仅供历史诊断，不能训练或发布模型。
  *
  * <p>每条 {@code ad_event} 的 CLICK 是一个样本:上下文 = 该点击的 (user, ad.item_id) 特征;标签 = 是否
  * **已到达**转化 + 延迟。DFM 需要的删失信号:
@@ -59,6 +61,14 @@ public class GenAdCvrSamplesJob implements OfflineJob {
     private final FeatureService featureService;
     private final ContentService contentService;
 
+    private FrozenAdCvrSamples frozen;
+
+    /** 训练路径必须绑定主库的只读一致快照。 */
+    @org.springframework.beans.factory.annotation.Autowired
+    void bindSnapshot(FrozenAdCvrSamples frozen) {
+        this.frozen = frozen;
+    }
+
     /** 两路Mapper分别沿原主库与逻辑分片源读取，特征服务边界不变。 */
     public GenAdCvrSamplesJob(AdCvrInputMapper events, AdItemMapper ads,
                               FeatureService featureService, ContentService contentService) {
@@ -74,10 +84,15 @@ public class GenAdCvrSamplesJob implements OfflineJob {
         return "gen-ad-cvr-samples";
     }
 
-    /** 先读取原删失输入，再按既有特征和随机切分口径写出样本。 */
+    /** 传入任一快照选项即启用严格路径，参数缺失不能降级到旧 CSV。 */
     @Override
     public void run(ApplicationArguments args) throws Exception {
         AdEventSource source = AdEventQuery.source(args);
+        if (args.getOptionNames().stream().anyMatch(key -> key.startsWith("cvr-"))) {
+            frozen.generate(args, source);
+            return;
+        }
+        log.warn("旧 CSV 仅兼容历史诊断，训练请提供 --cvr-snapshot、--cvr-snapshot-sha256 和 --cvr-output");
         int days = JobArguments.integer(args, "days", 30);
         long seed = JobArguments.integer(args, "seed", 42);
 

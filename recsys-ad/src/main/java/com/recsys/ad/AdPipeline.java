@@ -62,6 +62,8 @@ public class AdPipeline {
     private final CreativeSelector creativeSelector;
     private final AudienceTargeting audienceTargeting;
     private final GuaranteedDeliveryService guaranteedDelivery;
+    @org.springframework.beans.factory.annotation.Value("${spring.application.name:unknown}")
+    private String supplier = "unknown";
     private final DfmCvrService dfmCvrService;
     private final UpliftService upliftService;
     private final UpliftAssignmentService upliftAssignmentService;
@@ -114,7 +116,7 @@ public class AdPipeline {
                 new AdRecallContext(query, userId, props.getRecall().getKw(), List.of()))));
         if (candidates.isEmpty()) return List.of();
         Set<Long> ids = candidates.stream().map(AdCandidate::adId).collect(Collectors.toSet());
-        var quotes = biddingService.auctionSandboxCpm(candidates, score(userId, candidates, scene).pctr(),
+        var quotes = biddingService.auctionSandboxCpm(candidates, score(userId, candidates, scene, true).pctr(),
                 catalogReader.ocpcParams(ids), catalogReader.titles(ids), props.getCalibModel(), slots, reserve);
         var creativeAds = applyDco(quotes.stream().map(BiddingService.QuotedAd::ad).toList());
         var result = new ArrayList<BiddingService.QuotedAd>();
@@ -133,7 +135,7 @@ public class AdPipeline {
                 new AdRecallContext(query, userId, props.getRecall().getKw(), List.of()))));
         if (candidates.isEmpty()) return List.of();
         Set<Long> ids = candidates.stream().map(AdCandidate::adId).collect(Collectors.toSet());
-        var scores = score(userId, candidates, scene);
+        var scores = score(userId, candidates, scene, true);
         var quotes = biddingService.auctionSandboxClick(candidates, scores.pctr(), scores.pcvr(),
                 catalogReader.ocpcParams(ids), catalogReader.titles(ids), props.getCalibModel(), slots, reserve);
         var creativeAds = applyDco(quotes.stream().map(BiddingService.ClickQuotedAd::ad).toList());
@@ -151,7 +153,7 @@ public class AdPipeline {
                 new AdRecallContext(query, userId, props.getRecall().getKw(), List.of()))));
         if (candidates.isEmpty()) return List.of();
         Set<Long> ids = candidates.stream().map(AdCandidate::adId).collect(Collectors.toSet());
-        var scores = score(userId, candidates, scene);
+        var scores = score(userId, candidates, scene, true);
         var quotes = biddingService.auctionSandboxConversion(candidates, scores.pctr(), scores.pcvr(),
                 catalogReader.ocpcParams(ids), catalogReader.titles(ids), props.getCalibModel(), slots, reserve);
         var creativeAds = applyDco(quotes.stream().map(BiddingService.ConversionQuotedAd::ad).toList());
@@ -199,9 +201,16 @@ public class AdPipeline {
             }
 
             // 5. pCTR/pCVR:复用排序模型对候选广告关联 item 打分(同推荐口径;pCVR 仅 mmoe/din 给出)
-            RankScores rankScores = score(userId, candidates, scene);
+            RankScores rankScores = score(userId, candidates, scene, false);
             Map<Long, UpliftEstimate> uplift = upliftService.estimate(
                     userId, candidates, rankScores.pctr(), rankScores.pcvr());
+
+            for (AdCandidate candidate : candidates) {
+                String mode = !props.getUplift().isScoringEnabled() ? "disabled"
+                        : !upliftService.isReady() ? "unavailable"
+                        : uplift.containsKey(candidate.adId()) ? "used" : "missing_score";
+                meterRegistry.counter("recsys.ad.uplift.candidate", "mode", mode).increment();
+            }
 
             // 标题 + oCPC 参数批量加载
             Set<Long> adIds = new LinkedHashSet<>();
@@ -372,7 +381,7 @@ public class AdPipeline {
     }
 
     /** 复用 RankRouter 给候选广告关联 item 打分,得 itemId → 原始 pCTR + pCVR(A6 DFM 去偏 pCVR 可覆盖)。 */
-    private RankScores score(long userId, List<AdCandidate> candidates, String scene) {
+    private RankScores score(long userId, List<AdCandidate> candidates, String scene, boolean sandbox) {
         Set<Long> itemIds = new LinkedHashSet<>();
         for (AdCandidate c : candidates) {
             itemIds.add(c.itemId());
@@ -387,8 +396,22 @@ public class AdPipeline {
                 pcvr.put(ri.itemId(), snap.get("pCVR"));
             }
         }
-        if (props.getCvr().isEnabled() && dfmCvrService.isReady()) {
-            pcvr.putAll(dfmCvrService.pcvr(userId, new ArrayList<>(itemIds)));
+        boolean enabled = props.getCvr().isEnabled();
+        boolean ready = enabled && dfmCvrService.isReady();
+        Map<Long, Double> dfm = ready ? dfmCvrService.pcvr(userId, new ArrayList<>(itemIds)) : Map.of();
+        // 以进入竞价前实际采用的候选分数计数，重复 item 仍分别对应不同广告。
+        for (AdCandidate candidate : candidates) {
+            long item = candidate.itemId();
+            Double value = dfm.get(item);
+            boolean accepted = value != null && value >= 0 && value <= 1;
+            if (accepted) pcvr.put(item, value);
+            String source = accepted ? "dfm" : pcvr.containsKey(item) ? "rank" : "default";
+            String reason = accepted ? "none" : !enabled ? "disabled" : !ready ? "unavailable" : "missing_score";
+            meterRegistry.counter("recsys.ad.cvr.candidate", "source", source, "reason", reason,
+                    "scope", sandbox ? "sandbox" : "search", "supplier", supplier,
+                    "bundle", ready ? java.util.Objects.toString(dfmCvrService.version(), "none") : "none",
+                    "collection", Boolean.toString(props.getUplift().isCollectionEnabled()),
+                    "uplift", Boolean.toString(props.getUplift().isScoringEnabled())).increment();
         }
         return new RankScores(pctr, pcvr);
     }

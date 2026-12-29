@@ -55,19 +55,24 @@ public final class SparseFeatureEncoder {
      * 任一资源缺失或字段不全都会抛异常,由 DeepFmRankService 捕获并回退规则排序。
      */
     public static SparseFeatureEncoder load(String schemaPath, String vocabPath) throws Exception {
+        return fromBytes(readBytes(schemaPath), readBytes(vocabPath));
+    }
+
+    /** 直接解析已校验的同一份内容，避免按路径二次读取期间混版。 */
+    public static SparseFeatureEncoder fromBytes(byte[] schemaBytes, byte[] vocabBytes) throws Exception {
         ObjectMapper mapper = new ObjectMapper();
-        JsonNode schema = mapper.readTree(readBytes(schemaPath));
+        JsonNode schema = mapper.readTree(schemaBytes);
         int userBuckets = required(schema, "user_buckets").asInt();
         int itemBuckets = required(schema, "item_buckets").asInt();
 
-        JsonNode vocabNode = mapper.readTree(readBytes(vocabPath));
+        JsonNode vocabNode = mapper.readTree(vocabBytes);
         Map<String, Integer> vocab = new HashMap<>();
         for (Iterator<Map.Entry<String, JsonNode>> it = vocabNode.fields(); it.hasNext(); ) {
             Map.Entry<String, JsonNode> e = it.next();
             vocab.put(e.getKey(), e.getValue().asInt());
         }
         if (vocab.isEmpty()) {
-            throw new IllegalStateException("category_vocab.json 为空: " + vocabPath);
+            throw new IllegalStateException("category_vocab.json 为空");
         }
 
         // 可选:语义 ID 稀疏特征(schema.semantic_id=true 且给出 semantic_id_map 路径)

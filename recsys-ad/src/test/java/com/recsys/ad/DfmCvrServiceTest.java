@@ -4,7 +4,12 @@ import com.recsys.common.feature.FeatureService;
 import com.recsys.content.ContentService;
 import org.junit.jupiter.api.Test;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.util.HexFormat;
 import java.util.List;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -16,11 +21,7 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-/**
- * {@link DfmCvrService} 在线打分路单测(A6)——加载打包进 classpath 的 DFM ad-CVR ONNX
- * (由 train_dfm.py 导出),mock 特征服务,验证:模型就绪、pCVR∈[0,1]、缺模型零降级。
- * 覆盖 Java 侧 onnxruntime 加载 + dense/sparse 编码 + 单输出提取(train_dfm.py 的 IR9 导出的在线契约)。
- */
+/** 隔离验证候选包、固定样本误差和失败回退。无外部制品时仍验证关闭和缺件行为。 */
 class DfmCvrServiceTest {
 
     private DfmCvrService service(AdProperties props) {
@@ -34,23 +35,49 @@ class DfmCvrServiceTest {
         return svc;
     }
 
+    @Test void disabledNeverActivatesClasspathModel() {
+        var service = service(new AdProperties());
+        assertFalse(service.isReady());
+        assertTrue(service.pcvr(42, List.of(1L)).isEmpty());
+    }
+
+    /** 通过隔离训练脚本传入候选目录。固定摘要下逐项验证缺件、混版和合成包上线阻断。 */
     @Test
-    void readyAndScoresInRange() {
-        // 默认 Cvr 路径指向 classpath:model/model_dfm_cvr.onnx(打包资源)。
-        // 该 .onnx 走 gitignore(由 train_dfm.py 产出),纯净检出/CI 无此文件 → 跳过(不判失败)。
-        DfmCvrService svc = service(new AdProperties());
-        org.junit.jupiter.api.Assumptions.assumeTrue(svc.isReady(),
-                "跳过:需先跑 train_dfm.py 产出 model_dfm_cvr.onnx(gitignore,CI/纯净检出无此模型)");
-        Map<Long, Double> out = svc.pcvr(42L, List.of(1L, 2L, 3L));
-        assertEquals(3, out.size(), "每个候选 item 一个 pCVR");
-        for (double v : out.values()) {
-            assertTrue(v >= 0.0 && v <= 1.0, "pCVR 必须∈[0,1]: " + v);
+    @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named = "dfm.test.bundle", matches = ".+")
+    void isolatedCandidateProbeAndDeploymentGate() throws Exception {
+        Path directory = Path.of(System.getProperty("dfm.test.bundle"));
+        var props = new AdProperties();
+        var cfg = props.getCvr();
+        cfg.setEnabled(true);
+        Path manifest = directory.resolve("manifest.json");
+        cfg.setManifestPath(manifest.toString());
+        cfg.setManifestSha256(HexFormat.of().formatHex(
+                MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(manifest))));
+        cfg.setModelPath(directory.resolve("model_dfm_cvr.onnx").toString());
+        cfg.setSchemaPath(directory.resolve("dfm_cvr_schema.json").toString());
+        cfg.setVocabPath(directory.resolve("dfm_cvr_category_vocab.json").toString());
+        DfmCvrService.verifyCandidate(cfg);
+        if (new com.fasterxml.jackson.databind.ObjectMapper().readTree(manifest.toFile()).path("mode").asText().equals("SYNTHETIC")) {
+            assertFalse(service(props).isReady());
+        } else {
+            var approved = service(props);
+            try {
+                assertTrue(approved.isReady());
+                assertEquals(3, approved.pcvr(42, List.of(1L, 2L, 3L)).size());
+            } finally {
+                approved.close();
+            }
         }
+        cfg.setVocabPath(cfg.getSchemaPath());
+        assertThrows(IllegalStateException.class, () -> DfmCvrService.verifyCandidate(cfg));
+        cfg.setManifestSha256("0".repeat(64));
+        assertThrows(IllegalStateException.class, () -> DfmCvrService.verifyCandidate(cfg));
     }
 
     @Test
     void degradation_missingModel_notReady_emptyMap() {
         AdProperties props = new AdProperties();
+        props.getCvr().setEnabled(true);
         props.getCvr().setModelPath("classpath:model/__nonexistent_dfm__.onnx");
         DfmCvrService svc = service(props);
         assertFalse(svc.isReady(), "模型缺失 → 未就绪");

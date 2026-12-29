@@ -1,7 +1,14 @@
 package com.recsys.ad;
 
 import ai.onnxruntime.OnnxTensor;
-import ai.onnxruntime.OnnxValue;
+import ai.onnxruntime.OnnxJavaType;
+import ai.onnxruntime.TensorInfo;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.security.MessageDigest;
+import java.util.Arrays;
+import java.util.HexFormat;
+import java.util.Set;
 import ai.onnxruntime.OrtEnvironment;
 import ai.onnxruntime.OrtSession;
 import com.recsys.common.feature.FeatureService;
@@ -35,7 +42,7 @@ import java.util.Map;
  *
  * <p>恒装配、{@link #isReady()} 门控:模型/编码器缺失或加载失败 → 未就绪,{@link #pcvr} 返回空 map,
  * 由 {@code SearchAdsOrchestrator} 保留复用头的 pCVR(优雅降级,架构硬约束:模型失败绝不让请求挂掉)。
- * 是否启用由编排层读 {@code recsys.ad.cvr.enabled} 决定;本服务只负责"能不能打分"。
+ * 关闭时跳过装载，启用时必须由发布配置独立指定已通过隔离校验的清单摘要。
  */
 @Service
 @EnableConfigurationProperties(AdProperties.class)
@@ -60,26 +67,101 @@ public class DfmCvrService {
         this.props = props;
     }
 
+    private String version = "none";
+
     @PostConstruct
     void load() {
+        var cfg = props.getCvr();
+        log.info("广告模型配置 dfm={} upliftCollection={} upliftScoring={}", cfg.isEnabled(),
+                props.getUplift().isCollectionEnabled(), props.getUplift().isScoringEnabled());
+        if (!cfg.isEnabled()) return;
         try {
-            AdProperties.Cvr cfg = props.getCvr();
-            encoder = SparseFeatureEncoder.load(cfg.getSchemaPath(), cfg.getVocabPath());
-            byte[] model = readModel(cfg.getModelPath());
-            env = OrtEnvironment.getEnvironment();
-            session = env.createSession(model, new OrtSession.SessionOptions());
+            verify(cfg, true);
             ready = true;
-            log.info("DFM ad-CVR 模型加载成功:{};输入={};稠密维度={},类目 vocab={}",
-                    cfg.getModelPath(), session.getInputNames(),
-                    FeatureAssembler.dim(), encoder.categoryVocabSize());
-        } catch (Throwable t) {
-            ready = false;
-            log.warn("DFM ad-CVR 模型加载失败,pCVR 将退回复用 MMoE 头:{}", t.toString());
+            log.info("DFM ad-CVR 校验通过，版本 {}", version);
+        } catch (Exception | LinkageError failure) {
+            close();
+            log.warn("DFM ad-CVR 装载失败，回退原评分，阻断放量，原因 {}", failure.getClass().getSimpleName());
         }
     }
 
+    /** 仅做隔离校验。不会将合成包设为在线就绪，也不会连接特征服务。 */
+    static void verifyCandidate(AdProperties.Cvr cfg) throws Exception {
+        DfmCvrService candidate = new DfmCvrService(null, null, new AdProperties());
+        try {
+            candidate.verify(cfg, false);
+        } finally {
+            candidate.close();
+        }
+    }
+
+    private void verify(AdProperties.Cvr cfg, boolean online) throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+        byte[] manifest = checked(cfg.getManifestPath(), cfg.getManifestSha256());
+        JsonNode m = mapper.readTree(manifest);
+        check(m.path("schemaVersion").asInt() == 1 && m.path("tolerance").asDouble(-1) == 1e-5);
+        String mode = m.path("mode").asText();
+        check(mode.equals(m.path("dataset").path("mode").asText()));
+        check(("APPROVED".equals(mode) && !m.path("dataset").path("approvalRef").asText().isBlank())
+                || (!online && "SYNTHETIC".equals(mode)));
+        JsonNode files = m.path("files");
+        byte[] schema = checked(cfg.getSchemaPath(), files.path("dfm_cvr_schema.json").asText());
+        byte[] vocab = checked(cfg.getVocabPath(), files.path("dfm_cvr_category_vocab.json").asText());
+        byte[] model = checked(cfg.getModelPath(), files.path("model_dfm_cvr.onnx").asText());
+        JsonNode contract = mapper.readTree(schema);
+        check("dfm_cvr".equals(contract.path("model").asText()) && !contract.path("semantic_id").asBoolean(true)
+                && contract.path("dense_order").equals(mapper.valueToTree(FeatureAssembler.FEATURE_ORDER))
+                && contract.path("sparse_order").equals(mapper.valueToTree(List.of("user_id", "item_id", "category")))
+                && contract.path("user_buckets").asInt() == 5000 && contract.path("item_buckets").asInt() == 20000);
+        encoder = SparseFeatureEncoder.fromBytes(schema, vocab);
+        check(encoder.width() == 3 && contract.path("sparse_cardinalities").equals(
+                mapper.valueToTree(List.of(5000, 20000, encoder.categoryVocabSize() + 1))));
+        env = OrtEnvironment.getEnvironment();
+        try (var options = new OrtSession.SessionOptions()) {
+            session = env.createSession(model, options);
+        }
+        check(session.getInputNames().equals(Set.of(DENSE_INPUT, SPARSE_INPUT))
+                && session.getOutputNames().equals(Set.of("pcvr")));
+        tensor((TensorInfo)session.getInputInfo().get(DENSE_INPUT).getInfo(), OnnxJavaType.FLOAT, 5);
+        tensor((TensorInfo)session.getInputInfo().get(SPARSE_INPUT).getInfo(), OnnxJavaType.INT64, 3);
+        tensor((TensorInfo)session.getOutputInfo().get("pcvr").getInfo(), OnnxJavaType.FLOAT, 1);
+        double[] defaults = FeatureAssembler.assemble(Map.of(), Map.of(), null, encoder.denseOrder());
+        double expected = m.path("probe").asDouble(-1);
+        check(expected >= 0 && expected <= 1);
+        for (int n : List.of(1, 3)) {
+            float[][] dense = new float[n][5];
+            long[][] sparse = new long[n][3];
+            for (int i = 0; i < n; i++) {
+                for (int j = 0; j < defaults.length; j++) dense[i][j] = (float) defaults[j];
+                sparse[i] = encoder.encode(42, 1, null);
+            }
+            for (float actual : predict(dense, sparse)) check(Math.abs(actual - expected) <= 1e-5);
+        }
+        version = cfg.getManifestSha256();
+    }
+
+    private static void tensor(TensorInfo info, OnnxJavaType type, int width) {
+        check(info.type == type && Arrays.equals(info.getShape(), new long[]{-1, width}));
+    }
+
+    private static byte[] checked(String path, String expected) throws Exception {
+        check(expected != null && expected.matches("[a-f0-9]{64}"));
+        byte[] data = readModel(path);
+        check(expected.equals(HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(data))));
+        return data;
+    }
+
+    private static void check(boolean ok) {
+        if (!ok) throw new IllegalStateException("DFM 包校验未通过");
+    }
+
+    /** 热更新了候选清单后应重新启动验证，禁止继续以新版本名使用旧模型。 */
     public boolean isReady() {
-        return ready;
+        return ready && props.getCvr().isEnabled() && version.equals(props.getCvr().getManifestSha256());
+    }
+
+    String version() {
+        return version;
     }
 
     /**
@@ -90,7 +172,7 @@ public class DfmCvrService {
      * @return itemId → pCVR
      */
     public Map<Long, Double> pcvr(long userId, List<Long> itemIds) {
-        if (!ready || itemIds == null || itemIds.isEmpty()) {
+        if (!isReady() || itemIds == null || itemIds.isEmpty()) {
             return Map.of();
         }
         try {
@@ -110,6 +192,7 @@ public class DfmCvrService {
                 double[] f = FeatureAssembler.assemble(userFeat, itemFeats.getOrDefault(itemId, Map.of()), cat, denseOrder);
                 for (int d = 0; d < dim; d++) {
                     dense[i][d] = (float) f[d];
+                    check(Float.isFinite(dense[i][d]));
                 }
                 sparse[i] = encoder.encode(userId, itemId, cat);
             }
@@ -126,7 +209,7 @@ public class DfmCvrService {
         }
     }
 
-    /** 双输入批量推理,返回 pCVR;DFM CVR 头输出形如 [N,1] 或 [N]。 */
+    /** 双输入批量推理,返回 pCVR;DFM CVR 头输出必须是 [N,1]。 */
     private float[] predict(float[][] dense, long[][] sparse) throws Exception {
         Map<String, OnnxTensor> inputs = new HashMap<>();
         try (OnnxTensor d = OnnxTensor.createTensor(env, dense);
@@ -134,20 +217,14 @@ public class DfmCvrService {
             inputs.put(DENSE_INPUT, d);
             inputs.put(SPARSE_INPUT, s);
             try (OrtSession.Result result = session.run(inputs)) {
-                for (Map.Entry<String, OnnxValue> e : result) {
-                    Object v = e.getValue().getValue();
-                    if (v instanceof float[][] p) {
-                        float[] out = new float[p.length];
-                        for (int i = 0; i < p.length; i++) {
-                            out[i] = p[i][p[i].length - 1];
-                        }
-                        return out;
-                    }
-                    if (v instanceof float[] p1) {
-                        return p1;
-                    }
+                float[][] p = (float[][]) result.get("pcvr").orElseThrow().getValue();
+                check(p.length == dense.length);
+                float[] out = new float[p.length];
+                for (int i = 0; i < p.length; i++) {
+                    check(p[i].length == 1 && p[i][0] >= 0 && p[i][0] <= 1);
+                    out[i] = p[i][0];
                 }
-                throw new IllegalStateException("DFM CVR 输出无可用浮点张量");
+                return out;
             }
         }
     }
@@ -167,6 +244,7 @@ public class DfmCvrService {
 
     @PreDestroy
     void close() {
+        ready = false;
         try {
             if (session != null) {
                 session.close();

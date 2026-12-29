@@ -1,0 +1,126 @@
+package com.recsys.offline;
+
+import com.fasterxml.jackson.databind.*;
+import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import com.recsys.common.error.PublicErrorException;
+import com.recsys.offline.FrozenAdCvrSamples.*;
+import com.recsys.offline.persistence.mapper.primary.AdCvrInputMapper;
+import com.recsys.offline.persistence.model.AdEventSource;
+import com.recsys.persistence.spring.SpringSqlSessions;
+import com.recsys.rank.FeatureAssembler;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.mybatis.spring.SqlSessionTemplate;
+import org.springframework.boot.DefaultApplicationArguments;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.testcontainers.containers.PostgreSQLContainer;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.utility.DockerImageName;
+import org.testcontainers.utility.MountableFile;
+
+import java.nio.file.*;
+import java.security.MessageDigest;
+import java.time.*;
+import java.util.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+/** V21 使用真实建表脚本、两个物理库和两张来源表，强制同刻归因跨页。 */
+@Testcontainers
+class FrozenAdCvrPostgresTest {
+    @Container static final PostgreSQLContainer<?> DB = new PostgreSQLContainer<>(
+            DockerImageName.parse("pgvector/pgvector:pg16").asCompatibleSubstituteFor("postgres"));
+    @TempDir Path dir;
+    private static final Instant BASE = Instant.parse("2026-01-01T00:00:00Z");
+    private final ObjectMapper json = new ObjectMapper().registerModule(new JavaTimeModule())
+            .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
+
+    private Row row(long id, long second, long user, String request, boolean click) {
+        Instant at = BASE.plusSeconds(second);
+        Feature feature = new Feature("v1", BASE, id == 13 ? at.plusSeconds(1) : at,
+                1, user == 7 ? "valid-only" : "a,b", List.of(.1, .2, .3, .4, .5));
+        return new Row(id, click ? "CLICK" : "CONVERSION", request, user, 9L, at,
+                id == 17 ? BASE.plusSeconds(100) : id == 19 ? BASE.plusSeconds(201) : at, click ? feature : null);
+    }
+
+    private void script(String name) throws Exception {
+        DB.copyFileToContainer(MountableFile.forHostPath(Path.of("sql", name).toAbsolutePath()), "/tmp/setup.sql");
+        var r = DB.execInContainer("psql", "-v", "ON_ERROR_STOP=1", "-U", DB.getUsername(), "-d",
+                DB.getDatabaseName(), "-f", "/tmp/setup.sql");
+        assertEquals(0, r.getExitCode(), r.getStderr());
+    }
+
+    private DefaultApplicationArguments args(AdEventSource source, List<Row> rows, String target, String mode) throws Exception {
+        Window window = new Window(source.code(), "fixture", "v1", "+08:00", BASE, BASE.plusSeconds(100),
+                BASE.plusSeconds(200), BASE.plusSeconds(190), 10, List.of());
+        Path file = dir.resolve(target + ".json");
+        json.writeValue(file.toFile(), new Snapshot(1, mode, "test", window, FeatureAssembler.FEATURE_ORDER, rows));
+        String hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file)));
+        return new DefaultApplicationArguments("--cvr-snapshot=" + file, "--cvr-snapshot-sha256=" + hash,
+                "--cvr-output=" + dir.resolve(target), "--cvr-batch=2");
+    }
+
+    @Test void sourceParityMaturityAndSnapshotBinding() throws Exception {
+        var ds = new DriverManagerDataSource(DB.getJdbcUrl(), DB.getUsername(), DB.getPassword());
+        var jdbc = new JdbcTemplate(ds);
+        jdbc.execute("CREATE EXTENSION vector; CREATE TABLE item(item_id BIGINT PRIMARY KEY)");
+        script("02_ad_schema.sql");
+        script("04b_ds1_bootstrap.sql");
+        script("14_ad_event_log.sql");
+        DB.copyFileToContainer(MountableFile.forHostPath(Path.of("../scripts/check-cvr-shard.sql").toAbsolutePath()),
+                "/tmp/check-cvr-shard.sql");
+        for (String database : List.of(DB.getDatabaseName(), "recsys_ds1")) {
+            var audit = DB.execInContainer("psql", "-U", DB.getUsername(), "-d", database, "-f", "/tmp/check-cvr-shard.sql");
+            assertEquals(0, audit.getExitCode(), audit.getStderr());
+            assertTrue(audit.getStdout().contains("matches bootstrap contract"));
+        }
+        jdbc.execute("ALTER TABLE ad_creative DROP COLUMN review_status");
+        assertNotEquals(0, DB.execInContainer("psql", "-U", DB.getUsername(), "-d", DB.getDatabaseName(),
+                "-f", "/tmp/check-cvr-shard.sql").getExitCode());
+        var mapper = new SqlSessionTemplate(SpringSqlSessions.create(ds,
+                "classpath*:mapper/offline/primary/**/*.xml")).getMapper(AdCvrInputMapper.class);
+        var job = new FrozenAdCvrSamples(ds, mapper);
+        var rows = List.of(row(2, 1, 3, "x", false), row(3, 2, 3, "x", true),
+                row(4, 2, 3, "x", true), row(5, 2, 3, "x", false), row(6, 3, 3, "x", false),
+                row(7, 2, 4, "x", true), row(8, 12, 4, "x", false), row(9, 91, 5, "y", true),
+                row(10, 100, 7, "z", true), row(19, 100, 7, "z", false), row(11, 101, 7, "z", false), row(12, 120, 7, "z", true),
+                row(13, 130, 8, "z", true), row(14, 181, 9, "z", true),
+                row(15, 99, 2, "x", true), row(16, 100, 2, "x", true),
+                row(17, 88, 3, "late", true), row(18, 70, 0, "missing", true));
+        for (var source : AdEventSource.values()) {
+            String table = source.code();
+            for (var r : rows) {
+                jdbc.update("INSERT INTO " + table + "(id,event_type,request_id,user_id,ad_id,ts) VALUES (?,?,?,?,?,?)",
+                        r.id(), r.kind(), r.requestId(), r.userId(), r.adId(), LocalDateTime.ofInstant(r.at(), ZoneOffset.ofHours(8)));
+            }
+            jdbc.update("INSERT INTO " + table + "(id,event_type,ts) VALUES (100,'CLICK','2026-01-02')");
+            var run = args(source, rows, table, "SYNTHETIC");
+            job.generate(run, source);
+            assertThrows(PublicErrorException.class, () -> job.generate(run, source));
+            job.generate(args(source, rows, table + "2", "SYNTHETIC"), source);
+            var q = json.readTree(FrozenAdCvrSamples.quality(dir.resolve(table)));
+            assertEquals(3, q.get("trainRows").asInt());
+            assertEquals(2, q.get("validRows").asInt());
+            for (String key : List.of("noPriorClick","outsideWindow","extraConversion","trainCensored","validCensored",
+                    "invalidIdentity","late","lateConversion","unavailableFeature","validPositive","trainPositive")) assertEquals(1, q.get(key).asInt(), key);
+            assertEquals(2, q.get("crossing").asInt());
+            assertTrue(Files.readString(dir.resolve(table + "/lineage.jsonl")).contains("[4,5,"));
+            for (String name : List.of("samples.csv", "lineage.jsonl", "manifest.json"))
+                assertEquals(-1, Files.mismatch(dir.resolve(table + "/" + name), dir.resolve(table + "2/" + name)));
+            assertThrows(PublicErrorException.class, () -> job.generate(args(source, rows, "unapproved", "APPROVED"), source));
+            jdbc.update("INSERT INTO " + table + "(id,event_type,ts) VALUES (1,'CLICK','2026-01-01 08:00:01')");
+            assertThrows(PublicErrorException.class, () -> job.generate(args(source, rows, "late", "SYNTHETIC"), source));
+            assertFalse(Files.exists(dir.resolve("late")));
+            jdbc.update("UPDATE " + table + " SET ts=NULL WHERE id=1");
+            assertThrows(PublicErrorException.class, () -> job.generate(args(source, rows, "null-time", "SYNTHETIC"), source));
+        }
+        for (String name : List.of("samples.csv", "lineage.jsonl"))
+            assertEquals(-1, Files.mismatch(dir.resolve("ad_event/" + name), dir.resolve("ad_event_log/" + name)));
+        if (System.getProperty("cvr.test.samples") != null) {
+            Path output = Files.createDirectory(Path.of(System.getProperty("cvr.test.samples")));
+            for (String name : List.of("samples.csv", "lineage.jsonl", "manifest.json"))
+                Files.copy(dir.resolve("ad_event/" + name), output.resolve(name));
+        }
+    }
+}

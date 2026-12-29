@@ -33,4 +33,24 @@
         WHERE event_type='CLICK'
         <if test="days &gt; 0">AND ts&gt;=now()-#{days}*interval '1 day'</if>
     </select>
+    <resultMap id="event" type="com.recsys.offline.persistence.mapper.primary.AdCvrInputMapper$Event">
+        <constructor>
+            <arg name="id" column="id" javaType="_long"/>
+            <arg name="kind" column="event_type" javaType="java.lang.String"/>
+            <arg name="requestId" column="request_id" javaType="java.lang.String"/>
+            <arg name="userId" column="user_id" javaType="java.lang.Long"/>
+            <arg name="adId" column="ad_id" javaType="java.lang.Long"/>
+            <arg name="ts" column="ts" javaType="java.time.LocalDateTime"/>
+        </constructor>
+    </resultMap>
+    <select id="hasUndated" resultType="boolean" useCache="false">
+        SELECT EXISTS(SELECT 1 FROM <include refid="sourceTable"/>
+                      WHERE event_type IN ('CLICK','CONVERSION') AND ts IS NULL)
+    </select>
+    <select id="page" resultMap="event" useCache="false">
+        SELECT id,event_type,request_id,user_id,ad_id,ts FROM <include refid="sourceTable"/>
+        WHERE event_type IN ('CLICK','CONVERSION') AND ts &gt;= #{start} AND ts &lt; #{end}
+        <if test="cursor != null">AND (ts,id) &gt; (#{cursor.ts},#{cursor.id})</if>
+        ORDER BY ts,id LIMIT #{limit}
+    </select>
 </mapper>

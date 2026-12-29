@@ -40,6 +40,11 @@ public class UpliftService {
 
     @PostConstruct
     void load() {
+        // 采集独立于评分。评分关闭时不探测可选模型，也不把未启用误报为故障。
+        if (!props.getUplift().isScoringEnabled()) {
+            log.info("uplift 评分未启用");
+            return;
+        }
         try {
             JsonNode schema = new ObjectMapper().readTree(read(props.getUplift().getSchemaPath()));
             if (!"tarnet_ipw".equalsIgnoreCase(schema.path("algorithm").asText())) {
