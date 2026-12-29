@@ -28,6 +28,19 @@ class CatalogWireKafkaTest {
         byte[] key=CatalogEventCodec.key(sample.adId);var input=List.of(high,low,low,conflict);
         var coordinates=new ArrayList<Long>();
         try(var producer=new KafkaProducer<byte[],byte[]>(CatalogKafkaPublisher.properties(BROKER.bootstrap()))) {
+            // createTopics 返回时，这个刚启动的客户端可能还没有首份元数据。
+            // 只等待只读的分区信息，不重发消息，不修改生产发送、确认和事务时限。
+            long readyBy=System.nanoTime()+TimeUnit.SECONDS.toNanos(10);
+            while(true) {
+                try {
+                    var partitions=producer.partitionsFor(VersionedAdCatalogEvent.TOPIC);
+                    if(partitions.size()==1 && partitions.getFirst().partition()==0 && partitions.getFirst().leader()!=null) break;
+                } catch(org.apache.kafka.common.errors.TimeoutException waiting) {
+                    if(System.nanoTime()>=readyBy) throw waiting;
+                }
+                assertThat(System.nanoTime()).as("目录主题必须有且仅有一个就绪分区").isLessThan(readyBy);
+                Thread.sleep(50);
+            }
             for(byte[] bytes:input)coordinates.add(producer.send(new ProducerRecord<>(VersionedAdCatalogEvent.TOPIC,key,bytes)).get(5,TimeUnit.SECONDS).offset());
         }
         var records=new ArrayList<ConsumerRecord<byte[],byte[]>>();
