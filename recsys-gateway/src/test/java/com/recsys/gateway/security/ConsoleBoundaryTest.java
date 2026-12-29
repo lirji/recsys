@@ -57,16 +57,23 @@ class ConsoleBoundaryTest {
             Object id=normal.getProperty(base+"id");
             org.junit.jupiter.api.Assertions.assertEquals(id,local.getProperty(base+"id"));
             if (id==null) break;
+            if ("personal-receipts".equals(id)) {
+                org.junit.jupiter.api.Assertions.assertEquals("lb://recsys-behavior",normal.getProperty(base+"uri"));
+                org.junit.jupiter.api.Assertions.assertEquals("http://localhost:${BEHAVIOR_PORT:8082}",local.getProperty(base+"uri"));
+            }
             String pattern=(String)normal.getProperty(base+"predicates[0]");
             org.junit.jupiter.api.Assertions.assertEquals(pattern,local.getProperty(base+"predicates[0]"));
             for (String route:pattern.substring("Path=".length()).split(",")) routes.put(route,id.toString());
         }
-        for (String key:List.of("deliveries/id","receipts/id","preference-commands/id","session-events/id","sessions/id")) {
+        // 开关命令与信号同属行为服务，不能被最后的 /api/me/** 通配规则抢走。
+        var owners=java.util.Map.of("deliveries/id","rec-engine","preferences","rec-engine",
+                "preference-commands/id","rec-engine","receipts/id","personal-receipts",
+                "session-events/id","personal-receipts","sessions/id","personal-receipts");
+        owners.forEach((key,expected)->{
             String owner=routes.entrySet().stream().filter(e->matcher.match(e.getKey(),"/api/me/"+key))
                     .findFirst().orElseThrow().getValue();
-            org.junit.jupiter.api.Assertions.assertEquals(key.startsWith("receipts") || key.startsWith("session-events")
-                    ?"personal-receipts":"rec-engine",owner);
-        }
+            org.junit.jupiter.api.Assertions.assertEquals(expected,owner,key);
+        });
         for (String key:List.of("readiness","jobs","job-commands/id")) {
             String owner=routes.entrySet().stream().filter(e->matcher.match(e.getKey(),"/api/console/"+key))
                     .findFirst().orElseThrow().getValue();
