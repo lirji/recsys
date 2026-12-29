@@ -5,6 +5,7 @@ import com.recsys.common.recall.RecallChannel;
 import com.recsys.common.recall.RecallContext;
 import com.recsys.common.recall.RecallItem;
 import com.recsys.recall.RecallProperties;
+import com.recsys.recall.PublishedVectorIndex;
 import io.github.resilience4j.circuitbreaker.annotation.CircuitBreaker;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -30,6 +31,11 @@ public class VectorRecaller implements ChannelRecaller {
 
     private final EmbeddingMapper mapper;
     private final RecallProperties props;
+    private PublishedVectorIndex published;
+
+    /** 仅显式启用且通过启动核验的版本可以取代旧索引。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void bindPublished(PublishedVectorIndex index) { this.published = index; }
 
     public VectorRecaller(EmbeddingMapper mapper, RecallProperties props) {   // #3:向量读走派生库(默认 recsys)
         this.mapper = mapper;
@@ -44,6 +50,7 @@ public class VectorRecaller implements ChannelRecaller {
     @Override
     @CircuitBreaker(name = "pgvector-recall", fallbackMethod = "recallFallback")
     public List<RecallItem> recall(RecallContext ctx) {
+        if (published != null) return published.byUser(ctx.userId(), props.getQuota().getVector());
         float[] userVec = loadUserVector(ctx.userId());
         if (userVec == null) {
             return List.of();

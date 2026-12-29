@@ -67,17 +67,32 @@ public class TwoTowerRecaller implements ChannelRecaller, TowerScorer {
         return RecallChannel.TWO_TOWER;
     }
 
+    private com.recsys.recall.PublishedRecall publication;
+
+    /** 固定包模式和原 classpath 模式互斥，缺件不能向旧来源取文件。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void bindPublication(com.recsys.recall.PublishedRecall selected) { publication = selected; }
+
     @PostConstruct
     void load() {
         try {
-            JsonNode schema = new ObjectMapper().readTree(readBytes(props.getTwoTower().getSchemaPath()));
+            JsonNode schema = publication == null ? new ObjectMapper().readTree(readBytes(props.getTwoTower().getSchemaPath()))
+                    : publication.artifacts().schema("tower_schema.json");
             userBuckets = required(schema, "user_buckets").asInt();
             // 输入名:schema 显式给则用,否则默认 "user_bucket"
             inputName = schema.has("input_name") ? schema.get("input_name").asText() : "user_bucket";
 
-            byte[] model = readBytes(props.getTwoTower().getModelPath());
+            byte[] model = publication == null ? readBytes(props.getTwoTower().getModelPath())
+                    : publication.artifacts().read("user_tower.onnx");
             env = OrtEnvironment.getEnvironment();
-            session = env.createSession(model, new OrtSession.SessionOptions());
+            try (var options = new OrtSession.SessionOptions()) {
+                session = env.createSession(model, options);
+            }
+            if (publication != null) {
+                var sample = userVector(1);
+                if (sample == null || sample.length != 64 || userBuckets < 1) throw new IllegalStateException("双塔输入或输出异常");
+                for (float n : sample) if (!Float.isFinite(n)) throw new IllegalStateException("双塔数值异常");
+            }
             ready = true;
             log.info("双塔 user 塔加载成功:{};输入={};user_buckets={}",
                     props.getTwoTower().getModelPath(), session.getInputNames(), userBuckets);

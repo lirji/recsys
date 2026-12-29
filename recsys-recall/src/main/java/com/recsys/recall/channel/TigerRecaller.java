@@ -69,18 +69,35 @@ public class TigerRecaller implements ChannelRecaller {
         return RecallChannel.TIGER;
     }
 
+    private com.recsys.recall.PublishedRecall publication;
+
+    /** 固定包模式和原 classpath 模式互斥，缺件不能向旧来源取文件。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void bindPublication(com.recsys.recall.PublishedRecall selected) { publication = selected; }
+
+    public boolean isReady() { return ready; }
+
     @PostConstruct
     void load() {
         try {
-            JsonNode s = new ObjectMapper().readTree(readBytes(props.getTiger().getSchemaPath()));
+            JsonNode s = publication == null ? new ObjectMapper().readTree(readBytes(props.getTiger().getSchemaPath()))
+                    : publication.artifacts().schema("tiger_schema.json");
             levels = s.get("levels").asInt();
             codes = s.get("codes").asInt();
             base = s.get("code_token_base").asInt();
             bos = s.get("bos").asInt();
             maxHist = s.get("max_hist").asInt();
             env = OrtEnvironment.getEnvironment();
-            session = env.createSession(readBytes(props.getTiger().getModelPath()), new OrtSession.SessionOptions());
+            try (var options = new OrtSession.SessionOptions()) {
+                session = env.createSession(publication == null ? readBytes(props.getTiger().getModelPath())
+                        : publication.artifacts().read("tiger.onnx"), options);
+            }
             inputName = session.getInputNames().iterator().next();
+            if (publication != null) {
+                var sample = runLastLogits(List.of(new long[]{bos}))[0];
+                if (levels != 3 || sample.length != base + codes * levels) throw new IllegalStateException("TIGER 码本与输出维度不符");
+                for (float n : sample) if (!Float.isFinite(n)) throw new IllegalStateException("TIGER 数值异常");
+            }
             ready = true;
             log.info("TIGER 模型加载成功:{};L={} K={} maxHist={} 输入={}",
                     props.getTiger().getModelPath(), levels, codes, maxHist, inputName);
@@ -259,7 +276,7 @@ public class TigerRecaller implements ChannelRecaller {
 
     /** 用户最近 ≤n 个 ≥4 正反馈 item,返回 oldest→newest(与训练序列方向一致)。 */
     private List<Long> recentItems(long userId, int n) {
-        List<Long> desc = inputMapper.latestPositiveEvents(userId, n);
+        List<Long> desc = new ArrayList<>(inputMapper.latestPositiveEvents(userId, n));
         Collections.reverse(desc);
         return desc;
     }

@@ -45,6 +45,18 @@ public class LocalBgeEmbeddingClient implements EmbeddingClient {
     private BgeTokenizer tokenizer;
     private String modelDigest;
     private String vocabDigest;
+    private String pooling;
+    private String instruction;
+    private int maxLength;
+    private int dimensions;
+    private boolean lowercase;
+
+    /** 固定在启动时读取的参数，防止动态刷新让同一空间对应两种编码。 */
+    @Override
+    public String indexSpace() {
+        if (!ready || !instruction.isEmpty()) return "";
+        return loadedArtifacts() + "/" + pooling + "/" + lowercase + "/" + maxLength;
+    }
 
     /** 对已装载的模型和词表绑定空间，作业不能只凭文件名断点续跑。 */
     public String loadedArtifacts() {
@@ -76,7 +88,12 @@ public class LocalBgeEmbeddingClient implements EmbeddingClient {
                 return;
             }
             vocabDigest = digest(Files.readAllBytes(vocabPath));
-            tokenizer = new BgeTokenizer(vocabPath, cfg.isLowercase());
+            pooling = cfg.getPooling();
+            lowercase = cfg.isLowercase();
+            instruction = cfg.getQueryInstruction();
+            maxLength = cfg.getMaxSeqLen();
+            dimensions = props.getDimension();
+            tokenizer = new BgeTokenizer(vocabPath, lowercase);
             if (!vocabDigest.equals(digest(Files.readAllBytes(vocabPath)))) {
                 throw new IllegalStateException("加载期间词表发生变化");
             }
@@ -108,11 +125,10 @@ public class LocalBgeEmbeddingClient implements EmbeddingClient {
         if (text == null || text.isBlank()) {
             return new float[dimension()];
         }
-        EmbeddingProperties.Local cfg = props.getLocal();
-        String input = cfg.getQueryInstruction().isEmpty() ? text : cfg.getQueryInstruction() + text;
+        String input = instruction.isEmpty() ? text : instruction + text;
         try {
-            BgeTokenizer.Encoded enc = tokenizer.encode(input, cfg.getMaxSeqLen());
-            float[] pooled = infer(enc, cfg.getPooling());
+            BgeTokenizer.Encoded enc = tokenizer.encode(input, maxLength);
+            float[] pooled = infer(enc, pooling);
             return VectorMath.l2Normalize(pooled);
         } catch (Exception e) {
             throw new IllegalStateException("本地 BGE 推理失败: " + e.getMessage(), e);
@@ -121,7 +137,7 @@ public class LocalBgeEmbeddingClient implements EmbeddingClient {
 
     @Override
     public int dimension() {
-        return props.getDimension();
+        return ready ? dimensions : props.getDimension();
     }
 
     @Override

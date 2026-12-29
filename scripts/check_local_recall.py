@@ -3,6 +3,9 @@ import argparse
 import csv
 import hashlib
 import json
+import re
+import shutil
+import tempfile
 from pathlib import Path
 
 import numpy as np
@@ -47,7 +50,9 @@ def infer(path, name, values, output, shape):
 
 
 def nearest(index, query):
-    scores = np.stack(list(index.values())) @ query
+    # 与 pgvector <=> 的余弦距离一致，兼容导出到 CSV 时的舍入偏差。
+    matrix = np.stack(list(index.values())).astype(np.float64)
+    scores = matrix @ query / (np.linalg.norm(matrix, axis=1) * np.linalg.norm(query))
     require(np.isfinite(scores).all() and np.ptp(scores) > 0, '无区分度')
     return list(index)[scores.argmax()]
 
@@ -116,7 +121,59 @@ def verify(root):
                                               for p in sorted(files))).hexdigest())
 
 
+def export(root, output, scope):
+    """仅从本地只读输入生成新包。独立校验冻结副本，避免边验边改。"""
+    require(re.fullmatch(r'[a-zA-Z0-9_-]{1,48}', scope), '范围无效')
+    require(not output.exists() and not output.is_symlink(), '输出目录必须是全新路径')
+    models = Path('recsys-recall/src/main/resources/model')
+    train = Path('recsys-offline/train')
+    data = Path('recsys-offline/data/ml-latest-small')
+    with tempfile.TemporaryDirectory(prefix='recall-check-', dir=output.parent) as temp:
+        frozen = Path(temp)
+        bundle = frozen / 'bundle'
+        bundle.mkdir(mode=0o700)
+        files = {}
+        for directory, names in [
+            (models, ('user_tower.onnx', 'tower_schema.json', 'mind_user.onnx', 'mind_schema.json',
+                      'mind_item_vocab.csv', 'lightgcn_schema.json', 'tiger.onnx', 'tiger_schema.json')),
+            (train, ('item_tower.csv', 'mind_item_embedding.csv', 'graph_user_embedding.csv',
+                     'graph_item_embedding.csv', 'item_semantic_id.csv')),
+            (data, ('movies.csv', 'ratings.csv')),
+        ]:
+            (frozen / directory).mkdir(parents=True)
+            for name in names:
+                source = root / directory / name
+                require(not source.is_symlink() and source.is_file() and 0 < source.stat().st_size <= 64 << 20,
+                        '文件类型或大小不符合要求')
+                target = frozen / directory / name
+                shutil.copyfile(source, target)
+                if directory != data:
+                    files[name] = hashlib.sha256(target.read_bytes()).hexdigest()
+        verify(frozen)
+        cutoff = max(int(r[3]) for r in read_csv(frozen / data / 'ratings.csv',
+                                                  ['userId', 'movieId', 'rating', 'timestamp']))
+        digest = hashlib.sha256(f'movielens-small-v1/{cutoff}'.encode())
+        for name in ('movies.csv', 'ratings.csv'):
+            digest.update(hashlib.sha256((frozen / data / name).read_bytes()).digest())
+        for directory in (models, train):
+            for path in (frozen / directory).iterdir():
+                path.rename(bundle / path.name)
+        manifest = json.dumps(dict(schemaVersion=1, scope=scope, host='rec-engine',
+                                   datasetId=digest.hexdigest(), files=files),
+                              sort_keys=True, separators=(',', ':')).encode()
+        (bundle / 'manifest.json').write_bytes(manifest)
+        require(not output.exists() and not output.is_symlink(), '输出路径已被占用')
+        bundle.rename(output)
+        print('隔离目录', scope, '数据集', digest.hexdigest(), '清单摘要', hashlib.sha256(manifest).hexdigest())
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--project', type=Path, default=Path(__file__).resolve().parents[1])
-    verify(parser.parse_args().project.resolve())
+    parser.add_argument('--export', type=Path, help='生成新目录，仅限隔离验收')
+    parser.add_argument('--scope', default='local')
+    args = parser.parse_args()
+    if args.export is None:
+        verify(args.project.resolve())
+    else:
+        export(args.project.resolve(), args.export.absolute(), args.scope)

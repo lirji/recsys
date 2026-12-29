@@ -16,9 +16,12 @@
     </select>
     <insert id="append">
         INSERT INTO training_v1.item_vector_v2(version,item_id,embedding)
-        SELECT v.version,m.item_id,CAST(#{vector} AS vector)
+        SELECT v.version,m.item_id,CAST(payload.embedding AS vector)
         FROM training_v1.vector_release v JOIN training_v1.published_movie m USING(dataset_id)
-        WHERE v.version=#{version} AND v.published_at IS NULL AND m.item_id=#{item}
+        JOIN (VALUES
+          <foreach collection="rows" item="row" separator=",">(#{row.item},#{row.vector})</foreach>
+        ) AS payload(item_id,embedding) ON payload.item_id=m.item_id
+        WHERE v.version=#{version} AND v.published_at IS NULL
         ON CONFLICT DO NOTHING
     </insert>
     <select id="counts" resultType="com.recsys.offline.persistence.mapper.dataset.DatasetVectorMapper$Counts">

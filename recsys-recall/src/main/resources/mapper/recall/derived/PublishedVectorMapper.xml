@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.recsys.recall.persistence.mapper.derived.PublishedVectorMapper">
+    <resultMap id="match" type="com.recsys.recall.persistence.model.VectorMatch">
+        <constructor><arg column="item_id" javaType="_long"/><arg column="sim" javaType="_double"/></constructor>
+    </resultMap>
+    <sql id="published">
+        EXISTS (SELECT 1 FROM training_v1.vector_release r WHERE r.version=#{v.version}
+          AND r.scope=#{v.scope} AND r.dataset_id=#{v.dataset} AND r.cutoff_seconds=#{v.cutoffSeconds}
+          AND r.published_at IS NOT NULL)
+    </sql>
+    <select id="ready" resultType="boolean">
+        SELECT <include refid="published"/>
+          AND EXISTS (SELECT 1 FROM training_v1.user_vector_v2 WHERE version=#{v.version})
+          AND EXISTS (SELECT 1 FROM training_v1.item_vector_v2 WHERE version=#{v.version})
+    </select>
+    <sql id="profile">
+        SELECT embedding FROM training_v1.user_vector_v2 WHERE version=#{v.version} AND user_id=#{user}
+    </sql>
+    <select id="hasProfile" resultType="int">
+        SELECT count(*) FROM training_v1.user_vector_v2
+        WHERE version=#{v.version} AND user_id=#{user} AND <include refid="published"/>
+    </select>
+    <select id="byUser" resultMap="match">
+        SELECT item_id, 1 - (embedding &lt;=&gt; (<include refid="profile"/>)) AS sim
+        FROM training_v1.item_vector_v2
+        WHERE version=#{v.version} AND <include refid="published"/> AND EXISTS (<include refid="profile"/>)
+        ORDER BY embedding &lt;=&gt; (<include refid="profile"/>) LIMIT #{limit}
+    </select>
+    <select id="byQuery" resultMap="match">
+        SELECT item_id, 1 - (embedding &lt;=&gt; #{query,jdbcType=OTHER}) AS sim
+        FROM training_v1.item_vector_v2
+        WHERE version=#{v.version} AND <include refid="published"/>
+        ORDER BY embedding &lt;=&gt; #{query,jdbcType=OTHER} LIMIT #{limit}
+    </select>
+    <sql id="candidates">
+        FROM training_v1.item_vector_v2 WHERE version=#{v.version} AND <include refid="published"/>
+        AND item_id IN <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+    </sql>
+    <select id="affinity" resultMap="match">
+        SELECT item_id, 1 - (embedding &lt;=&gt; (<include refid="profile"/>)) AS sim
+        <include refid="candidates"/> AND EXISTS (<include refid="profile"/>)
+    </select>
+    <select id="items" resultType="com.recsys.recall.persistence.mapper.derived.PublishedVectorMapper$Row">
+        SELECT item_id, embedding::text AS embedding <include refid="candidates"/>
+    </select>
+</mapper>

@@ -1,0 +1,121 @@
+package com.recsys.recengine;
+
+import com.recsys.common.content.ItemCatalogReader;
+import com.recsys.common.recall.RecallContext;
+import com.recsys.common.recall.RecallItem;
+import com.recsys.embedding.EmbeddingProperties;
+import com.recsys.embedding.LocalBgeEmbeddingClient;
+import com.recsys.recengine.persistence.config.EnginePersistenceConfiguration;
+import com.recsys.recengine.persistence.mapper.derived.EngineEmbeddingMapper;
+import com.recsys.recall.PublishedRecall;
+import com.recsys.recall.PublishedVectorIndex;
+import com.recsys.recall.RecallProperties;
+import com.recsys.recall.channel.*;
+import com.recsys.recall.persistence.config.RecallDerivedPersistenceConfiguration;
+import com.recsys.recall.persistence.mapper.derived.EmbeddingMapper;
+import com.recsys.recall.persistence.mapper.primary.RecallInputMapper;
+import com.zaxxer.hikari.HikariConfig;
+import com.zaxxer.hikari.HikariDataSource;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+
+import javax.sql.DataSource;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.*;
+
+/** 只读验收锁定的 MovieLens small 快照。真实 Spring 选路、JNI 模型与派生库，行为输入为固定探针。 */
+class LocalIndexesIT {
+    @TempDir Path broken;
+
+    private ApplicationContextRunner app(Path directory, boolean serving) {
+        var config = new HikariConfig();
+        config.setJdbcUrl(System.getenv("DATASET_JDBC_URL"));
+        config.setUsername(System.getenv("DATASET_DB_USER"));
+        config.setPassword(System.getenv("DATASET_DB_PASSWORD"));
+        config.setReadOnly(true);
+        // 对照项目派生库连接配置与 PostgreSQL 默认配置，不能靠扩大搜索宽度掩盖索引偏差。
+        if (serving) config.setConnectionInitSql("SET hnsw.ef_search=200; SET statement_timeout=2000");
+        config.setMaximumPoolSize(3);
+        var inputs = mock(RecallInputMapper.class);
+        when(inputs.latestPositiveEvents(eq(1L), anyInt())).thenReturn(List.of(1L));
+        return new ApplicationContextRunner()
+                .withBean("dataSource", DataSource.class, () -> new HikariDataSource(config), d -> d.setPrimary(true))
+                .withBean("derivedDbDataSource", DataSource.class, () -> new HikariDataSource(config))
+                .withBean(RecallProperties.class, RecallProperties::new)
+                .withBean(RecallInputMapper.class, () -> inputs)
+                .withBean(ItemCatalogReader.class, () -> mock(ItemCatalogReader.class))
+                .withUserConfiguration(RecallDerivedPersistenceConfiguration.class, EnginePersistenceConfiguration.class,
+                        PublishedRecall.class, TwoTowerRecaller.class, MultiInterestRecaller.class,
+                        GraphRecaller.class, TigerRecaller.class)
+                .withPropertyValues("recsys.recall-bundle.enabled=true", "recsys.recall-bundle.directory=" + directory,
+                        "recsys.recall-bundle.sha256=" + System.getenv("PROBE_RECALL_SHA256"));
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+    void onlineLookupUsesOnlyPublishedRowsAndModels(boolean serving) {
+        app(Path.of(System.getenv("PROBE_RECALL_DIR")), serving)
+                .withBean(EmbeddingProperties.class, EmbeddingProperties::new)
+                .withUserConfiguration(LocalBgeEmbeddingClient.class, PublishedVectorIndex.class,
+                        PublishedEngineVectors.class, VectorRecaller.class, SemanticRecaller.class)
+                .withPropertyValues("recsys.embedding.provider=local", "recsys.vectors.enabled=true",
+                        "recsys.vectors.scope=local48", "recsys.vectors.dataset=" + System.getenv("PROBE_DATA_ID"),
+                        "recsys.vectors.cutoff-seconds=1537799250", "recsys.vectors.version=" + System.getenv("PROBE_VECTOR_SHA256"))
+                .run(ctx -> {
+                    assertThat(ctx).hasNotFailed();
+                    var request = new RecallContext(1, 10, "feed", List.of(),
+                            Map.of("query", "Toy Story (1995) Adventure Animation Children Comedy Fantasy"))
+                            .withBehaviorSequence(List.of(1L, 155168L));
+                    assertThat(ctx.getBean(EmbeddingMapper.class)).isInstanceOf(PublishedRecall.class);
+                    assertThat(ctx.getBean(SemanticRecaller.class).recall(request).getFirst().itemId()).isEqualTo(1L);
+                    var byUser = ctx.getBean(VectorRecaller.class);
+                    var nearest = byUser.recall(request);
+                    assertThat(nearest).isNotEmpty().allMatch(r -> Double.isFinite(r.recallScore()));
+                    assertThat(byUser.recall(new RecallContext(442, 10, "feed"))).isEmpty();
+                    var reads = ctx.getBean(EngineEmbeddingMapper.class);
+                    assertThat(reads).isInstanceOf(PublishedEngineVectors.class);
+                    assertThat(reads.userEmbeddingCount(1)).isEqualTo(1);
+                    assertThat(reads.affinities(1, List.of(nearest.getFirst().itemId())).getFirst().affinity())
+                            .isEqualTo(nearest.getFirst().recallScore());
+                    var rows = new AtomicInteger();
+                    reads.itemVectors(List.of(1L, 2L), r -> { rows.incrementAndGet(); r.stop(); });
+                    assertThat(rows.get()).isEqualTo(1);
+                    var tower = ctx.getBean(TwoTowerRecaller.class);
+                    assertThat(tower.recall(request)).extracting(RecallItem::itemId).startsWith(2899L, 3439L);
+                    var known = tower.score(1, List.of(2899L, 3439L, Long.MAX_VALUE));
+                    assertThat(known).containsOnlyKeys(2899L, 3439L);
+                    assertThat(known.get(2899L)).isCloseTo(0.71021257, org.assertj.core.data.Offset.offset(0.000001));
+                    assertThat(known.get(3439L)).isCloseTo(0.70950918, org.assertj.core.data.Offset.offset(0.000001));
+                    assertThat(ctx.getBean(GraphRecaller.class).recall(request)).extracting(RecallItem::itemId).contains(1197L);
+                    var mind = ctx.getBean(MultiInterestRecaller.class);
+                    assertThat(mind.recall(request)).extracting(RecallItem::itemId).contains(1718L, 131724L, 52328L, 56286L);
+                    assertThat(mind.recall(request.withBehaviorSequence(List.of(Long.MAX_VALUE)))).isEmpty();
+                    assertThat(ctx.getBean(TigerRecaller.class).recall(request)).isNotEmpty();
+                });
+    }
+
+    @Test void damagedTowerOnlyDisablesItsOwnChannel() throws Exception {
+        Path source = Path.of(System.getenv("PROBE_RECALL_DIR"));
+        for (var name : List.of("manifest.json", "tower_schema.json", "lightgcn_schema.json", "mind_schema.json",
+                "mind_user.onnx", "mind_item_vocab.csv", "tiger_schema.json", "tiger.onnx")) {
+            Files.copy(source.resolve(name), broken.resolve(name));
+        }
+        Files.writeString(broken.resolve("user_tower.onnx"), "wrong");
+        app(broken, true).run(ctx -> {
+            assertThat(ctx).hasNotFailed();
+            var request = new RecallContext(1, 3, "feed");
+            assertThat(ctx.getBean(TwoTowerRecaller.class).isReady()).isFalse();
+            assertThat(ctx.getBean(TwoTowerRecaller.class).recall(request)).isEmpty();
+            assertThat(ctx.getBean(GraphRecaller.class).recall(request)).isNotEmpty();
+            assertThat(ctx.getBean(MultiInterestRecaller.class).isReady()).isTrue();
+            assertThat(ctx.getBean(TigerRecaller.class).isReady()).isTrue();
+        });
+    }
+}

@@ -122,4 +122,52 @@ class VectorRecallPostgresTest {
         when(embedding.embedText(anyString())).thenThrow(new IllegalStateException("test unavailable"));
         assertThat(semantic.recall(new RecallContext(7, 10, "home"))).isEmpty();
     }
+
+    @Test void pinnedVersionNeverLeaksLegacyCandidatesOrCrossSpaceScores() {
+        var db = context.getBean(com.recsys.recall.persistence.mapper.derived.PublishedVectorMapper.class);
+        when(embedding.dimension()).thenReturn(768);
+        when(embedding.indexSpace()).thenReturn("fixture-v1");
+        String dataset = "1".repeat(64);
+        String revision = com.recsys.common.embedding.VectorRevision.of("local", dataset, 10, embedding).version();
+        derived.execute("""
+                CREATE SCHEMA training_v1;
+                CREATE TABLE training_v1.vector_release (version text, dataset_id text, scope text, cutoff_seconds bigint, published_at timestamptz);
+                CREATE TABLE training_v1.item_vector_v2 (version text, item_id bigint, embedding vector(768));
+                CREATE TABLE training_v1.user_vector_v2 (version text, user_id bigint, embedding vector(768));
+                """);
+        try {
+            var q = new float[768];
+            q[0] = 1;
+            when(embedding.embedText("local")).thenReturn(q);
+            derived.update("INSERT INTO training_v1.vector_release VALUES (?,?,'local',10,NULL)", revision, dataset);
+            derived.update("INSERT INTO training_v1.item_vector_v2 VALUES (?,888,?::vector),('other',999,?::vector)",
+                    revision, java.util.Arrays.toString(q), java.util.Arrays.toString(q));
+            derived.update("INSERT INTO training_v1.user_vector_v2 VALUES (?,7,?::vector)", revision, java.util.Arrays.toString(q));
+            java.util.function.Supplier<com.recsys.recall.PublishedVectorIndex> open = () ->
+                    new com.recsys.recall.PublishedVectorIndex(db, embedding, "local", dataset, 10, revision);
+            org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class, open::get);
+            derived.update("UPDATE training_v1.vector_release SET published_at=now()");
+            when(embedding.indexSpace()).thenReturn("fixture-v2");
+            org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class, open::get);
+            when(embedding.indexSpace()).thenReturn("fixture-v1");
+            var index = open.get();
+            vector.bindPublished(index);
+            semantic.bindPublished(index);
+            var ctx = new RecallContext(7, 10, "feed", List.of(), Map.of("query", "local"));
+            assertThat(vector.recall(ctx)).extracting(RecallItem::itemId).containsExactly(888L);
+            assertThat(vector.recall(new RecallContext(8, 10, "feed"))).isEmpty();
+            assertThat(semantic.recall(ctx)).extracting(RecallItem::itemId).containsExactly(888L);
+            assertThat(index.items(List.of(888L))).hasSize(1);
+            assertThat(index.hasProfile(7)).isEqualTo(1);
+            assertThat(index.affinity(7, List.of(888L)).getFirst().score()).isEqualTo(1);
+            assertThat(index.affinity(8, List.of(888L))).isEmpty();
+            when(embedding.embedText("local")).thenReturn(new float[768]);
+            assertThat(semantic.recall(ctx)).isEmpty();
+            derived.update("UPDATE training_v1.vector_release SET published_at=NULL");
+            assertThat(vector.recall(ctx)).isEmpty();
+            assertThat(index.items(List.of(888L))).isEmpty();
+        } finally {
+            derived.execute("DROP SCHEMA training_v1 CASCADE");
+        }
+    }
 }

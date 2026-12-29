@@ -7,6 +7,7 @@ import com.recsys.common.recall.RecallChannel;
 import com.recsys.common.recall.RecallContext;
 import com.recsys.common.recall.RecallItem;
 import com.recsys.recall.RecallProperties;
+import com.recsys.recall.PublishedVectorIndex;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
@@ -40,6 +41,11 @@ public class SemanticRecaller implements ChannelRecaller {
     private final ItemCatalogReader itemCatalog;     // #3:伪 query 取近期标题的 item 读经此 seam(db|replica)
     private final ObjectProvider<EmbeddingClient> embeddingProvider;
     private final RecallProperties props;
+    private PublishedVectorIndex published;
+
+    /** 仅显式启用且通过启动核验的版本可以取代旧索引。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void bindPublished(PublishedVectorIndex index) { this.published = index; }
 
     public SemanticRecaller(EmbeddingMapper mapper,   // #3:item_embedding ANN 走派生库
                             ItemCatalogReader itemCatalog,
@@ -59,7 +65,7 @@ public class SemanticRecaller implements ChannelRecaller {
     @Override
     public List<RecallItem> recall(RecallContext ctx) {
         EmbeddingClient embedding = embeddingProvider.getIfAvailable();
-        if (embedding == null) {
+        if (published == null && embedding == null) {
             return List.of();
         }
         String query = resolveQuery(ctx);
@@ -67,6 +73,7 @@ public class SemanticRecaller implements ChannelRecaller {
             return List.of();
         }
         try {
+            if (published != null) return published.byQuery(query, props.getQuota().getSemantic());
             float[] vec = embedding.embedText(query);
             if (vec == null || vec.length == 0) {
                 return List.of();
@@ -76,8 +83,7 @@ public class SemanticRecaller implements ChannelRecaller {
             return mapper.nearestItems(pv, limit).stream()
                     .map(row -> row.toRecallItem(RecallChannel.SEMANTIC)).collect(Collectors.toList());
         } catch (Exception e) {
-            log.warn("语义召回失败(可能是 embedding 配额/网络),降级返回空 user={}: {}",
-                    ctx.userId(), e.getMessage());
+            log.warn("语义召回失败，降级返回空 type={}", e.getClass().getSimpleName());
             return List.of();
         }
     }

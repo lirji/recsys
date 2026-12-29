@@ -223,3 +223,24 @@ java -jar recsys-offline/target/recsys-offline-*.jar --job=dataset-vectors \
 分位数仅覆盖自然候选调用。通道计数含首访，不含随后的控制组，可能在同一请求上重叠。两组的短库均返回 2 条、空库返回空，不写完整结果缓存。并行时其他通道补足了结果，尾延迟和单路故障仍需关注。此对照不证明网关耗时、峰值容量、稳定性目标或开启预读后的收益。
 
 在这轮快照之后保留 `redis_unavailable` 总计数，并新增 `recsys.recall.hot.failure`。来源为 redis，原因分为 rejected、wait_timeout、task_timeout 和 execution_error。指标说明本地观察到的失败类别，无法追溯拆分上述旧计数。
+
+<a id="published-indexes"></a>
+
+## 可复现的向量与四路召回 · 2026-12-30
+
+使用项目本地 MovieLens small、BGE、三份 ONNX 及训练目录中的实际导出文件。独占 pgvector 16 库的 V001～V003 各应用一次。范围 `local48`，截点 `1537799250`，数据摘要 `30475b0983e793953d9cc179b3d1898509f5d43bea59a42acb01e19963810bf8`。本次验证的是输入输出一致性，未将全量样本训练结果用于无泄漏的效果评估。
+
+1. 按上文导入并运行 dataset-vectors。第一次预算 100，未发布。中途停止后从已提交的 632 行继续，原始首行时间不变。最终 9,742 部影片、609 名合格用户，唯一没有 4～5 星历史的用户 442 无画像。用户 1 的近邻查询实际命中 `item_vector_v2_cos`，单次取 20 条耗时约 46 ms。只说明该次执行计划。
+2. `scripts/check_local_recall.py --project "$PROJECT" --scope local48 --export "$PROBE_RECALL_DIR"` 使用训练虚拟环境在**新目录**生成内容固定的清单。将最后输出的清单摘要从核准配置传入 `PROBE_RECALL_SHA256`，勿在运行时根据待检查文件自动赋值。线上只需要清单、模型、结构和 MIND 词表。
+3. 运行下方命令。核对来源和文件、模型真实探针、词表及码本后，导入作业只向本库当前包追加。完整性验证前拒绝读取，重试不改发布时间。每个物理库只接收一版，变更时建新库并保留旧库，失败回到上一组连接、挂载和配置。
+
+```sh
+java -jar recsys-offline/target/recsys-offline-*.jar --job=dataset-recall \
+  --dataset-id="$PROBE_DATA_ID" --scope=local48 --bundle-dir="$PROBE_RECALL_DIR" \
+  --bundle-sha256="$PROBE_RECALL_SHA256"
+mvn -pl recsys-rec-engine -am test -Dtest=LocalIndexesIT -Dsurefire.failIfNoSpecifiedTests=false
+```
+
+测试读取独占库的 DATASET_JDBC_URL、DATASET_DB_USER、DATASET_DB_PASSWORD，以及导出的 PROBE_DATA_ID、PROBE_RECALL_DIR、PROBE_RECALL_SHA256 和 PROBE_VECTOR_SHA256。此次向量摘要 `d85e8601e92e3d6dbe83922b4f79dde1f89f31bad98488d440cec2e6690218ff`，召回摘要 `369f5459eb0bed9c0ed52dde88bdfe8a3cb2c728fd20f8350f212ebb2b4c3f14`。在服务端显式选择 `recsys.vectors.{enabled,scope,dataset,cutoff-seconds,version}` 与 `recsys.recall-bundle.{enabled,directory,sha256}`。两者均默认关闭，读取使用派生库的只读权限。新输入绕开旧推荐缓存，配置隔离缓存时把两个摘要纳入键。
+
+双塔 9,105 行、MIND 5,226 行、图用户 521 行、图物品 5,226 行、TIGER 码 9,105 行。双塔只有 6,316 种不同向量，近似搜索曾把相似度 0.3190 的重复行排在真实首位 0.7102 之前。MIND 使用数据库默认搜索宽度时曾漏掉一个已知近邻。该规模的 64 维表统一精确排序并用物品编号打破平局，768 维内容向量保留 HNSW。扩展更大索引应重新评估性能及召回率。以固定行为输入校验用户 1 的双塔前两名 2899、3439，图近邻 1197，四兴趣近邻 1718、131724、52328、56286，以及 TIGER 实际返回。双塔挂载损坏仅使双塔不可用。真实用户流量、线上分层收益和生产切换不在本次验证范围内。

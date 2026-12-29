@@ -60,11 +60,18 @@ public class MultiInterestRecaller implements ChannelRecaller {
         return RecallChannel.MULTI_INTEREST;
     }
 
+    private com.recsys.recall.PublishedRecall publication;
+
+    /** 固定包模式和原 classpath 模式互斥，缺件不能向旧来源取文件。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void bindPublication(com.recsys.recall.PublishedRecall selected) { publication = selected; }
+
     @PostConstruct
     void load() {
         RecallProperties.MultiInterest cfg = props.getMultiInterest();
         try {
-            JsonNode schema = new ObjectMapper().readTree(readBytes(cfg.getSchemaPath()));
+            JsonNode schema = publication == null ? new ObjectMapper().readTree(readBytes(cfg.getSchemaPath()))
+                    : publication.artifacts().schema("mind_schema.json");
             if (!"mind".equalsIgnoreCase(required(schema, "algorithm").asText())) {
                 throw new IllegalStateException("schema.algorithm 不是 mind");
             }
@@ -77,14 +84,26 @@ public class MultiInterestRecaller implements ChannelRecaller {
             if (maxHistory <= 0 || numInterests <= 0 || dim != 64 || modelVersion.isBlank()) {
                 throw new IllegalStateException("MIND schema 参数非法");
             }
-            itemVocab = loadVocab(cfg.getVocabPath());
+            itemVocab = loadVocab(publication == null ? open(cfg.getVocabPath())
+                    : new java.io.ByteArrayInputStream(publication.artifacts().read("mind_item_vocab.csv")));
             if (itemVocab.isEmpty()) {
                 throw new IllegalStateException("MIND item vocab 为空");
             }
             env = OrtEnvironment.getEnvironment();
-            session = env.createSession(readBytes(cfg.getModelPath()), new OrtSession.SessionOptions());
+            try (var options = new OrtSession.SessionOptions()) {
+                session = env.createSession(publication == null ? readBytes(cfg.getModelPath())
+                        : publication.artifacts().read("mind_user.onnx"), options);
+            }
             if (!session.getInputNames().contains(inputName)) {
                 throw new IllegalStateException("MIND ONNX 缺输入 " + inputName);
+            }
+            if (publication != null) {
+                if (!modelVersion.equals(publication.model()) || maxHistory > 4096 || numInterests > 128) {
+                    throw new IllegalStateException("多兴趣模型与索引不一致");
+                }
+                for (float[] interest : predict(encode(List.of(itemVocab.keySet().iterator().next())))) {
+                    if (interest.length != dim || !finite(interest)) throw new IllegalStateException("多兴趣输出异常");
+                }
             }
             ready = true;
             log.info("MIND 多兴趣模型加载成功:version={},K={},dim={},history={},vocab={}",
@@ -165,9 +184,9 @@ public class MultiInterestRecaller implements ChannelRecaller {
         return true;
     }
 
-    private static Map<Long, Long> loadVocab(String path) throws Exception {
+    private static Map<Long, Long> loadVocab(InputStream input) throws Exception {
         Map<Long, Long> out = new HashMap<>();
-        try (BufferedReader reader = new BufferedReader(new InputStreamReader(open(path), StandardCharsets.UTF_8))) {
+        try (BufferedReader reader = new BufferedReader(new InputStreamReader(input, StandardCharsets.UTF_8))) {
             String line;
             while ((line = reader.readLine()) != null) {
                 String[] p = line.trim().split(",");

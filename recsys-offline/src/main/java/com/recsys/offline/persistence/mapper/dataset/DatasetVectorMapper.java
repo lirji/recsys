@@ -12,8 +12,9 @@ public interface DatasetVectorMapper {
     int start(Release release);
     /** 已经完成的物品不重新推理。 */
     List<DatasetMapper.Movie> missing(@Param("version") String version, @Param("limit") int limit);
-    /** 仅追加未完成行。 */
-    int append(@Param("version") String version, @Param("item") long item, @Param("vector") String vector);
+    record Input(long item, String vector) {}
+    /** 一页一次提交。已有的行保留创建时刻，未通过校验的整页不写。 */
+    int append(@Param("version") String version, @Param("rows") List<Input> rows);
     /** 统计分母和实际覆盖。 */
     Counts counts(String version);
     /** 用户向量仅在物品齐备后生成。 */

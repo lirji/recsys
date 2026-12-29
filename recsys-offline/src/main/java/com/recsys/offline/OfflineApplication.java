@@ -15,6 +15,15 @@ public class OfflineApplication {
     /** 文件预检与独立对账使用最小上下文，避免全量扫描初始化四路数据库。 */
     public static void main(String[] args) {
         var requested = new DefaultApplicationArguments(args).getOptionValues("job");
+        if (requested != null && requested.contains(DatasetRecallJob.NAME)) {
+            if (requested.size() != 1) {
+                throw new com.recsys.common.error.PublicErrorException(com.recsys.common.error.ErrorCode.JOB_INVALID_ARGUMENT);
+            }
+            var application = new SpringApplication(DatasetRecallJob.class, JobRunner.class);
+            application.setWebApplicationType(WebApplicationType.NONE);
+            application.run(args).close();
+            return;
+        }
         if (requested != null && requested.contains(DatasetVectorsJob.NAME)) {
             if (requested.size() != 1) {
                 throw new com.recsys.common.error.PublicErrorException(com.recsys.common.error.ErrorCode.JOB_INVALID_ARGUMENT);

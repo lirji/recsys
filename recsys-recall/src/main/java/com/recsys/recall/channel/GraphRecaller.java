@@ -37,16 +37,26 @@ public class GraphRecaller implements ChannelRecaller {
     @Override
     public RecallChannel channel() { return RecallChannel.GRAPH; }
 
+    private com.recsys.recall.PublishedRecall publication;
+
+    /** 固定包模式和原 classpath 模式互斥，缺件不能向旧来源取文件。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void bindPublication(com.recsys.recall.PublishedRecall selected) { publication = selected; }
+
     @PostConstruct
     void load() {
         try {
-            JsonNode schema = new ObjectMapper().readTree(readBytes(props.getGraph().getSchemaPath()));
+            JsonNode schema = publication == null ? new ObjectMapper().readTree(readBytes(props.getGraph().getSchemaPath()))
+                    : publication.artifacts().schema("lightgcn_schema.json");
             if (!"lightgcn".equalsIgnoreCase(schema.path("algorithm").asText())
                     || schema.path("dim").asInt() != 64) {
                 throw new IllegalStateException("LightGCN schema algorithm/dim 非法");
             }
             modelVersion = schema.path("model_version").asText();
             if (modelVersion.isBlank()) throw new IllegalStateException("LightGCN schema 缺 model_version");
+            if (publication != null && !publication.model().equals(modelVersion)) {
+                throw new IllegalStateException("图模型与索引版本不符");
+            }
             ready = true;
             log.info("LightGCN schema 加载成功:version={}", modelVersion);
         } catch (Throwable t) {

@@ -69,12 +69,16 @@ public class RecommendOrchestrator {
     @org.springframework.beans.factory.annotation.Autowired
     void selectInputs(@org.springframework.beans.factory.annotation.Value("${recsys.feature.release:}") String release,
                       @org.springframework.beans.factory.annotation.Value("${recsys.feedback.policy:legacy}") String policy,
-                      @org.springframework.beans.factory.annotation.Value("${recsys.cache.snapshot-namespace:}") String namespace) {
+                      @org.springframework.beans.factory.annotation.Value("${recsys.cache.snapshot-namespace:}") String namespace,
+                      java.util.Optional<com.recsys.recall.PublishedVectorIndex> vectors,
+                      java.util.Optional<com.recsys.recall.PublishedRecall> recall) {
         if (!namespace.isEmpty()) {
             if (!namespace.matches("[a-zA-Z0-9_-]{1,64}")) throw new IllegalArgumentException("缓存范围格式不合法");
-            snapshotNamespace = namespace + "/" + policy + "/" + release;
+            snapshotNamespace = namespace + "/" + policy + "/" + release
+                    + vectors.map(index -> "/vector/" + index.revision().version()).orElse("")
+                    + recall.map(index -> "/recall/" + index.artifacts().digest()).orElse("");
         }
-        isolatedInputs = !release.isEmpty() || !"legacy".equals(policy);
+        isolatedInputs = recall.isPresent() || vectors.isPresent() || !release.isEmpty() || !"legacy".equals(policy);
     }
     private final RecEngineProperties props;
     private final ExperimentService experimentService;

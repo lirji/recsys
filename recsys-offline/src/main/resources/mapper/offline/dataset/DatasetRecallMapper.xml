@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.recsys.offline.persistence.mapper.dataset.DatasetRecallMapper">
+    <insert id="start">
+        INSERT INTO training_v1.recall_release(bundle,dataset_id,scope,r9_version)
+        SELECT #{bundle},dataset_id,#{scope},#{model} FROM training_v1.dataset_batch
+        WHERE dataset_id=#{dataset} AND state='PUBLISHED'
+        ON CONFLICT DO NOTHING
+    </insert>
+    <sql id="same">bundle=#{bundle} AND dataset_id=#{dataset} AND scope=#{scope} AND r9_version=#{model}</sql>
+    <select id="counts" resultType="com.recsys.offline.persistence.mapper.dataset.DatasetRecallMapper$Counts">
+        SELECT (SELECT count(*)::int FROM training_v1.recall_tower WHERE bundle=#{bundle}) AS tower,
+            (SELECT count(*)::int FROM training_v1.recall_mind WHERE bundle=#{bundle}) AS mind,
+            (SELECT count(*)::int FROM training_v1.recall_graph_user WHERE bundle=#{bundle}) AS graph_user,
+            (SELECT count(*)::int FROM training_v1.recall_graph_item WHERE bundle=#{bundle}) AS graph_item,
+            (SELECT count(*)::int FROM training_v1.recall_code WHERE bundle=#{bundle}) AS codes
+        FROM training_v1.recall_release WHERE <include refid="same"/>
+    </select>
+    <sql id="itemVectors">
+        SELECT r.bundle,m.item_id,CAST(p.embedding AS vector)
+        FROM training_v1.recall_release r JOIN training_v1.published_movie m USING(dataset_id)
+        JOIN (VALUES
+            <foreach collection="rows" item="v" separator=",">(#{v.id},#{v.embedding})</foreach>
+        ) AS p(id,embedding) ON p.id=m.item_id
+        WHERE r.bundle=#{bundle} AND r.published_at IS NULL ON CONFLICT DO NOTHING
+    </sql>
+    <insert id="tower">
+        INSERT INTO training_v1.recall_tower(bundle,item_id,embedding) <include refid="itemVectors"/>
+    </insert>
+    <insert id="mind">
+        INSERT INTO training_v1.recall_mind(bundle,item_id,embedding) <include refid="itemVectors"/>
+    </insert>
+    <insert id="graphItem">
+        INSERT INTO training_v1.recall_graph_item(bundle,item_id,embedding) <include refid="itemVectors"/>
+    </insert>
+    <insert id="graphUser">
+        INSERT INTO training_v1.recall_graph_user(bundle,user_id,embedding)
+        SELECT r.bundle,p.id,CAST(p.embedding AS vector)
+        FROM training_v1.recall_release r CROSS JOIN (VALUES
+            <foreach collection="rows" item="v" separator=",">(#{v.id},#{v.embedding})</foreach>
+        ) AS p(id,embedding)
+        WHERE r.bundle=#{bundle} AND r.published_at IS NULL AND EXISTS (
+            SELECT 1 FROM training_v1.published_rating t WHERE t.dataset_id=r.dataset_id AND t.user_id=p.id)
+        ON CONFLICT DO NOTHING
+    </insert>
+    <insert id="codes">
+        INSERT INTO training_v1.recall_code(bundle,item_id,c0,c1,c2)
+        SELECT r.bundle,p.id,p.c0,p.c1,p.c2
+        FROM training_v1.recall_release r JOIN training_v1.published_movie m USING(dataset_id)
+        JOIN (VALUES
+            <foreach collection="rows" item="c" separator=",">(#{c.id},#{c.c0},#{c.c1},#{c.c2})</foreach>
+        ) AS p(id,c0,c1,c2) ON p.id=m.item_id
+        WHERE r.bundle=#{bundle} AND r.published_at IS NULL ON CONFLICT DO NOTHING
+    </insert>
+    <update id="publish">
+        UPDATE training_v1.recall_release SET published_at=now() WHERE <include refid="same"/> AND published_at IS NULL
+    </update>
+    <select id="published" resultType="boolean">
+        SELECT EXISTS(SELECT 1 FROM training_v1.recall_release WHERE <include refid="same"/> AND published_at IS NOT NULL)
+    </select>
+</mapper>

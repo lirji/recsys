@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.recsys.recall.persistence.mapper.derived.PublishedRecallMapper">
+    <select id="version" resultType="string">
+        SELECT r9_version FROM training_v1.recall_release
+        WHERE bundle=#{bundle} AND scope=#{scope} AND dataset_id=#{dataset} AND published_at IS NOT NULL
+    </select>
+    <sql id="active">
+        bundle=#{bundle} AND EXISTS (SELECT 1 FROM training_v1.recall_release WHERE bundle=#{bundle} AND published_at IS NOT NULL)
+    </sql>
+    <select id="nearest" resultMap="com.recsys.recall.persistence.mapper.derived.EmbeddingMapper.match">
+        SELECT item_id, 1 - (embedding &lt;=&gt; #{q,jdbcType=OTHER}) AS sim
+        FROM
+        <choose>
+            <when test="kind == 'tower'">training_v1.recall_tower</when>
+            <when test="kind == 'mind'">training_v1.recall_mind</when>
+            <when test="kind == 'graph'">training_v1.recall_graph_item</when>
+            <otherwise>(SELECT item_id, embedding, bundle FROM training_v1.recall_tower WHERE false) AS invalid</otherwise>
+        </choose>
+        WHERE <include refid="active"/>
+        <!-- 本批 64 维小表精确排序。长尾相同向量会挤满近似队列，且不同 ef_search 可能漏掉兴趣峰。 -->
+        ORDER BY sim DESC, item_id LIMIT #{limit}
+    </select>
+    <select id="scores" resultMap="com.recsys.recall.persistence.mapper.derived.EmbeddingMapper.match">
+        SELECT item_id, 1 - (embedding &lt;=&gt; #{q,jdbcType=OTHER}) AS sim
+        FROM training_v1.recall_tower WHERE <include refid="active"/> AND item_id IN
+        <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+    </select>
+    <select id="profile" resultType="string">
+        SELECT embedding::text FROM training_v1.recall_graph_user WHERE <include refid="active"/> AND user_id=#{user}
+    </select>
+    <select id="codes" resultMap="com.recsys.recall.persistence.mapper.derived.SemanticCodeMapper.code">
+        SELECT item_id,c0,c1,c2 FROM training_v1.recall_code WHERE <include refid="active"/>
+        AND item_id=ANY(#{ids,typeHandler=com.recsys.persistence.typehandler.LongArrayTypeHandler})
+    </select>
+    <select id="candidates" resultMap="com.recsys.recall.persistence.mapper.derived.SemanticCodeMapper.code">
+        SELECT item_id,c0,c1,c2 FROM training_v1.recall_code WHERE <include refid="active"/>
+        AND c0=ANY(#{codes,typeHandler=com.recsys.persistence.typehandler.IntegerArrayTypeHandler})
+    </select>
+    <select id="prefix" resultType="long">
+        SELECT item_id FROM training_v1.recall_code WHERE <include refid="active"/> AND c0=#{c0}
+        <if test="c1 != null">AND c1=#{c1}</if>
+        <if test="c2 != null">AND c2=#{c2}</if>
+        ORDER BY item_id LIMIT 20
+    </select>
+</mapper>

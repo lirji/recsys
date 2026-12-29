@@ -25,4 +25,7 @@ public interface EmbeddingClient {
 
     /** 模型标识,写入 item_embedding.model,便于换模型与灰度。 */
     String modelName();
+
+    /** 仅支持按实际装载字节和预处理规则绑定的实现可以参与版本化检索。 */
+    default String indexSpace() { return ""; }
 }

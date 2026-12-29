@@ -15,10 +15,9 @@ import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.transaction.support.TransactionTemplate;
 
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
+import com.recsys.common.embedding.VectorRevision;
 import java.util.Arrays;
-import java.util.HexFormat;
+import java.util.ArrayList;
 
 /** 在独立的训练库内按预算续建版本化向量，绝不调用外部模型或覆盖旧向量表。 */
 @EnableConfigurationProperties(EmbeddingProperties.class)
@@ -27,7 +26,6 @@ public final class DatasetVectorsJob implements OfflineJob {
     private final DatasetVectorMapper mapper;
     private final TransactionTemplate tx;
     private final LocalBgeEmbeddingClient client;
-    private final String space;
 
     /** 只加载本地客户端，未配置明确的训练库时拒绝执行。 */
     public DatasetVectorsJob(@Value("${DATASET_JDBC_URL:}") String url, @Value("${DATASET_DB_USER:}") String user,
@@ -42,9 +40,6 @@ public final class DatasetVectorsJob implements OfflineJob {
                 "classpath*:mapper/offline/dataset/*.xml")).getMapper(DatasetVectorMapper.class);
         tx = new TransactionTemplate(new DataSourceTransactionManager(source));
         this.client = client;
-        var cfg = props.getLocal();
-        space = "title-genres-v1/mean-positive-v2/" + client.loadedArtifacts() + "/" + cfg.getPooling()
-                + "/" + cfg.isLowercase() + "/" + cfg.getMaxSeqLen();
     }
 
     @Override public String name() { return NAME; }
@@ -57,14 +52,14 @@ public final class DatasetVectorsJob implements OfflineJob {
         int budget = JobArguments.integer(args, "item-budget", 100);
         if (!dataset.matches("[a-f0-9]{64}") || !scope.matches("[a-zA-Z0-9_-]{1,48}")
                 || budget < 1 || budget > 100000) throw new PublicErrorException(ErrorCode.JOB_INVALID_ARGUMENT);
-        String input = space + "/" + scope + "/" + dataset + "/" + cutoff;
-        String version = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
-                .digest(input.getBytes(StandardCharsets.UTF_8)));
+        String version = VectorRevision.of(scope, dataset, cutoff, client).version();
         mapper.start(new DatasetVectorMapper.Release(version, dataset, scope, cutoff));
         if (mapper.counts(version) == null) throw new PublicErrorException(ErrorCode.JOB_INVALID_ARGUMENT);
         while (budget > 0) {
             var page = mapper.missing(version, Math.min(100, budget));
             if (page.isEmpty()) break;
+            // 推理在数据库事务外完成。一次写入一页，避免每部影片新建 JDBC 连接。
+            var rows = new ArrayList<DatasetVectorMapper.Input>(page.size());
             for (var movie : page) {
                 var vector = client.embedText(movie.title().strip() + " " + movie.genres().replace('|', ' '));
                 double norm = 0;
@@ -72,9 +67,14 @@ public final class DatasetVectorsJob implements OfflineJob {
                 if (vector.length != 768 || !Double.isFinite(norm) || norm <= 0) {
                     throw new PublicErrorException(ErrorCode.JOB_EXECUTION_FAILED);
                 }
-                mapper.append(version, movie.itemId(), Arrays.toString(vector));
-                budget--;
+                rows.add(new DatasetVectorMapper.Input(movie.itemId(), Arrays.toString(vector)));
             }
+            int inserted = mapper.append(version, rows);
+            // 并行续跑者可能先写完同一页。零新增时必须确认缺口已经前移。
+            if (inserted == 0 && mapper.missing(version, 1).equals(page.subList(0, 1))) {
+                throw new PublicErrorException(ErrorCode.JOB_EXECUTION_FAILED);
+            }
+            budget -= page.size();
         }
         var result = tx.execute(status -> {
             var counts = mapper.counts(version);
