@@ -117,3 +117,12 @@ docker compose -f docker/docker-compose.yml -f docker/compose.rank-bundle.yml co
 `RANK_BUNDLE_DIR` 指宿主机上可供 UID 1001 读取的绝对路径。覆盖文件仅挂载目录并传入清单摘要，默认 v1 和采集开关不变。配置任一制品属性后，加载失败不再尝试旧 classpath 模型。全局 onnx 依赖现有 readiness，默认 v1 时坏包只导致相应请求回退。回切时停止实验新分配，换回上一对目录和摘要并重启核验。旧配置未提供这两个属性时仍可按既有路径装载。
 
 隔离验证覆盖排序模块 38 项测试、两次干净打包、非特权容器断网只读加载、替换模型后拒绝。探针模型只取输入首列，候选预测值为 0.75 与 0.25。仍缺实际业务包、逐实例验收、实验发布准入、召回和广告宿主适配以及镜像晋级检查。CI 夹具不能证明这些条件已满足。
+
+**06 部分完成。** 新增独立文件预检，未改变旧导入语义。获准的 MovieLens small 输入目录应同时包含 movies.csv 与 ratings.csv。显式给出秒级截点，按两份文件的实际字节和截点计算摘要。只输出汇总。每个文件最多 64 MiB，物品最多 10 万，评分最多 100 万。拒绝空文件、未收录影片、重复用户影片对、超窗和非法半星评分。作业禁止与导入命令混跑。
+
+```sh
+java -jar recsys-offline/target/recsys-offline-*.jar --job=dataset-preflight \
+  --recsys.offline.movielens-path="$APPROVED_INPUT_DIR" --cutoff-seconds="$CUTOFF_SECONDS"
+```
+
+已用断网容器和只读合成文件验证成功与孤儿评分失败。预检不发布数据，不代表真实训练数据已批准。下一步是隔离暂存、批次续跑、核对摘要后发布和 25 的跨实现反馈样例。旧 import-behavior 仍会清理场景，禁止把预检通过当作共享库导入许可。
