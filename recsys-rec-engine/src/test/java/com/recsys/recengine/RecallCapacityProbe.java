@@ -41,12 +41,22 @@ class RecallCapacityProbe extends RecommendIntegrationTest {
         start = System.nanoTime();
         var durations = new ArrayList<Long>();
         int full = 0, empty = 0;
+        var previous = outcomes();
         for (int i = 0; i < 600; i++) {
             Thread.sleep(Math.max(0, 500L * i - elapsed(start)));
             long begin = System.nanoTime();
             var result = orchestrator.naturalCandidates(new RecommendRequest(10000L + i, 3, "feed")).response();
             durations.add(TimeUnit.NANOSECONDS.toMicros(System.nanoTime() - begin));
-            if (result.items().isEmpty()) empty++;
+            var current = outcomes();
+            if (result.items().isEmpty()) {
+                empty++;
+                // 单线程隔离调用按相邻读数求差，避免用全窗聚合猜测某次空结果的原因。
+                for (var entry : current.entrySet()) {
+                    double delta = entry.getValue() - previous.getOrDefault(entry.getKey(), 0.0);
+                    if (delta > 0) System.out.printf("CAPACITY empty index=%d %s delta=%.0f%n", i, entry.getKey(), delta);
+                }
+            }
+            previous = current;
             if (result.items().size() == 3) full++;
         }
         Thread.sleep(Math.max(0, 300_000 - elapsed(start)));
@@ -69,6 +79,16 @@ class RecallCapacityProbe extends RecommendIntegrationTest {
         assertTrue(recommend(9002, 3).items().isEmpty());
         assertFalse(redis.hasKey(RedisKeys.recommendResult(9002, "feed", 3, null)));
         report("controls");
+    }
+
+    private java.util.Map<String,Double> outcomes() {
+        var values = new java.util.TreeMap<String,Double>();
+        for (String name : java.util.List.of("recsys.recall.channel", "recsys.recall.hot", "recsys.recall.execution")) {
+            for (Counter counter : metrics.find(name).counters()) {
+                values.put(name + counter.getId().getTags(), counter.count());
+            }
+        }
+        return values;
     }
 
     private long elapsed(long start) {
