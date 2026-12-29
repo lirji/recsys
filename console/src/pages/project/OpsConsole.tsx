@@ -1,3 +1,5 @@
+import JobCenter from '../../components/jobs/JobCenter';
+import { features } from '../../config/features';
 import { useQuery } from '@tanstack/react-query';
 import { Alert, Card, Empty, Space, Table, Tag, Typography } from 'antd';
 import { CloudServerOutlined, SettingOutlined } from '@ant-design/icons';
@@ -40,6 +42,10 @@ function jobDetail(row: SystemJobStatus): string {
 }
 
 export default function OpsConsole() {
+  return features.jobRuns ? <JobCenter legacy={<LegacyOps />} /> : <LegacyOps />;
+}
+
+function LegacyOps() {
   const query = useQuery({
     queryKey: queryKeys.systemOps(),
     queryFn: getSystemOps,
@@ -55,11 +61,11 @@ export default function OpsConsole() {
 
   return (
     <Space direction="vertical" size={16} style={{ width: '100%' }}>
-      <PageHeader
+      {!features.jobRuns && <PageHeader
         title="热配置 / 作业状态"
         accent={ACCENTS.rank}
         description="只读查看 Redis recsys:tuning 覆盖与离线作业 job:status。改配置请走 redis-cli / Nacos,本页不提供写操作。"
-      />
+      />}
       {!snap.redisAvailable ? (
         <Alert type="warning" showIcon message={formatError('CONSOLE_OPS_UNAVAILABLE')} />
       ) : null}

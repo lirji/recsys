@@ -27,7 +27,7 @@
 |10、11、23|[本地广告输入核对](INTEGRATION.md#local-ad-inference)验证 DFM 和 Uplift 数值输出|冻结来源、训练准入、真实分组与独立效果验证|
 |14、27、28|[独占 SpiceDB](INTEGRATION.md#local-authorization) 验证七类资源跨范围拒绝和撤权，隔离策略对比台失败不转旧接口|真实组织授权、撤权联调、跨服务审计及其他策略的同批次对照|
 |17|目录库明确采用 PostgreSQL 错误映射，断库首错不再额外请求元数据。已验证实际停库、原端口恢复和原命令重放|其他故障组合与联合恢复|
-|32、33|[DAG 租约保护](QUALITY.md#dag-lease)和[发布巡检](QUALITY.md#jobs-audit)支持持久运行、检查点、版本复核、质量过期与恢复，CLI、XXL-JOB、授权 API 和独立取消通道已验证|控制台闭环、其余旧作业迁移与获准环境联调|
+|32、33|[DAG 租约保护](QUALITY.md#dag-lease)和[发布巡检](QUALITY.md#jobs-audit)支持持久运行、检查点、版本复核、质量过期与恢复，CLI、XXL-JOB、授权 API、独立取消和[作业与诊断页面](CONSOLE.md#jobs-ui)已验证|其余旧作业迁移与获准环境联调|
 |38|[中文词典](PRODUCT.md#alias-pilot)隔离别名读写与检索|正式词典授权、在线增量同步、分组评测和联想界面|
 |43|[单位置 CPC 模拟](BUSINESS.md#cpc-replay)支持模拟预算、频控和用户簇重抽样分位数|受权样本、总体估计、混排模拟、命令及运行账|
 |48|[单次请求分析](BUSINESS.md#trace-analysis)按次核验、证据引用、缺失拒答和模拟撤权|跨来源诊断与真实授权联调|

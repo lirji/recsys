@@ -5,6 +5,8 @@ import { ReloadOutlined } from '@ant-design/icons';
 import { getDiagnosis } from '../../api/diagnosis';
 import { levelFilter, sourceFilter, sourceNames } from '../../api/alerts';
 import { toApiError } from '../../api/errors';
+import Readiness from '../../components/jobs/Readiness';
+import { features } from '../../config/features';
 import PageHeader from '../../components/PageHeader';
 import { ChartSkeleton } from '../../components/Skeletons';
 import { ACCENTS } from '../../theme/tokens';
@@ -67,6 +69,7 @@ export default function Diagnosis() {
           </Button>
         }
       />
+      {features.readiness && <Readiness />}
       {source && (
         <div className="obs-line">
           <strong>来源 {sourceNames[source]}</strong>

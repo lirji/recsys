@@ -15,6 +15,7 @@ const User360 = lazyPage(() => import('./pages/project/User360'));
 const Observability = lazyPage(() => import('./pages/project/Observability'));
 const Diagnosis = lazyPage(() => import('./pages/project/Diagnosis'));
 const AlertsPanel = lazyPage(() => import('./pages/project/Alerts'));
+const JobDetail = lazyPage(() => import('./pages/project/JobDetail'));
 const OpsConsole = lazyPage(() => import('./pages/project/OpsConsole'));
 const RecommendConsole = lazyPage(() => import('./pages/online/RecommendConsole'));
 const SearchConsole = lazyPage(() => import('./pages/online/SearchConsole'));
@@ -82,6 +83,7 @@ export default function AppRoutes() {
         <Route path="/observability" element={<RequireRole roles={['ADMIN']}><Observability /></RequireRole>} />
         <Route path="/diagnosis" element={<RequireRole roles={['ADMIN']}><Diagnosis /></RequireRole>} />
         <Route path="/alerts" element={<RequireRole roles={['ADMIN']}><AlertsPanel /></RequireRole>} />
+        <Route path="/ops/runs/:runId" element={<RequireRole roles={['ADMIN']}><JobDetail /></RequireRole>} />
         <Route path="/ops" element={<RequireRole roles={['ADMIN']}><OpsConsole /></RequireRole>} />
 
         <Route path="/recommend" element={<RecommendConsole />} />

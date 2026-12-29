@@ -5,17 +5,32 @@ import { http } from './client';
 import { identifier, object, oneOf, requireData, validCommandId } from './contract';
 import { ClientError, toApiError } from './errors';
 import { exposureRequestOptions, type ExposureIdentity } from './exposure';
+import {
+  checkJobReceipt,
+  jobPath,
+  jobReceipt,
+  sha,
+  validateJobIntent,
+  type JobAction,
+} from './jobs';
 import { assertIdentity, scopedGet } from './scoped';
 
-export type CommandResource = { kind: 'experiment' } | { kind: 'incident'; id: string };
+export type CommandResource =
+  | { kind: 'experiment' }
+  | { kind: 'incident'; id: string }
+  | { kind: 'job'; id: string; control?: boolean };
 export type VersionReceipt = {
   id: string;
-  state: 'SENDING' | 'PENDING' | 'COMPLETED' | 'REJECTED' | 'UNCERTAIN' | 'CONFLICT';
+  state: 'SENDING' | 'PENDING' | 'COMPLETED' | 'REJECTED' | 'UNCERTAIN' | 'CONFLICT' | 'PAUSED';
+  jobAction?: JobAction;
+  resultRef?: string;
   version?: string;
   expectedVersion?: string;
 };
 
 function endpoint(resource: CommandResource) {
+  if (resource.kind === 'job')
+    return jobPath + '#' + sha(resource.id) + (resource.control ? '/control' : '');
   if (resource.kind === 'experiment') return '/api/experiment/commands';
   return `/api/console/incidents/${encodeURIComponent(identifier(resource.id))}/actions`;
 }
@@ -55,6 +70,27 @@ function setReceipt(path: string, result: VersionReceipt) {
 }
 
 function parseResult(value: unknown, resource: CommandResource, id: string): VersionReceipt {
+  if (resource.kind === 'job') {
+    const r = jobReceipt(value);
+    requireData(
+      r.commandId === id &&
+        r.resourceId === resource.id &&
+        Boolean(resource.control) === (r.action === 'CANCEL'),
+    );
+    const state =
+      r.state === 'SUCCEEDED'
+        ? 'COMPLETED'
+        : r.state === 'ACCEPTED' || r.state === 'RUNNING'
+          ? 'PENDING'
+          : r.state;
+    return {
+      id,
+      state,
+      version: r.version,
+      jobAction: r.action,
+      resultRef: r.resultRef ?? undefined,
+    };
+  }
   const row = object(value);
   requireData(
     row.commandId === id && (resource.kind !== 'incident' || row.incidentId === resource.id),
@@ -72,15 +108,31 @@ export async function queryVersionCommand(
   id: string,
   signal: AbortSignal,
 ) {
-  const enabled = resource.kind === 'experiment' ? features.experimentVersions : features.incidents;
+  const enabled =
+    resource.kind === 'job'
+      ? features.jobRuns
+      : resource.kind === 'experiment'
+        ? features.experimentVersions
+        : features.incidents;
   if (!enabled) throw new ClientError('FORBIDDEN');
   if (!validCommandId(id)) throw new ClientError('BAD_REQUEST');
   const path = endpoint(resource);
   const previous = receipts.get(path);
-  const result = parseResult(await scopedGet(path + '/' + id, identity, signal), resource, id);
-  if (previous?.id === id && result.state === 'COMPLETED')
+  const result = parseResult(
+    resource.kind === 'job'
+      ? await checkJobReceipt(identity, id, signal)
+      : await scopedGet(path + '/' + id, identity, signal),
+    resource,
+    id,
+  );
+  if (previous?.id === id && previous.jobAction)
+    requireData(previous.jobAction === result.jobAction);
+  if (resource.kind !== 'job' && previous?.id === id && result.state === 'COMPLETED')
     requireData(previous.expectedVersion !== result.version);
-  if (previous?.id === id && (previous.state === 'COMPLETED' || previous.state === 'REJECTED'))
+  if (
+    previous?.id === id &&
+    (previous.state === 'COMPLETED' || previous.state === 'REJECTED' || previous.state === 'PAUSED')
+  )
     requireData(
       result.state === previous.state && (!previous.version || result.version === previous.version),
     );
@@ -107,7 +159,11 @@ export async function submitVersionCommand(
   },
 ) {
   const enabled =
-    resource.kind === 'experiment' ? features.experimentCommands : features.incidentActions;
+    resource.kind === 'job'
+      ? features.jobCommands
+      : resource.kind === 'experiment'
+        ? features.experimentCommands
+        : features.incidentActions;
   if (!enabled) throw new ClientError('FORBIDDEN');
   const path = endpoint(resource);
   if (resource.kind === 'incident') {
@@ -117,6 +173,13 @@ export async function submitVersionCommand(
     if (body.action === 'TRANSFER') identifier(body.assigneeId);
     else requireData(body.assigneeId === undefined);
   }
+  let jobAction: JobAction | undefined;
+  if (resource.kind === 'job') {
+    jobAction = oneOf(body.action, ['VALIDATE', 'RUN', 'RESUME', 'CANCEL']);
+    requireData((jobAction === 'CANCEL') === Boolean(resource.control));
+    requireData(body.assigneeId === undefined && body.targetVersion === undefined);
+    validateJobIntent(resource.id, jobAction, body.expectedVersion, body.changes);
+  }
   if (isOutstanding(receipts.get(path))) throw new ClientError('CONFLICT');
   if (!globalThis.crypto?.randomUUID || typeof globalThis.structuredClone !== 'function')
     throw new ClientError('SERVICE_UNAVAILABLE');
@@ -124,13 +187,29 @@ export async function submitVersionCommand(
   const id = crypto.randomUUID();
   const data = { ...structuredClone(body), commandId: id };
   const save = (receipt: VersionReceipt) =>
-    setReceipt(path, { ...receipt, expectedVersion: body.expectedVersion });
+    setReceipt(path, {
+      ...receipt,
+      ...(jobAction ? { jobAction } : {}),
+      expectedVersion: body.expectedVersion,
+    });
   save({ id, state: 'SENDING' });
   try {
-    const response = await http.post<unknown>(path, data, exposureRequestOptions(identity));
+    const response =
+      resource.kind === 'job'
+        ? await http.put<unknown>(
+            jobPath + '/' + id,
+            { ...object(data.changes), action: data.action, expectedVersion: data.expectedVersion },
+            exposureRequestOptions(identity),
+          )
+        : await http.post<unknown>(path, data, exposureRequestOptions(identity));
     await assertIdentity(identity);
     const result = parseResult(response.data, resource, id);
-    requireData(result.state !== 'COMPLETED' || result.version !== body.expectedVersion);
+    if (resource.kind === 'job') {
+      requireData(
+        result.jobAction === jobAction &&
+          response.status === (result.state === 'PENDING' ? 202 : 200),
+      );
+    } else requireData(result.state !== 'COMPLETED' || result.version !== body.expectedVersion);
     return save(result);
   } catch (error) {
     if (identity.epoch !== exposureEpoch()) throw new CanceledError();

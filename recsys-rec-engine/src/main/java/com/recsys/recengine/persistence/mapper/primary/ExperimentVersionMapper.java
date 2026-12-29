@@ -24,7 +24,7 @@ public interface ExperimentVersionMapper {
     /** 仅取当前范围内指定实验版本的准入依据。 */
     RankProof rankProof(@Param("scope") String scope, @Param("version") String version);
     record Member(String instance, boolean expected, boolean loaded, String version, String probe,
-                  String artifact, Long observedMs, Long lastSuccessMs, String reason) {}
+                  String artifact, Long observedMs, Long lastSuccessMs, String target, String reason) {}
     /** 以数据库时钟为准，禁止未来时刻推断。 */
     long databaseTime();
     /** 返回指定时点本范围的全部期望及额外实例，不含原始特征、探针身份或目录。 */

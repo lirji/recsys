@@ -1,0 +1,115 @@
+.job-panel,
+.job-record {
+  overflow-wrap: anywhere;
+  gap: var(--gap-group);
+}
+.job-panel b,
+.job-panel strong {
+  color: var(--heading);
+}
+.job-panel summary {
+  cursor: pointer;
+  display: list-item;
+  color: var(--heading);
+  padding-block: var(--gap-control);
+}
+.job-toolbar,
+.job-facts {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--gap-control);
+}
+.job-toolbar > * {
+  min-width: 0;
+  max-width: 100%;
+}
+.job-toolbar a,
+.job-toolbar .ant-btn {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--control-touch);
+}
+.job-record {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  padding-block-start: var(--gap-group);
+  border-block-start: 1px solid var(--divider);
+}
+.job-facts {
+  color: var(--secondary);
+  font-size: var(--font-caption);
+  justify-content: start;
+  column-gap: var(--gap-section);
+}
+.job-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  text-align: start;
+  font-variant-numeric: tabular-nums;
+}
+.job-table th,
+.job-table td {
+  text-align: start;
+  border-block-end: 1px solid var(--divider);
+  padding: var(--gap-control);
+  font-size: var(--font-caption);
+  vertical-align: middle;
+}
+.job-table th {
+  color: var(--secondary);
+}
+.job-panel .ant-tag {
+  margin-inline-end: 0;
+  white-space: normal;
+}
+@media (max-width: 767px) {
+  .job-table,
+  .job-table tbody,
+  .job-table tr {
+    display: block;
+  }
+  .job-table thead {
+    position: absolute;
+    clip-path: inset(50%);
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+  }
+  .job-table tr {
+    padding-block: var(--gap-control);
+    border-block-start: 1px solid var(--divider);
+  }
+  .job-table td {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+    gap: var(--gap-control);
+    padding: var(--gap-hint) 0;
+    border: 0;
+  }
+  .job-table td::before {
+    content: attr(data-label);
+    color: var(--secondary);
+  }
+  .job-panel summary {
+    min-height: var(--control-touch);
+  }
+}
+
+.job-error {
+  color: var(--heading);
+}
+.job-tabs .ant-tabs-nav {
+  margin-block-end: 0;
+}
+@media (max-width: 767px) {
+  .job-tabs .ant-tabs-tab + .ant-tabs-tab {
+    margin-inline-start: var(--gap-group);
+  }
+  .job-tabs .ant-tabs-tab {
+    font-size: var(--font-caption);
+    min-height: var(--control-touch);
+  }
+}

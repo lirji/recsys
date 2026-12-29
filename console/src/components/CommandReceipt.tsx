@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { Alert, Button, Input, Typography } from 'antd';
 import { validCommandId } from '../api/contract';
 import type { ExposureIdentity } from '../api/exposure';
@@ -13,6 +14,7 @@ import {
 import { useVersionReceipt } from '../hooks/useVersionReceipt';
 
 const labels = {
+  PAUSED: '执行暂停，请核对运行记录与检查点',
   SENDING: '正在提交',
   PENDING: '命令已接收，等待完成',
   UNCERTAIN: '未收到可核验的回执，请按原号查询',
@@ -75,6 +77,9 @@ export default function CommandReceipt({
           <Typography.Text className="mono" copyable>
             {view.id}
           </Typography.Text>
+          {resource.kind === 'job' && view.resultRef && (
+            <Link to={'/ops/runs/' + view.resultRef}>查看关联运行</Link>
+          )}
           {pending && '请先复制编号。关闭页面或切换身份会清除本地记录。'}
         </div>
       )}

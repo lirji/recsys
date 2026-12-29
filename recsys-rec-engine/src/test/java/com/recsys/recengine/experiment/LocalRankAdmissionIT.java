@@ -150,6 +150,9 @@ class LocalRankAdmissionIT {
                     }
                 } finally { pool.close(); }
                 var status = first.readiness(null);
+                assertThat((java.util.List<?>)status.get("members")).hasSize(2)
+                        .allMatch(member -> ((com.recsys.recengine.persistence.mapper.primary.ExperimentVersionMapper.Member)member)
+                                .target().equals(current.version()));
                 assertThat(first.readiness((long)status.get("asOf"))).doesNotContainKey("execution");
                 var result = (ServingSnapshot)status.get("execution");
                 assertThat(result.adopted()).isEqualTo(20);

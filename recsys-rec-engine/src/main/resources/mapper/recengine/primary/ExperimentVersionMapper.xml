@@ -118,7 +118,7 @@
             LEFT JOIN applied a ON a.instance=n.name AND a.boot=p.boot AND a.version=p.version
         )
         SELECT name AS instance,declared IS NOT NULL AS expected,loaded,version,probe,artifact,
-               observed_ms,success AS last_success_ms,
+               observed_ms,success AS last_success_ms,target,
                CASE WHEN batches&lt;&gt;1 OR declared&gt;1 THEN 'AMBIGUOUS'
                     WHEN declared IS NULL THEN 'UNLISTED'
                     WHEN boots&gt;1 THEN 'DUPLICATE_BOOT'

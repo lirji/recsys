@@ -17,7 +17,7 @@ export default defineConfig({
       CONSOLE_ISOLATED: 'true',
       VITE_AUTH_MODE: 'legacy',
       VITE_CONSOLE_FEATURES:
-        'traces,trace-assistant,series,vitals,experience-read,experience-send,incidents,incident-actions,catalog-commands,catalog-writes,catalog-pages,experiment-history,experiment-versions,experiment-commands',
+        'traces,trace-assistant,series,vitals,experience-read,experience-send,incidents,incident-actions,catalog-commands,catalog-writes,catalog-pages,experiment-history,experiment-versions,experiment-commands,readiness,job-runs,job-commands',
       VITE_EXPERIENCE_SAMPLE_RATE: '1',
       VITE_CONSOLE_BUILD: 'fixture-v1',
     },

@@ -83,3 +83,15 @@ main.tsx / AuthProvider / GlobalUserProvider / BrowserRouter
 按 [DESIGN.md](../../../DESIGN.md)、[tokens.ts](../../../console/src/theme/tokens.ts) 和 [antdTheme.ts](../../../console/src/theme/antdTheme.ts) 复用浅色主题。992 以下侧栏变抽屉，768 以下条件、结果、动作依次纵排。局部表格允许滚动，长 ID 可换行。状态有文字，图表有等价表，按钮可键盘操作，进度使用适当的 aria-live，弹层关闭回原触发器，尊重减少动效设置。
 
 实施时每轮执行令牌检查，在 390、767、768、991、992、1440 宽度渲染并截图，覆盖长标题、长 ID、金额、小数、跨页返回、组合输入、切账号、空集、过期和失败重试。检查遮挡、焦点、点击命中、请求次数和真实写入结果，修改后复测。设计文档本身没有修改任何页面或令牌。
+
+<a id="jobs-ui"></a>
+
+## 作业与模型证据页面 · 2026-12-30
+
+**开关和入口。** 构建时按需在 VITE_CONSOLE_FEATURES 增加 readiness、job-runs，操作另加 job-commands。入口只面向管理员，服务端另按 [作业与授权](QUALITY.md#jobs-audit) 和 [模型准入](SERVING.md#rank-admission) 校验。关闭写入口保留回查。关闭 job-runs 后恢复原热配置和旧作业状态，深链不发敏感请求。
+
+**核对流程。** /diagnosis 同时显示模型部署清单与当前实例的请求窗口。清单外实例、重复启动或实际版本不符均不能判为全部就绪。缺窗口和零流量分别显示。/ops 选中状态与批次后进入 /ops/runs/:runId，对照运行、检查点、租约、尝试、质量分子分母及当前策略门槛。返回时按原历史条目还原筛选、游标与焦点。游标过期重新读首批。页面显示读取时间，刷新重新核验。
+
+**命令。** 在已登记计划核对输入摘要，预检成功且本人具有运行权限才可申请执行。续办和取消显示原运行号和版本，单独确认。202 后最多主动查询四次，回执不明时仅允许原号查询。取消与执行独立编号。重进页面可在“我的回执”查询。身份变化清空临时历史。隔离前端测试使用脱敏构造响应，服务端用实际数据库和权限组件另测。
+
+**复验。** console 目录执行 npm run lint、npm run test:run、npm run build、npm run test:e2e、npm run test:e2e:extensions。四个新增场景在 Chromium、Firefox、WebKit 和六个宽度通过，覆盖失联、拒绝、质量过期、恢复焦点和原号查询。两个策略对比场景用 VITE_DEBUG_DECISIONS_ENABLED=true 独立构建后按文件补跑。
