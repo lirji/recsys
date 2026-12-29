@@ -66,7 +66,7 @@ public class GatewaySecurityConfig {
             // 本地演示关闭认证时也不能代理敏感扩展路由。
             http.authorizeExchange(ex -> ex
                     .pathMatchers(HttpMethod.GET, com.recsys.platform.security.ConsoleRoutes.publicReads()).permitAll()
-                    .pathMatchers("/api/debug/**", "/api/console/**", "/api/experiment/versions/**", "/api/experiment/commands/**",
+                    .pathMatchers("/api/me/**", "/api/debug/**", "/api/console/**", "/api/experiment/versions/**", "/api/experiment/commands/**",
                             "/api/advertiser/catalog-capabilities", "/api/advertiser/search", "/api/advertiser/*/ad/search").denyAll()
                     .anyExchange().permitAll());
             return http.build();
@@ -163,15 +163,24 @@ public class GatewaySecurityConfig {
         JwtAuthenticationConverter converter = new JwtAuthenticationConverter();
         converter.setJwtGrantedAuthoritiesConverter(jwt -> {
             Object groups = jwt.getClaim("groups");
-            return rolesFromGroups(groups instanceof Collection<?> col ? col : List.of(), groupRoles);
+            // 只接受当前组织的完整组名。签发方明确给出短名时保留旧映射。
+            return rolesFromGroups(groups instanceof Collection<?> col ? col : List.of(), groupRoles,
+                    jwt.getClaimAsString("owner"));
         });
         return converter;
     }
 
     static Collection<GrantedAuthority> rolesFromGroups(Collection<?> groups, Map<String, String> groupRoles) {
+        return rolesFromGroups(groups,groupRoles,null);
+    }
+
+    static Collection<GrantedAuthority> rolesFromGroups(Collection<?> groups, Map<String,String> groupRoles,
+                                                        String organization) {
         Collection<GrantedAuthority> authorities = new ArrayList<>();
         for (Object g : groups) {
-            String s = String.valueOf(g);
+            if (!(g instanceof String s)) continue;
+            if (organization!=null && s.contains("/") &&
+                    (!s.startsWith(organization+"/") || s.lastIndexOf('/')!=organization.length())) continue;
             int i = s.lastIndexOf('/');
             String shortName = i >= 0 ? s.substring(i + 1) : s;
             String role = groupRoles.get(shortName);

@@ -25,6 +25,7 @@ class ConsoleBoundaryTest {
         var client = WebTestClient.bindToWebHandler(x -> x.getResponse().setComplete())
                 .webFilter(new WebFilterChainProxy(chain)).build();
         client.post().uri("/api/debug/decisions").exchange().expectStatus().is4xxClientError();
+        client.get().uri("/api/me/preferences").exchange().expectStatus().is4xxClientError();
     }
 
     @Test void publicReadsAreExact() {
@@ -59,6 +60,12 @@ class ConsoleBoundaryTest {
             String pattern=(String)normal.getProperty(base+"predicates[0]");
             org.junit.jupiter.api.Assertions.assertEquals(pattern,local.getProperty(base+"predicates[0]"));
             for (String route:pattern.substring("Path=".length()).split(",")) routes.put(route,id.toString());
+        }
+        for (String key:List.of("deliveries/id","receipts/id","preference-commands/id","session-events/id","sessions/id")) {
+            String owner=routes.entrySet().stream().filter(e->matcher.match(e.getKey(),"/api/me/"+key))
+                    .findFirst().orElseThrow().getValue();
+            org.junit.jupiter.api.Assertions.assertEquals(key.startsWith("receipts") || key.startsWith("session-events")
+                    ?"personal-receipts":"rec-engine",owner);
         }
         for (String key:List.of("readiness","jobs","job-commands/id")) {
             String owner=routes.entrySet().stream().filter(e->matcher.match(e.getKey(),"/api/console/"+key))

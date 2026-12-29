@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.recsys.user.persistence.mapper.PreferenceMapper">
+    <sql id="owner">scope=#{p.scope} AND subject=#{p.subject}</sql>
+    <sql id="writer">scope=#{person.scope} AND subject=#{person.subject}</sql>
+    <select id="head" resultType="com.recsys.user.persistence.mapper.PreferenceMapper$Head" useCache="false" timeout="3">
+        SELECT user_id,revision,write_rules,measure,sessions,soft_ttl_seconds,block_ttl_seconds,soft_permille
+        FROM preferences_v1.preference_head
+        WHERE <include refid="owner"/> AND source=#{p.source} AND enabled AND valid_until>clock_timestamp()
+        <choose><when test="write">FOR UPDATE</when><otherwise>FOR SHARE</otherwise></choose>
+    </select>
+    <select id="live" resultType="com.recsys.user.persistence.mapper.PreferenceMapper$Rule" useCache="false">
+        SELECT rule_id::text,kind,target_id,permille,(extract(epoch FROM expires_at)*1000)::bigint AS expires_ms,version
+          FROM preferences_v1.preference_rule
+         WHERE <include refid="owner"/> AND active AND (expires_at IS NULL OR expires_at>statement_timestamp())
+         ORDER BY version DESC,rule_id LIMIT #{max}
+    </select>
+    <select id="receipt" resultType="com.recsys.user.persistence.mapper.PreferenceMapper$Receipt" useCache="false">
+        SELECT command_id::text,intent,kind,rule_id::text,version FROM preferences_v1.preference_command
+         WHERE <include refid="owner"/> AND source=#{p.source} AND command_id=#{id}::uuid
+    </select>
+    <insert id="audit">
+        INSERT INTO preferences_v1.preference_access(scope,subject,source,operation,allowed)
+        VALUES(#{p.scope},#{p.subject},#{p.source},#{op},#{allowed})
+    </insert>
+    <update id="expire">
+        UPDATE preferences_v1.preference_rule SET active=false,version=#{version}
+         WHERE <include refid="owner"/> AND active AND expires_at&lt;=statement_timestamp()
+    </update>
+    <sql id="expiry">
+        CASE WHEN #{ttl}=0 THEN NULL ELSE clock_timestamp()+#{ttl}*interval '1 second' END
+    </sql>
+    <insert id="insert">
+        INSERT INTO preferences_v1.preference_rule(scope,subject,rule_id,kind,target_type,target_id,active,
+                                                   permille,expires_at,version)
+        VALUES(#{person.scope},#{person.subject},#{ruleId}::uuid,#{kind},
+               CASE WHEN #{kind}='LESS_CATEGORY' THEN 'CATEGORY' ELSE 'ITEM' END,#{target},true,
+               #{permille},<include refid="expiry"/>,#{version})
+    </insert>
+    <update id="renew">
+        UPDATE preferences_v1.preference_rule SET expires_at=<include refid="expiry"/>,
+                 permille=#{permille},version=#{version}
+         WHERE <include refid="writer"/> AND rule_id=#{ruleId}::uuid AND kind=#{kind} AND target_id=#{target} AND active
+    </update>
+    <update id="revoke">
+        UPDATE preferences_v1.preference_rule SET active=false,version=#{version}
+         WHERE <include refid="writer"/> AND rule_id=#{ruleId}::uuid AND active
+    </update>
+    <update id="advance">
+        UPDATE preferences_v1.preference_head SET revision=#{version},updated_at=clock_timestamp()
+         WHERE <include refid="writer"/> AND revision=#{version}-1 AND enabled AND valid_until>clock_timestamp()
+    </update>
+    <insert id="record">
+        INSERT INTO preferences_v1.preference_command(scope,subject,source,command_id,intent,kind,rule_id,version)
+        VALUES(#{person.scope},#{person.subject},#{person.source},#{commandId}::uuid,#{intent},#{kind},#{ruleId}::uuid,#{version})
+    </insert>
+    <insert id="emit">
+        INSERT INTO preferences_v1.preference_outbox(event_id,scope,subject,version,command_id)
+        VALUES(#{eventId}::uuid,#{person.scope},#{person.subject},#{version},#{commandId}::uuid)
+    </insert>
+</mapper>

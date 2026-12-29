@@ -36,7 +36,11 @@ public class InternalTokenAuthFilter extends OncePerRequestFilter {
                 && SecurityContextHolder.getContext().getAuthentication() == null) {
             InternalToken.Claims claims =
                     InternalToken.verify(token, Instant.now().getEpochSecond(), props.getInternalSecret());
-            if (claims != null && !claims.subject().isBlank()) {
+            // 本人令牌和旧网关令牌不互通，避免一方的身份在另一类接口被当成普通登录。
+            String path=request.getRequestURI().substring(request.getContextPath().length());
+            boolean personal=path.startsWith("/api/me/") || path.equals("/api/me");
+            if (claims != null && !claims.subject().isBlank()
+                    && personal==claims.scene().startsWith(com.recsys.common.personal.PersonalIdentity.SCENE)) {
                 var auth = new UsernamePasswordAuthenticationToken(
                         claims.subject(), null, toAuthorities(claims.roles()));
                 auth.setDetails(claims.scene());

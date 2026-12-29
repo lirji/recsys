@@ -38,10 +38,15 @@ spring:
           uri: lb://recsys-behavior
           predicates:
             - Path=/api/sandbox/natural-impressions/**
+        # 回执和会话信号归行为服务，必须先于本人通配路径。
+        - id: personal-receipts
+          uri: lb://recsys-behavior
+          predicates:
+            - Path=/api/me/receipts/**,/api/me/session-events/**
         - id: rec-engine
           uri: lb://recsys-rec-engine
           predicates:
-            - Path=/api/recommend/**,/api/search/**,/api/search-ads/**,/api/feed/**,/api/query/**,/api/user/**,/api/ad/**,/api/experiment/**,/api/sandbox/**,/api/debug/decisions,/api/console/readiness
+            - Path=/api/recommend/**,/api/search/**,/api/search-ads/**,/api/feed/**,/api/query/**,/api/user/**,/api/ad/**,/api/experiment/**,/api/sandbox/**,/api/debug/decisions,/api/console/readiness,/api/me/**
         # 行为上报 → behavior
         - id: behavior
           uri: lb://recsys-behavior

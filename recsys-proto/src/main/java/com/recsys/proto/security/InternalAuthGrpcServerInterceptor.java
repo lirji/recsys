@@ -25,6 +25,8 @@ public class InternalAuthGrpcServerInterceptor implements ServerInterceptor {
     /** 供业务从 gRPC 上下文读取调用方身份。 */
     public static final Context.Key<String> CALLER_SUBJECT = Context.key("recsys-internal-subject");
 
+    /** 只有显式 internal/SERVICE 凭据可以调用受限服务接口。 */
+    public static final Context.Key<String> SERVICE_SUBJECT = Context.key("recsys-service-subject");
     private final Metadata.Key<String> headerKey;
     private final String secret;
     private final boolean required;
@@ -38,7 +40,10 @@ public class InternalAuthGrpcServerInterceptor implements ServerInterceptor {
     @Override
     public <ReqT, RespT> ServerCall.Listener<ReqT> interceptCall(
             ServerCall<ReqT, RespT> call, Metadata headers, ServerCallHandler<ReqT, RespT> next) {
-        String token = headers.get(headerKey);
+        var all=headers.getAll(headerKey);
+        var supplied=all==null?null:all.iterator();
+        String token=supplied!=null && supplied.hasNext()?supplied.next():null;
+        if(supplied!=null && supplied.hasNext()) token=null;
         InternalToken.Claims claims = InternalToken.verify(token, Instant.now().getEpochSecond(), secret);
         if (claims == null) {
             if (required) {
@@ -50,6 +55,9 @@ public class InternalAuthGrpcServerInterceptor implements ServerInterceptor {
             return next.startCall(call, headers);
         }
         Context ctx = Context.current().withValue(CALLER_SUBJECT, claims.subject());
+        if ("internal".equals(claims.scene()) && "SERVICE".equals(claims.roles())) {
+            ctx=ctx.withValue(SERVICE_SUBJECT,claims.subject());
+        }
         return Contexts.interceptCall(ctx, call, headers, next);
     }
 }

@@ -99,3 +99,15 @@
 在隔离目录库手动执行 [别名表脚本](../../../recsys-content/src/main/resources/db/search/V001__aliases.sql)。使用内容侧许可词条与 [TitleAliasIndexer](../../../recsys-content/src/main/java/com/recsys/content/TitleAliasIndexer.java) 写入，拼音和首字母直接来自字典。别名变更需逐条撤销旧规范词并加入新词。相同修订号删除优先，迟到事件不能恢复已删除的词条。完整核对后，使用 recsys.search.alias-version 指定 scope:generation。切换范围只由服务端配置控制。清空配置退回原全文查询。
 
 同一物品按最高分合并，支持全半角、空白、年份、精确命中和两字符以上的前缀。优先匹配标题、译名、别名、拼音与首字母，查询时关联实际目录。按分数降序和物品号升序排列。只对当前词典做查询，不自动翻译、收集输入记录或下载语料。仍缺授权全量词典、同步水位、删除传播演练、分组离线指标、个人屏蔽及联想展示。
+
+<a id="personal-principal"></a>
+
+## 本人身份和偏好权威 · 2026-12-30
+
+**身份。** 网关与业务服务的 RECSYS_PERSONAL_ENABLED 默认关闭。显式配置同一 RECSYS_INTEGRATION_SCOPE、非默认内部密钥和已启用的安全链。网关须固定 Casdoor 签发方、组织、受众及 RECSYS_PERSONAL_CLIENT_ID。校验含多个受众的访问令牌时还需 azp 与获准客户端一致。完整组名只能来自本组织。/api/me 使用独立场景和不超过 30 秒的内部身份，只携带本人引用、来源和可选会话引用。原始登录标识和管理员角色不向下游传递。缺少 oidc 会话 sid 时不启用会话信号。
+
+**绑定。** 在用户主库已有 app_user 后执行一次 [偏好迁移](../../../recsys-user/src/main/resources/db/preferences/V001__preference.sql)。由授权登记人按 [PersonalIdentity](../../../recsys-common/src/main/java/com/recsys/common/personal/PersonalIdentity.java) 生成引用，绑定获准用户、来源、许可截止、授权引用和规则权重。未登记或已过期一律拒绝。read、回查、命令均实时核验。禁止浏览器自绑用户或改变授权。授权审核关闭新增规则后已经生效的限制仍需执行。
+
+**写与回退。** 用户权威另开 RECSYS_PERSONAL_PREFERENCE_WRITES，且绑定的 write_rules 必须有效。每个主体按头行串行，原号回放优先核验已提交的意图，版本冲突返回 409。规则、版本、回执和待发通知同事务。超出 500 条有效规则不截断，读取失败不返回空规则。采用 gRPC 时 RECSYS_SECURITY_SERVICE_NAME 在推荐引擎固定为 recsys-rec-engine，接收端只接受通过服务身份校验的调用，不对写请求做透明重试。回退先关闭写，保留原号查询和硬限制。后续旧版本不具备限制能力时必须停本人取流。
+
+隔离测试用两个虚拟设备、不同来源和跨组织声明验证，覆盖续期、撤销、授权到期、通知写失败回滚、停写后原号回查。测试不授予真实客户端、组织或用户试点权。

@@ -52,9 +52,17 @@ public class ConsoleWriteFilter implements GlobalFilter, Ordered {
                 && (request.getMethod()==HttpMethod.POST || request.getMethod()==HttpMethod.DELETE)) {
             return errors.writeError(exchange,ErrorCode.CONFLICT);
         }
-        if (request.getMethod()!=HttpMethod.POST) return chain.filter(exchange);
+        boolean restrictedPut=request.getMethod()==HttpMethod.PUT &&
+                (path.startsWith("/api/me/") || path.startsWith("/api/console/job-commands/"));
+        if (!restrictedPut && request.getMethod()!=HttpMethod.POST) return chain.filter(exchange);
         int max;
-        if (path.equals("/api/console/experience/batches")) {
+        if (restrictedPut) {
+            if (!org.springframework.http.MediaType.APPLICATION_JSON.isCompatibleWith(request.getHeaders().getContentType())
+                    || request.getHeaders().containsKey("Content-Encoding") || request.getURI().getRawQuery()!=null) {
+                return errors.writeError(exchange,ErrorCode.BAD_REQUEST);
+            }
+            max=4096;
+        } else if (path.equals("/api/console/experience/batches")) {
             if (batchLimit<=0) return errors.writeError(exchange,ErrorCode.FORBIDDEN);
             if (!org.springframework.http.MediaType.APPLICATION_JSON.isCompatibleWith(request.getHeaders().getContentType())
                     || request.getHeaders().containsKey("Content-Encoding")) {

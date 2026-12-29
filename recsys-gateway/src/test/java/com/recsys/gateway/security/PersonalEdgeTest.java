@@ -1,0 +1,89 @@
+package com.recsys.gateway.security;
+
+import com.recsys.common.error.PublicErrorException;
+import com.recsys.common.personal.PersonalIdentity;
+import com.recsys.platform.security.AuthProperties;
+import com.recsys.platform.security.InternalToken;
+import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpHeaders;
+import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
+import org.springframework.mock.web.server.MockServerWebExchange;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.core.context.ReactiveSecurityContextHolder;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
+import org.springframework.web.server.ServerWebExchange;
+import reactor.core.publisher.Mono;
+
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static org.assertj.core.api.Assertions.*;
+
+class PersonalEdgeTest {
+    final AuthProperties security=new AuthProperties();
+    final EdgeCasdoorProperties oidc=new EdgeCasdoorProperties();
+    final Instant now=Instant.now();
+    final String issuer="https://id.example.test";
+    final String client="pilot";
+    final String scope="movies-test";
+    final String sub=UUID.randomUUID().toString();
+
+    PersonalEdgeTest() {
+        security.setInternalSecret(UUID.randomUUID().toString());
+        oidc.setEnabled(true);
+        oidc.setIssuer(issuer);
+        oidc.setAudiences(List.of(client));
+    }
+
+    private JwtAuthenticationToken auth(Map<String,Object> extra) {
+        var jwt=Jwt.withTokenValue("test").header("alg","RS256").issuer(issuer).subject(sub)
+                .claim("owner","recsys").audience(List.of(client)).expiresAt(now.plusSeconds(18))
+                .claims(c->c.putAll(extra)).build();
+        return new JwtAuthenticationToken(jwt,List.of(new SimpleGrantedAuthority("ROLE_ADMIN")));
+    }
+
+    @Test void scopedIdentityDoesNotPropagateRawClaimsOrRoles() {
+        var edge=new PersonalEdge(security,oidc,scope,client);
+        var filter=new IdentityPropagationFilter(security,edge);
+        var incoming=MockServerWebExchange.from(MockServerHttpRequest.get("/api/me/preferences")
+                .header(HttpHeaders.AUTHORIZATION,"untrusted").header(security.getInternalHeader(),"untrusted"));
+        var sent=new AtomicReference<ServerWebExchange>();
+        filter.filter(incoming,e->{sent.set(e);return Mono.empty();})
+                .contextWrite(ReactiveSecurityContextHolder.withAuthentication(auth(Map.of("sid","a")))).block();
+        var headers=sent.get().getRequest().getHeaders();
+        assertThat(headers.get(HttpHeaders.AUTHORIZATION)).isNull();
+        var proof=InternalToken.verify(headers.getFirst(security.getInternalHeader()),now.getEpochSecond(),security.getInternalSecret());
+        assertThat(proof.roles()).isEqualTo("PERSONAL");
+        assertThat(proof.exp()).isLessThanOrEqualTo(now.getEpochSecond()+18);
+        var p=PersonalIdentity.parse(scope,proof.subject(),proof.scene());
+        assertThat(p).isEqualTo(PersonalIdentity.fromClaims(scope,issuer,"recsys",sub,client,"a"));
+        var next=PersonalIdentity.fromClaims(scope,issuer,"recsys",sub,client,"b");
+        assertThat(p.subject()).isEqualTo(next.subject()).isNotEqualTo(sub);
+        assertThat(p.device()).isNotEqualTo(next.device());
+        assertThatThrownBy(()->PersonalIdentity.parse("other",proof.subject(),proof.scene())).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test void requiresEveryIdentityDimensionAndExplicitBinding() {
+        var edge=new PersonalEdge(security,oidc,scope,client);
+        for(var c:List.<Map<String,Object>>of(Map.of("owner","wrong"),Map.of("iss","https://example.org"),
+                Map.of("aud",List.of("another")),Map.of("azp","wrong"),Map.of("aud",List.of(client,"untrusted")),
+                Map.of("exp",now.minusSeconds(1)),Map.of("sid","a\nb"))) {
+            assertThatThrownBy(()->edge.issue(auth(c),now)).isInstanceOf(PublicErrorException.class);
+        }
+        assertThat(edge.issue(auth(Map.of("aud",List.of(client,"other"),"azp",client)),now)).isNotBlank();
+        assertThatThrownBy(()->new PersonalEdge(new AuthProperties(),oidc,scope,client)).isInstanceOf(IllegalStateException.class);
+        oidc.setEnabled(false);
+        assertThatThrownBy(()->new PersonalEdge(security,oidc,scope,client)).isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test void foreignOrganizationsCannotInjectShortGroupRoles() {
+        assertThat(GatewaySecurityConfig.rolesFromGroups(
+                List.of("other/admins","recsys/other/admins","recsys/advertisers","recsys/admins"),
+                oidc.getGroupRoles(),"recsys")).extracting(a->a.getAuthority())
+                .containsExactly("ROLE_ADVERTISER","ROLE_ADMIN");
+    }
+}

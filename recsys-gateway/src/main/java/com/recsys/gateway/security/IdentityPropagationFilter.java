@@ -28,13 +28,27 @@ import java.util.stream.Collectors;
 public class IdentityPropagationFilter implements GlobalFilter, Ordered {
 
     private final AuthProperties props;
+    private final PersonalEdge personal;
 
-    public IdentityPropagationFilter(AuthProperties props) {
-        this.props = props;
+    IdentityPropagationFilter(AuthProperties props) { this(props,null); }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public IdentityPropagationFilter(AuthProperties props,@org.springframework.lang.Nullable PersonalEdge personal) {
+        this.props=props;
+        this.personal=personal;
     }
 
     @Override
     public Mono<Void> filter(ServerWebExchange exchange, GatewayFilterChain chain) {
+        String path=exchange.getRequest().getPath().pathWithinApplication().value();
+        if (path.startsWith("/api/me/") || path.equals("/api/me")) {
+            if (personal==null) return Mono.error(new PublicErrorException(ErrorCode.FORBIDDEN));
+            // 未认证身份不可回落为普通匿名请求，管理令牌也不能通过本通道带出角色。
+            return ReactiveSecurityContextHolder.getContext().mapNotNull(ctx -> ctx.getAuthentication())
+                    .switchIfEmpty(Mono.error(new PublicErrorException(ErrorCode.UNAUTHENTICATED)))
+                    .map(auth -> mutate(exchange,personal.issue(auth,Instant.now())))
+                    .flatMap(chain::filter);
+        }
         return ReactiveSecurityContextHolder.getContext()
                 .map(ctx -> ctx.getAuthentication())
                 .filter(auth -> auth != null && auth.isAuthenticated()

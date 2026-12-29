@@ -33,3 +33,61 @@ message UpdateInterestsRequest {
 message Ack {
   bool ok = 1;
 }
+
+// 本人业务单列服务，不复用允许任意内部用户号的旧兴趣 RPC。
+service PersonalPreferences {
+  rpc Read (PersonalScope) returns (PreferenceSnapshot);
+  rpc Change (PreferenceRequest) returns (PreferenceResult);
+  rpc Lookup (PreferenceLookup) returns (PreferenceLookupResult);
+}
+message PersonalScope {
+  string scope = 1;
+  string subject_ref = 2;
+  string source_ref = 3;
+}
+message PreferenceEntry {
+  string rule_id = 1;
+  string kind = 2;
+  string target = 3;
+  optional int32 permille = 4;
+  optional int64 expires_ms = 5;
+  int64 version = 6;
+}
+message PreferenceSnapshot {
+  PersonalScope owner = 1;
+  int64 user_id = 2;
+  optional int64 version = 3;
+  bool writable = 4;
+  bool measure = 5;
+  bool sessions = 6;
+  repeated PreferenceEntry rules = 7;
+  optional int32 total = 8;
+}
+message PreferenceRequest {
+  PersonalScope owner = 1;
+  string command_id = 2;
+  optional int64 expected_version = 3;
+  string kind = 4;
+  optional string delivery_id = 5;
+  optional int64 item_id = 6;
+  optional string category = 7;
+  optional string rule_id = 8;
+}
+message PreferenceResult {
+  PersonalScope owner = 1;
+  string command_id = 2;
+  string intent = 3;
+  string kind = 4;
+  string rule_id = 5;
+  int64 version = 6;
+}
+message PreferenceLookup {
+  PersonalScope owner = 1;
+  string command_id = 2;
+}
+message PreferenceLookupResult {
+  oneof outcome {
+    PreferenceResult receipt = 1;
+    bool missing = 2;
+  }
+}
