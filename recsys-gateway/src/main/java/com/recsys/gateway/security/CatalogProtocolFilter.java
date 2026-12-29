@@ -23,6 +23,7 @@ public final class CatalogProtocolFilter implements GlobalFilter, Ordered {
     private static final Pattern WRITES = Pattern.compile(
             "POST /api/advertiser(?:/[0-9]+/ad|/ad/[0-9]+/(?:creative|bidword|review|submit-review))?"
           + "|PUT /api/advertiser/(?:[0-9]+|ad/[0-9]+(?:/status)?|(?:bidword|creative)/[0-9]+)"
+          + "|PUT /api/advertiser/[0-9]+/campaign-commands/[0-9a-f-]{36}"
           + "|DELETE /api/advertiser/(?:ad|creative|bidword)/[0-9]+");
     private static final Pattern UUID = Pattern.compile("(?i)[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}");
     private final boolean strict;
@@ -50,6 +51,10 @@ public final class CatalogProtocolFilter implements GlobalFilter, Ordered {
         if (!write || !single(headers, COMMAND) || !UUID.matcher(headers.getFirst(COMMAND)).matches()
                 || (ROOT.equals(path) ? headers.containsKey(OWNER) : !validOwner(headers))) {
             return errors.writeError(exchange, ErrorCode.BAD_REQUEST);
+        }
+        if(path.contains("/campaign-commands/") && (!path.equals(ROOT+"/"+headers.getFirst(OWNER)+"/campaign-commands/"+headers.getFirst(COMMAND))
+                || !path.equals(request.getURI().getRawPath()) || request.getURI().getRawQuery()!=null)) {
+            return errors.writeError(exchange,ErrorCode.BAD_REQUEST);
         }
         if (!strict || !admission || !auth.isEnabled()) {
             return errors.writeError(exchange, ErrorCode.CATALOG_NOT_READY);

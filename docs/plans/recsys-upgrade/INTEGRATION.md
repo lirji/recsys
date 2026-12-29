@@ -234,3 +234,18 @@
 - 若指定独立试验，在原准备提交后、任何预占前分配。对照不补投，无法确认或缺模型评分写明 UNKNOWN 并停止向该试验发新机会。锁定原操作、账户后再核实计划、频控和三层限额。拒绝时回自然结果，无半笔资金预占。签发、冻结、试验活动和待发事实同事务完成，收到不明结果按原命令查回。
 - 资格不超过原上下文或五分钟。连续可见至少 1 秒、比例至少 50%、非隐藏、服务端经过时间充分才受理。CPM 按单次可见收费，CPC 须先可见再点击，CPA 保留到原转化核准。未使用可显式释放，过期按原日回收。收款凭证、额度、资格终态、试验核对与事件同步落库。事件租约 30 秒，按原字节重发，消费端以 eventId 去重。
 - `PilotDeliveryPostgresTest` 覆盖位置去重、资格与主体、撤权、错误证据、不同命令重复点击、停收、过期、发件失败及未知补发。采用可控报价，真实混排和 PostgreSQL 事务。六个并发点击只收费一次，事件落库故障整笔回滚，原号恢复只拍卖一次。控制组同一用户连续三次没有投放、资金变化或试验活动。外部来源、真实可见测量和正式扣款仍未启用。
+
+<a id="pilot-wire"></a>
+
+## 18、23、42、44、45　隔离投放的服务边界与续办
+
+1. 在独立投放库按 [45](BUSINESS.md#isolated-finance)、[42](BUSINESS.md#campaign-projection)、[23](#randomized-trial)、[18](#controlled-ad-delivery)、[44](BUSINESS.md#isolated-conversion) 安装迁移和最小授权。C17 投影需在有效租约内。所有新增开关默认关闭，共用显式的 `recsys.integration.scope`。新计费候选在拍卖前后核对校准表，缺失时仅保留自然内容。
+2. 独立投放进程开启 `recsys.ad.pilot` 下的 `enabled、finance、campaigns、delivery、conversions、rpc`，固定 `catalog-source`。独立随机试验另开 `trials`。沿用已启用的内部认证并替换默认密钥。只接受具有 SERVICE 身份、范围匹配、调用方区分的 [16 个 RPC](../../../recsys-proto/src/main/proto/ad_pilot.proto)。引擎与管理服务分别设置 `recsys.security.service-name` 为 `recsys-rec-engine`、`recsys-advertiser`，连接各自隔离的 `grpc.client.ad-serving`。调用上限 4 秒，保留更短的调用时限。超时后先查原号。
+3. 由本人网关和引擎开启既有本人鉴权，启用 `recsys.ad.pilot.edge`。引擎在 `recsys.ad.serving.mode=grpc` 时只启用远程所有者。本人仅能 PUT 或 GET `/api/delivery/v1/operations/{uuid}` 与 `/receipts/{uuid}`。签发要求原 FEED、当前可见内容和测量许可，客户端不提供候选或金额。停止测量后拒绝点击、可见确认和重新展示，仍允许原资格释放。两种网关配置都不代理服务器回传。
+4. 广告主服务启用 `recsys.ad.pilot.admin` 及对应模块开关。目录发布还需 C17 可靠命令、严格头校验、准入及 `campaign-worker`。读取 `/api/advertiser/{owner}/operation-access` 时由服务端按模块开关、广告主 view/edit 和当前范围的 ad_operations 动作取交集。所有写请求重新查强一致权限。独占验收使用 [权限增量](../../../recsys-advertiser/src/test/resources/console-resources.zed)，未安装到共享权限系统。
+5. 合作方仅可直连配置了可信客户证书的 TLS 服务。额外启用 `recsys.ad.pilot.partners.enabled`，在 `clients` 逐项绑定 `source、organization、advertiser-id、certificate-sha` 并匹配投放库 partner 授权。PUT 或 GET `/api/partners/v1/conversions/{uuid}`，PUT `/api/partners/v1/trial-results/{uuid}`。仅接受 4 KiB 内单个严格 JSON，拒绝额外身份头、重复键、金额数字、未知字段和查询串。证书核实来源，归因与结算另行查询。
+6. 投放所有者开启 `recsys.ad.pilot.worker` 后分线程续办到期释放、回传、资金和日结。每轮每户只核算最早未结自然日，差异保留 OPEN 并轮转。另开 `relay` 时须指定 `recsys.ad.pilot.kafka.bootstrap-servers`，预建 `pilot-ad-v1-` 加范围 UTF-8 的 SHA-256 小写十六进制主题。关闭发送保留发件义务，先停创建和签发，再核对在途、差异、冻结和未确认事件，最后停执行器。发送确认不等于下游完成去重或对账。
+
+`PilotTradeLoopbackPostgresTest` 在真实环回 gRPC、内部令牌和 PostgreSQL 中使用合成 C17 快照、固定候选和预测分数，验证复核入金、计划发布、CPA 预占、早到转化、可见确认、续办与最终余额。重复回传只有一次扣费。跨角色、跨范围及冒领拒绝。`PartnerMutualTlsTest` 启动临时 Tomcat，用三个短期证书验证接收、未绑定、无证书、伪造头和普通管理路径。此项以受控接收器隔离网络边界，未连真实订单系统。执行 `python3 scripts/check_local_authz.py --suite console` 验证含 8 个新增操作的独占 SpiceDB，包含跨用户、范围、动作和即时撤权。
+
+`BillingEventsKafkaTest#pilotTopicRetainsOriginalBytesOnBrokerAckLoss` 复用隔离 Kafka 与 PostgreSQL。三份 CPC 事实收到持久确认后模拟本地未记成功，经过 30 秒租约，重启生产者续发。主题终点 6，按键归并为 3 份原文，每份两次且字节一致。账本保持一笔入金和一笔扣费，演练余额 100 → 98。

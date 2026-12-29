@@ -16,6 +16,12 @@ public record PersonalIdentity(String scope, String subject, String source, Stri
                 || (!NO_DEVICE.equals(device) && !digest(device))) throw new IllegalArgumentException("本人身份不完整");
     }
 
+    /** 网关签名和下游验签共用本人路径，广告单槽与普通管理签名互斥。 */
+    public static boolean ownsPath(String path) {
+        return path!=null && (path.startsWith("/api/me/") || path.equals("/api/me")
+                || path.startsWith("/api/delivery/v1/") || path.equals("/api/delivery/v1"));
+    }
+
     /** 同一用户更换会话不会改变偏好归属。没有可信会话标识时只允许无会话功能。 */
     public static PersonalIdentity fromClaims(String scope,String issuer,String organization,String sub,
                                               String client,String sid) {

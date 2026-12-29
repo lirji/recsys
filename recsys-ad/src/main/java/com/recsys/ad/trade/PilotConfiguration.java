@@ -56,6 +56,21 @@ public class PilotConfiguration {
         return new ConversionAttributionService(payments,trials.getIfAvailable());
     }
 
+    /** 事实发送单独开关。仅有恢复执行器时，事实积压在原投放库。 */
+    @Bean(destroyMethod="close")
+    @ConditionalOnProperty(name={"recsys.ad.pilot.worker","recsys.ad.pilot.relay"},havingValue="true")
+    public PilotKafkaSink pilotSink(PilotStore store,org.springframework.core.env.Environment env) {
+        return PilotKafkaSink.from(store.scope,env);
+    }
+
+    /** 所有依赖显式启用后才能续办，不注册全局定时器。 */
+    @Bean @ConditionalOnProperty(name="recsys.ad.pilot.worker",havingValue="true")
+    public PilotWorker pilotWorker(PilotSettlement settlement,FinanceCommandService finance,
+            ConversionAttributionService conversions,io.micrometer.core.instrument.MeterRegistry metrics,
+            org.springframework.beans.factory.ObjectProvider<PilotKafkaSink> sink) {
+        return new PilotWorker(settlement,finance,conversions,metrics,sink.getIfAvailable());
+    }
+
     /** 受理独立分配的开关不启用旧版采样、模拟或增量出价。 */
     @Bean @ConditionalOnProperty(name="recsys.ad.pilot.trials",havingValue="true")
     public TrialAssignmentService trialAssignments(PilotStore store) { return new TrialAssignmentService(store); }

@@ -28,6 +28,8 @@ public interface FinanceMapper {
     Totals totals(@Param("k") Key k,@Param("day") int day,@Param("endMs") long endMs);
     int statement(Period row);
     int close(Period row);
+    List<DayEnd> dueDays(@Param("scope") String scope,@Param("today") int today,
+                         @Param("after") long after,@Param("limit") int limit);
     Channel result(@Param("k") Key k,@Param("id") String id);
     int send(Channel row);
     int report(@Param("k") Key k,@Param("id") String id,@Param("day") int day);

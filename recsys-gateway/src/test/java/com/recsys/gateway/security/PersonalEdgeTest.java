@@ -47,6 +47,23 @@ class PersonalEdgeTest {
         return new JwtAuthenticationToken(jwt,List.of(new SimpleGrantedAuthority("ROLE_ADMIN")));
     }
 
+    @Test void deliveryUsesTheSamePersonalIdentityWithoutAdministrativeRoles() {
+        var filter=new IdentityPropagationFilter(security,new PersonalEdge(security,oidc,scope,client));
+        for(String path:List.of("/api/delivery/v1/operations/","/api/delivery/v1/receipts/")) {
+            var incoming=MockServerWebExchange.from(MockServerHttpRequest.put(path+UUID.randomUUID())
+                    .header(security.getInternalHeader(),"untrusted"));
+            var sent=new AtomicReference<ServerWebExchange>();
+            filter.filter(incoming,e->{sent.set(e);return Mono.empty();})
+                    .contextWrite(ReactiveSecurityContextHolder.withAuthentication(auth(Map.of("sid","a")))).block();
+            var proof=InternalToken.verify(sent.get().getRequest().getHeaders().getFirst(security.getInternalHeader()),
+                    now.getEpochSecond(),security.getInternalSecret());
+            assertThat(proof.roles()).isEqualTo("PERSONAL");
+            assertThat(PersonalIdentity.parse(scope,proof.subject(),proof.scene()))
+                    .isEqualTo(PersonalIdentity.fromClaims(scope,issuer,"recsys",sub,client,"a"));
+        }
+        assertThat(PersonalIdentity.ownsPath("/api/delivery/v10/operations")).isFalse();
+    }
+
     @Test void scopedIdentityDoesNotPropagateRawClaimsOrRoles() {
         var edge=new PersonalEdge(security,oidc,scope,client);
         var filter=new IdentityPropagationFilter(security,edge);

@@ -57,3 +57,22 @@ definition pipeline {
     relation grant_cancel: user
     permission cancel = grant_cancel
 }
+
+definition ad_operations {
+    relation grant_campaign_view: user
+    permission campaign_view = grant_campaign_view
+    relation grant_campaign_edit: user
+    permission campaign_edit = grant_campaign_edit
+    relation grant_simulation_view: user
+    permission simulation_view = grant_simulation_view
+    relation grant_simulation_run: user
+    permission simulation_run = grant_simulation_run
+    relation grant_conversion_view: user
+    permission conversion_view = grant_conversion_view
+    relation grant_finance_read: user
+    permission finance_read = grant_finance_read
+    relation grant_finance_make: user
+    permission finance_make = grant_finance_make
+    relation grant_finance_review: user
+    permission finance_review = grant_finance_review
+}

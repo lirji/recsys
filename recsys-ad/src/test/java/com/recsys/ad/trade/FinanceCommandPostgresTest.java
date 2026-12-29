@@ -145,6 +145,27 @@ class FinanceCommandPostgresTest {
         assertEquals(0,service.drain(10));
     }
 
+    @Test void rollForwardSkipsUnmatchedAccountThenRevisitsIt() {
+        var top=f.apply(Action.TOP_UP,"15",null);
+        f.approve(top);
+        assertEquals(State.POSTED,service.dispatch(id,top.commandId(),MISSING_REPORT).state());
+        f.account(8);
+        assertEquals(0,service.reconcile(0,1).cursor());
+        f.time.set(end(day(f.time.get())));
+        var open=service.reconcile(0,1);
+        assertEquals(7,open.cursor());
+        assertEquals(1,open.pending());
+        var next=service.reconcile(open.cursor(),1);
+        assertEquals(8,next.cursor());
+        assertEquals(1,next.closed());
+        assertEquals(0,service.reconcile(next.cursor(),1).cursor());
+        assertNull(f.balance().closedThrough());
+        f.channel.exportLine(id,top.commandId().toString());
+        assertEquals(1,service.reconcile(0,5).closed());
+        assertNotNull(f.balance().closedThrough());
+        assertEquals(0,service.reconcile(0,5).closed());
+    }
+
     @Test void lateReportBlocksDayAndLaterReversalLeavesOldPeriodImmutable() {
         int d=day(f.time.get());
         var top=f.apply(Action.TOP_UP,"15",null);

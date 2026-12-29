@@ -169,6 +169,23 @@ public final class FinanceCommandService {
         return done;
     }
 
+    record Closing(long cursor,int closed,int pending) {}
+
+    /** 每次每户只算最早未结日。轮转游标防止一组待补渠道回单的账户阻塞后续账户。 */
+    Closing reconcile(long after,int limit) {
+        input(after>=0 && limit>0 && limit<=50);
+        var due=sql.dueDays(store.scope,day(clock.getAsLong()),after,limit);
+        int closed=0;
+        for(var row:due) {
+            try {
+                if("CLOSED".equals(closeDay(row.advertiserId(),row.dayId()).state())) closed++;
+            } catch(PublicErrorException | org.springframework.dao.DataAccessException pending) {
+                // 原账期保留，下一轮由账户行锁重新核实；不跨越异常日期。
+            }
+        }
+        return new Closing(due.size()<limit?0:due.getLast().advertiserId(),closed,due.size()-closed);
+    }
+
     /** 只允许按顺序关闭已经结束的上海自然日。保留差异并允许补交文件后重算。 */
     public Statement closeDay(long advertiserId,int day) {
         input(day>0 && day<=1000000);

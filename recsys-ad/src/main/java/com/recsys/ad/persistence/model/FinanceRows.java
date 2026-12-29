@@ -24,5 +24,6 @@ public final class FinanceRows {
     public record Period(String scope,long advertiserId,int dayId,long opening,long inflow,long outflow,long closing,
                          long difference,long unmatched,String state,String proof,long checkedMs) {}
     public record Totals(long inflow,long outflow,long movement,long balanceGap,long unmatched) {}
+    public record DayEnd(long advertiserId,int dayId) {}
     public record Pending(long advertiserId,String commandId) {}
 }

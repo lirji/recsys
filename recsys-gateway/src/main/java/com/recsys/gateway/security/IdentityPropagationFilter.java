@@ -41,7 +41,7 @@ public class IdentityPropagationFilter implements GlobalFilter, Ordered {
     @Override
     public Mono<Void> filter(ServerWebExchange exchange, GatewayFilterChain chain) {
         String path=exchange.getRequest().getPath().pathWithinApplication().value();
-        if (path.startsWith("/api/me/") || path.equals("/api/me")) {
+        if (com.recsys.common.personal.PersonalIdentity.ownsPath(path)) {
             if (personal==null) return Mono.error(new PublicErrorException(ErrorCode.FORBIDDEN));
             // 未认证身份不可回落为普通匿名请求，管理令牌也不能通过本通道带出角色。
             return ReactiveSecurityContextHolder.getContext().mapNotNull(ctx -> ctx.getAuthentication())

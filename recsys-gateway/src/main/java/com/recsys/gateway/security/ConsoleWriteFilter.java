@@ -58,7 +58,8 @@ public class ConsoleWriteFilter implements GlobalFilter, Ordered {
             return errors.writeError(exchange,ErrorCode.CONFLICT);
         }
         boolean restrictedPut=request.getMethod()==HttpMethod.PUT &&
-                (path.startsWith("/api/me/") || path.startsWith("/api/console/job-commands/"));
+                (com.recsys.common.personal.PersonalIdentity.ownsPath(path) || path.startsWith("/api/console/job-commands/")
+                || path.matches("/api/advertiser/[0-9]+/(?:finance/commands|campaign-commands|simulation-commands)/[^/]+"));
         if (!restrictedPut && request.getMethod()!=HttpMethod.POST) return chain.filter(exchange);
         int max;
         boolean image=restrictedPut && path.startsWith("/api/me/images/");

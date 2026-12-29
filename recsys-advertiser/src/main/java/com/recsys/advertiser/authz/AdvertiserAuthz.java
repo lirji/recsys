@@ -95,6 +95,20 @@ public class AdvertiserAuthz {
         return actor;
     }
 
+    /** 试点必须同时满足广告主归属和指定环境的细粒度授权。只接受已验证的网关身份。 */
+    public boolean pilotAllowed(String scope,long advertiserId,String permission,boolean write) {
+        String actor=strictCatalogActor();
+        var key=com.recsys.platform.security.ResourceAccess.objectId(scope,Long.toString(advertiserId));
+        try {
+            var acl=engine();
+            var subject=SubjectRef.user(actor);
+            return acl.check(subject,write?"edit":"view",ResourceRef.of("advertiser",Long.toString(advertiserId)),Consistency.fullyConsistent())
+                    && acl.check(subject,permission,ResourceRef.of("ad_operations",key),Consistency.fullyConsistent());
+        } catch(RuntimeException unavailable) {
+            throw new com.recsys.platform.web.PublicHttpException(com.recsys.common.error.ErrorCode.SERVICE_UNAVAILABLE);
+        }
+    }
+
     /** 按主体读取广告主授权集合，拒绝部分结果、非法标识与超过快照上限的集合。 */
     public List<Long> catalogOwners(int limit) {
         String actor = strictCatalogActor();

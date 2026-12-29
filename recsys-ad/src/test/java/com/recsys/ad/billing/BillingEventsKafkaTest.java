@@ -36,6 +36,10 @@ class BillingEventsKafkaTest {
                     "cleanup.policy","delete","retention.ms","-1","retention.bytes","-1")))).all().get(15,TimeUnit.SECONDS);
         }
     }
+    @Test void pilotTopicRetainsOriginalBytesOnBrokerAckLoss() throws Exception {
+        com.recsys.ad.trade.PilotBrokerProbe.replay(PG,KAFKA.bootstrap());
+    }
+
     BillingKafkaPublisher publisher() {return new BillingKafkaPublisher(new KafkaProducer<>(BillingEventConfiguration.producerProperties(env)),topic);}
     KafkaConsumer<String,String> consumer() {return new KafkaConsumer<>(BillingEventConfiguration.consumerProperties(env));}
     BillingOutboxRelay relay(BillingOutboxRepository repo,BillingKafkaPublisher publisher) {

@@ -45,6 +45,12 @@
         INSERT INTO finance_v1.dispatch(scope,advertiser_id,command_id,next_ms)
         VALUES(#{scope},#{advertiserId},#{commandId},0)
     </insert>
+    <select id="dueDays" resultType="com.recsys.ad.persistence.model.FinanceRows$DayEnd" useCache="false" flushCache="true">
+        SELECT advertiser_id AS "advertiserId",coalesce(closed_day+1,first_day) AS "dayId"
+          FROM finance_v1.account WHERE scope=#{scope} AND traffic='ISOLATED' AND currency='CNY'
+           AND coalesce(closed_day+1,first_day)&lt;#{today} AND advertiser_id&gt;#{after}
+         ORDER BY advertiser_id LIMIT #{limit}
+    </select>
     <select id="pending" resultType="com.recsys.ad.persistence.model.FinanceRows$Pending" useCache="false" flushCache="true">
         SELECT d.advertiser_id AS "advertiserId", d.command_id AS "commandId"
           FROM finance_v1.dispatch d JOIN finance_v1.account a USING(scope,advertiser_id)

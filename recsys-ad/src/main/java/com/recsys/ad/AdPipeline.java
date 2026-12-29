@@ -111,7 +111,7 @@ public class AdPipeline {
 
     /** 受控试点只读召回和精确标准 GSP。拒绝旧扣款、保量分配、动态创意与未知优化类型。 */
     public List<PilotAuction.Quote> pilotCandidates(long userId,String keyword,Charge mode,long floorMicros,boolean trial) {
-        if(props.getGd().isEnabled() || props.getDco().isEnabled()) return List.of();
+        if(props.getGd().isEnabled() || props.getDco().isEnabled() || !biddingService.pilotReady(props.getCalibModel())) return List.of();
         var query=new StructuredQuery(keyword,keyword,List.of(new com.recsys.common.query.TermWeight(keyword,1)),
                 List.of(),List.of(keyword),null);
         var matched=audienceTargeting.filter(userId,relevanceGate.filter(adRecallService.recall(
@@ -138,7 +138,8 @@ public class AdPipeline {
             case CPA -> biddingService.auctionSandboxConversion(candidates,scores.pctr(),scores.pcvr(),types,titles,calibration,10,floor)
                     .forEach(q->result.add(PilotAuction.freeze(q.ad(),q.price().amount(),q.price(),model,estimates.get(q.ad().adId()))));
         }
-        return List.copyOf(result);
+        // 计算跨过校准表刷新点时再次检查，失效则整批退回自然内容。
+        return biddingService.pilotReady(calibration) ? List.copyOf(result) : List.of();
     }
 
     /** 新 sandbox 纯候选：不调用旧曝光、扣费、预算计数、GD 或分配写入；失败交给调用方恢复。 */

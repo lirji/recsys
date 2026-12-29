@@ -229,6 +229,17 @@ public final class VerifiedNaturalDeliveryService {
         return show(p,op,prefs);
     }
 
+    /** 独立广告操作只能引用本人、当前仍允许测量的自然信息流。搜索、过期或无内容上下文不能开新资格。 */
+    public PersonalViews.View placementContext(PersonalIdentity p,UUID operation) {
+        var prefs=users.read(p);
+        var op=store.sql.operation(owner(p,prefs),operation.toString());
+        if(op==null) throw missing();
+        if(!"FEED".equals(op.scene()) || !prefs.measure()) throw denied();
+        var view=show(p,op,prefs);
+        if(!view.measurable() || view.items().isEmpty()) throw denied();
+        return view;
+    }
+
     private PersonalViews.View show(PersonalIdentity p,Operation op,Snapshot prefs) {
         var policy=policy(p,op.policyVersion());
         boolean done="COMPLETE".equals(op.state());

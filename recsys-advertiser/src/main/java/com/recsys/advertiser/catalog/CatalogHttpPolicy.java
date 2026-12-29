@@ -71,6 +71,13 @@ public class CatalogHttpPolicy implements HandlerInterceptor, WebMvcConfigurer {
         boolean headers = request.getHeader(COMMAND_HEADER) != null || request.getHeader(OWNER_HEADER) != null;
         if (!(handler instanceof HandlerMethod method)) return true;
         Class<?> target = method.getMethod().getDeclaringClass();
+        if(target==CampaignController.class && "PUT".equals(request.getMethod())) {
+            validateHeaders(request,false);
+            if(!strict || !properties.enabled()) throw new PublicHttpException(ErrorCode.CATALOG_NOT_READY);
+            subject();
+            verify();
+            return true;
+        }
         if (strict && target == CatalogCommandController.class) subject();
         if (!CONTROLLERS.contains(target) || !Set.of("PUT", "POST", "DELETE").contains(request.getMethod())) {
             if (headers) throw badRequest();

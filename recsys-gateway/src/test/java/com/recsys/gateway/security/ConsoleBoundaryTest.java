@@ -25,6 +25,9 @@ class ConsoleBoundaryTest {
         var client = WebTestClient.bindToWebHandler(x -> x.getResponse().setComplete())
                 .webFilter(new WebFilterChainProxy(chain)).build();
         client.post().uri("/api/debug/decisions").exchange().expectStatus().is4xxClientError();
+        for(String route:List.of("operation-access","campaign-commands/a","campaigns","groups/4/ads","simulations",
+                "simulation-commands/a","finance/entries","conversion-events"))
+            client.get().uri("/api/advertiser/7/"+route).exchange().expectStatus().is4xxClientError();
         client.get().uri("/api/me/preferences").exchange().expectStatus().is4xxClientError();
     }
 
@@ -65,6 +68,14 @@ class ConsoleBoundaryTest {
             org.junit.jupiter.api.Assertions.assertEquals(pattern,local.getProperty(base+"predicates[0]"));
             for (String route:pattern.substring("Path=".length()).split(",")) routes.put(route,id.toString());
         }
+        for(var kind:java.util.List.of("operations","receipts")) {
+            var delivery="/api/delivery/v1/"+kind+"/"+java.util.UUID.randomUUID();
+            var targets=routes.entrySet().stream().filter(e->matcher.match(e.getKey(),delivery))
+                    .map(java.util.Map.Entry::getValue).toList();
+            org.junit.jupiter.api.Assertions.assertEquals(java.util.List.of("rec-engine"),targets);
+        }
+        org.junit.jupiter.api.Assertions.assertTrue(routes.keySet().stream()
+                .noneMatch(pattern->matcher.match(pattern,"/api/partners/v1/conversions/id")));
         // 开关命令与信号同属行为服务，不能被最后的 /api/me/** 通配规则抢走。
         var owners=java.util.Map.of("deliveries/id","rec-engine","preferences","rec-engine",
                 "preference-commands/id","rec-engine","receipts/id","personal-receipts",
@@ -84,6 +95,19 @@ class ConsoleBoundaryTest {
     private WebTestClient catalog(boolean strict, boolean admission) {
         var filter=new CatalogProtocolFilter(strict,admission,props,errors);
         return WebTestClient.bindToWebHandler(x->filter.filter(x,e->e.getResponse().setComplete())).build();
+    }
+
+    @Test void campaignPathsCannotSubstituteCommandOrAdvertiser() {
+        var open=catalog(true,true);
+        String id=java.util.UUID.randomUUID().toString(),path="/api/advertiser/7/campaign-commands/"+id;
+        var headers=new org.springframework.http.HttpHeaders();
+        headers.set("X-Catalog-Command-Id",id);
+        headers.set("X-Catalog-Advertiser-Id","7");
+        open.put().uri(path).headers(h->h.addAll(headers)).exchange().expectStatus().isOk();
+        for(String invalid:List.of(path+"?owner=7",path.replace("/7/","/8/"),path.replace(id,java.util.UUID.randomUUID().toString())))
+            open.put().uri(invalid).headers(h->h.addAll(headers)).exchange().expectStatus().isBadRequest();
+        open.put().uri(path).exchange().expectStatus().isBadRequest();
+        catalog(false,false).put().uri(path).headers(h->h.addAll(headers)).exchange().expectStatus().isEqualTo(503);
     }
 
     @Test void guardBeforeRouting() {

@@ -1,0 +1,300 @@
+syntax = "proto3";
+package ad.pilot.v1;
+option java_package = "com.recsys.proto.pilot.v1";
+option java_multiple_files = true;
+option java_outer_classname = "AdPilotWire";
+
+// 第一组只允许签名引擎，其余由独立广告主管理服务代已受权主体调用。
+service PilotTrade {
+  rpc Issue(DeliveryCall) returns (Delivery);
+  rpc Operation(DeliveryKey) returns (Delivery);
+  rpc Receive(ProofCall) returns (ProofResult);
+  rpc Receipt(DeliveryKey) returns (ProofResult);
+  rpc Publish(Book) returns (Applied);
+  rpc SubmitResult(ResultCall) returns (ResultReceipt);
+  rpc QueryResult(ResultKey) returns (ResultReceipt);
+  rpc RecordOutcome(OutcomeCall) returns (Recorded);
+  rpc SubmitFunds(FundCall) returns (FundReceipt);
+  rpc GetFunds(FundKey) returns (FundReceipt);
+  rpc GetBalance(AccountKey) returns (Balance);
+  rpc Commands(FinancialQuery) returns (FundReceiptPage);
+  rpc Entries(FinancialQuery) returns (EntryPage);
+  rpc Statements(FinancialQuery) returns (StatementPage);
+  rpc ConversionStatus(AuditKey) returns (AuditView);
+  rpc Conversions(AuditQuery) returns (AuditViewPage);
+}
+
+// 请求固定隔离范围。金额保持精确字符串，业务标识不经过浮点数。
+message DeliveryCall {
+  string scope = 1;
+  Identity actor = 2;
+  string command_id = 3;
+  PlacementRequest request = 4;
+  OrganicContext context = 5;
+}
+message DeliveryKey {
+  string scope = 1;
+  Identity actor = 2;
+  string command_id = 3;
+}
+message ProofCall {
+  string scope = 1;
+  Identity actor = 2;
+  string command_id = 3;
+  ProofRequest request = 4;
+}
+message ResultCall {
+  string scope = 1;
+  Peer peer = 2;
+  string event_id = 3;
+  ResultInput request = 4;
+}
+message ResultKey {
+  string scope = 1;
+  Peer peer = 2;
+  string event_id = 3;
+}
+message OutcomeCall {
+  string scope = 1;
+  Peer peer = 2;
+  string event_id = 3;
+  Outcome request = 4;
+}
+message FundCall {
+  string scope = 1;
+  int64 advertiser_id = 2;
+  Operator operator = 3;
+  string command_id = 4;
+  FundRequest request = 5;
+}
+message FundKey {
+  string scope = 1;
+  int64 advertiser_id = 2;
+  Operator operator = 3;
+  string command_id = 4;
+}
+message AccountKey {
+  string scope = 1;
+  int64 advertiser_id = 2;
+  Operator operator = 3;
+}
+message FinancialQuery {
+  string scope = 1;
+  int64 advertiser_id = 2;
+  Operator operator = 3;
+  optional string cursor = 4;
+  int32 limit = 5;
+}
+message AuditKey {
+  string scope = 1;
+  int64 advertiser_id = 2;
+  string audit_id = 3;
+}
+message AuditQuery {
+  string scope = 1;
+  int64 advertiser_id = 2;
+  optional string cursor = 3;
+  int64 start_ms = 4;
+  int64 end_ms = 5;
+  int32 limit = 6;
+}
+message Recorded {
+
+}
+
+// 共享领域契约，缺值与零值分别传输。
+message Identity {
+  string scope = 1;
+  string subject = 2;
+  string source = 3;
+  string device = 4;
+}
+message PlacementRequest {
+  string placement = 1;
+  string scene = 2;
+  int32 size = 3;
+  string context_ref = 4;
+}
+message OrganicContext {
+  repeated int64 items = 1;
+  int64 expires_ms = 2;
+}
+message ProofRequest {
+  string qualification_ref = 1;
+  string kind = 2;
+  int32 position = 3;
+  int32 ratio_bps = 4;
+  int32 continuous_ms = 5;
+  bool hidden = 6;
+}
+message Slot {
+  int32 position = 1;
+  string item_id = 2;
+  bool sponsored = 3;
+  optional string title = 4;
+}
+message Delivery {
+  string operation_id = 1;
+  string context_ref = 2;
+  string status = 3;
+  repeated Slot slots = 4;
+  optional string qualification_ref = 5;
+  optional int64 issued_ms = 6;
+  optional int64 expires_ms = 7;
+  bool visible = 8;
+  optional int32 min_ratio_bps = 9;
+  optional int32 min_duration_ms = 10;
+}
+message ProofResult {
+  string command_id = 1;
+  string qualification_ref = 2;
+  string kind = 3;
+  bool accepted = 4;
+  string status = 5;
+  optional string settlement_ref = 6;
+  int64 accepted_ms = 7;
+}
+message Book {
+  string scope = 1;
+  string source_id = 2;
+  int64 advertiser_id = 3;
+  int64 version = 4;
+  string command_id = 5;
+  string digest = 6;
+  bytes snapshot = 7;
+}
+message Applied {
+  int64 advertiser_id = 1;
+  int64 version = 2;
+  string command_id = 3;
+  string digest = 4;
+}
+message Peer {
+  string source = 1;
+  string organization = 2;
+  int64 advertiser_id = 3;
+  string certificate_sha = 4;
+}
+message ResultInput {
+  string order_ref = 1;
+  optional string order_line_ref = 2;
+  string subject_ref = 3;
+  string objective = 4;
+  int64 occurred_at = 5;
+  string value = 6;
+  string currency = 7;
+  optional string delivery_proof = 8;
+  optional string adjusts_event_id = 9;
+  optional string adjustment = 10;
+}
+message ResultReceipt {
+  string event_id = 1;
+  string acceptance = 2;
+  string attribution = 3;
+  string settlement = 4;
+  optional int64 next_check_at = 5;
+}
+message Outcome {
+  string trial = 1;
+  string subject_ref = 2;
+  string objective = 3;
+  bool positive = 4;
+  optional int64 occurred_at = 5;
+  int64 watermark_at = 6;
+  string evidence_sha = 7;
+}
+message AuditView {
+  string id = 1;
+  string source_label = 2;
+  string objective = 3;
+  optional string adjustment = 4;
+  string acceptance = 5;
+  string attribution = 6;
+  string settlement = 7;
+  string reason = 8;
+  int64 occurred_at = 9;
+  int64 accepted_at = 10;
+  optional int64 next_check_at = 11;
+}
+message Operator {
+  string principal_hash = 1;
+  string role = 2;
+}
+message FundRequest {
+  string action = 1;
+  int64 account_id = 2;
+  string amount = 3;
+  string currency = 4;
+  optional string original_ref = 5;
+  int64 expected_version = 6;
+  string reason_code = 7;
+  optional string target_command_id = 8;
+  optional string condition_sha = 9;
+}
+message FundReceipt {
+  string command_id = 1;
+  string action = 2;
+  string amount = 3;
+  optional string original_ref = 4;
+  string reason_code = 5;
+  int64 expected_version = 6;
+  string condition_sha = 7;
+  optional string target_command_id = 8;
+  string state = 9;
+  int64 submitted_ms = 10;
+  int64 updated_ms = 11;
+  bool mine = 12;
+}
+message Balance {
+  int64 account_id = 1;
+  string currency = 2;
+  string traffic = 3;
+  int64 version = 4;
+  string available = 5;
+  string held = 6;
+  string posted = 7;
+  string refunding = 8;
+  string incoming = 9;
+  optional string closed_through = 10;
+  bool creating = 11;
+  bool dispatching = 12;
+  bool delivering = 13;
+}
+message Entry {
+  string entry_id = 1;
+  string kind = 2;
+  string amount = 3;
+  string debit = 4;
+  string credit = 5;
+  optional string original_ref = 6;
+  string day = 7;
+  int64 at_ms = 8;
+  int64 version = 9;
+}
+message Statement {
+  string day = 1;
+  string opening = 2;
+  string inflow = 3;
+  string outflow = 4;
+  string closing = 5;
+  string difference = 6;
+  int64 unmatched = 7;
+  string state = 8;
+  int64 checked_ms = 9;
+}
+message EntryPage {
+  repeated Entry items = 1;
+  optional string next_cursor = 2;
+}
+message StatementPage {
+  repeated Statement items = 1;
+  optional string next_cursor = 2;
+}
+message FundReceiptPage {
+  repeated FundReceipt items = 1;
+  optional string next_cursor = 2;
+}
+message AuditViewPage {
+  repeated AuditView items = 1;
+  optional string next_cursor = 2;
+}

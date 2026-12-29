@@ -41,6 +41,11 @@ import java.util.Set;
 public class BiddingService {
 
     private final Calibrator calibrator;
+
+    /** 新试点不允许把缺表时沿用的原始概率带入资金预占。 */
+    boolean pilotReady(String model) {
+        return model != null && !model.isBlank() && calibrator.isCalibrated(model);
+    }
     private final PacingService pacing;
     private final RelevanceGate gate;
     private final OcpcBidder ocpcBidder;
