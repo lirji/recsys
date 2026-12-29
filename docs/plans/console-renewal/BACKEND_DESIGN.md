@@ -1,6 +1,6 @@
 # 控制台后端联调详细设计
 
-2026-12-29 · 基线 `cc304c70` · **拟议设计，未实施、未部署、未开启采集**
+2026-12-29 · 基线 `cc304c70` · [B1–B5 实施状态与环境准入](BACKEND_RESULT.md)
 
 [改造方案与验收索引](BACKEND_PLAN.md#接口与验收索引) · [字段及错误约定](INTERFACES.md) · [OpenAPI 草案](PROPOSED.openapi.yaml)
 
@@ -12,7 +12,7 @@
 
 ### 请求如何到达业务服务
 
-1. **现状。** [网关](../../../recsys-gateway/src/main/java/com/recsys/gateway/security/GatewaySecurityConfig.java)公开放行 `GET /api/console/**`。[控制台配置](../../../recsys-console/src/main/resources/application.yml)将相同前缀放入 `permit-paths`，[公共服务安全链](../../../recsys-platform/src/main/java/com/recsys/platform/security/InternalSecurityConfig.java)对该配置没有区分 HTTP 方法。仅改网关无法保护直连服务。
+1. **改造前。** [网关](../../../recsys-gateway/src/main/java/com/recsys/gateway/security/GatewaySecurityConfig.java)公开放行 `GET /api/console/**`。[控制台配置](../../../recsys-console/src/main/resources/application.yml)将相同前缀放入 `permit-paths`，[公共服务安全链](../../../recsys-platform/src/main/java/com/recsys/platform/security/InternalSecurityConfig.java)对该配置没有区分 HTTP 方法。仅改网关无法保护直连服务。
 2. **入口。** WebFlux 先匹配新增敏感路径，I1–I4、I6 及报表绑定要求 ADMIN，I5 要求 ADVERTISER 或 ADMIN。原 `/api/experiment/**` 和 `/api/advertiser/**` 角色规则保留。对控制台旧公开读显式列出方法与路径，剩余控制台请求默认拒绝。禁止以未知子路径、尾斜线、重复分隔符或方法覆盖命中公开规则。
 3. **旧路径兼容。** 在 `/api/console` 下只保留当前 GET 的 `/alerts`、`/diagnosis`、`/items`、`/items/{id}`、`/user/{id}`、`/report/index`、`/report/file`，以及 `/system/` 下的 `overview`、`modules`、`health`、`metrics`、`apis`、`commands`、`ops`。逐一回归 14 项，旧数据开放范围的进一步调整单独评审。HEAD、OPTIONS 按各层既有规则单测，不能由 GET 推导任意方法放行。
 4. **服务。** 在通用 `permit-paths` 前为控制台注册按方法的安全规则，去掉控制台 YAML 的整段公开前缀。在相应控制器用方法授权复核角色，领域服务再次判资源权限。公共安全链变更限定于显式选择该规则的服务，回归其他模块。启动和配置刷新均拒绝重新扩大公开前缀。`nosec`、匿名或内部服务代用户场景不得装配或执行敏感能力。
