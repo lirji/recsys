@@ -71,6 +71,8 @@ public final class CatalogWriteRouter {
         }
         try {
             if(State.REJECTED.name().equals(original.state()))throw failure(Failure.valueOf(original.errorType()));
+            // 停收期间只读终态回执，未决原号由恢复实例推进，HTTP 不得触发业务步骤。
+            if(!admission && !original.completed())throw failure(Failure.RESULT_UNKNOWN);
             var result=original.completed()?original:service.advanceHttp(key);
             if(result==null || !result.completed())throw failure(Failure.RESULT_UNKNOWN);
             if(web.getResponse()!=null && result.advertiserId()!=null)

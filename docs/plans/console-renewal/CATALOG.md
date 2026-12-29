@@ -8,7 +8,7 @@
 2. 分页可单独开启。接通现有 PostgreSQL 双分片和 Redis 后设置 `AD_CATALOG_PAGES=true`。核实权限服务能完整返回授权集合。现有 SDK 的 lookupResources 一次反序列化整个列表，应用收到后拒绝超过 5000 项、非法 ID 和空响应。上线前需在权限服务及其调用链验证响应大小、条数、超时限制，并排除静默截断。SDK 没有分批游标，无法做到这些约束时保持关闭。
 3. 可靠写沿用现有可靠目录迁移、初始化和写实例登记流程。核对 `ADVERTISER_SHARDING_RESOURCE=sharding-catalog-reliable.yaml`、`AD_CATALOG_SOURCE_ID`、`AD_CATALOG_WRITER_NAME`、唯一 `CATALOG_WRITER_ID`、`AD_CATALOG_PUBLISH=false`、`AD_CATALOG_RELIABLE=true`。两库 control 均须 ACTIVE，初始化、schema、拓扑、来源、writer、Kafka 集群与主题身份通过校验。按环境单独安排 worker、relay 和恢复实例。
 4. 切换前封写，网关及全部可达广告实例同步设置 `AD_CATALOG_STRICT_HEADERS=true`，维持 `AD_CATALOG_ADMISSION=false`。摘除旧节点并封闭直连旁路，逐实例检查能力、权限和两条查询。确认所有实例一致后再开放服务端及网关 `AD_CATALOG_ADMISSION=true`。能力接口只反映本实例，不能证明整个集群切换完成。前端按需分别启用 catalog-pages、catalog-commands，最后启用 catalog-writes。
-5. 停写时先关闭网关准入及 catalog-writes，再关广告服务准入。保留严格头校验、可靠路由、回查、恢复和投影处理，使用原命令号查明未决结果。不要通过清空命令头重试。分页可独立撤回，无需删除 Redis 键。
+5. 停写时先关闭网关准入及 catalog-writes，再关广告服务准入。保留严格头校验、可靠路由、回查、恢复和投影处理，使用原命令号查明未决结果。网关停准入时阻断写请求。服务端已接收的同主体同意图重放仅可读取已有终态，未决命令由恢复实例推进。不要通过清空命令头重试。分页可独立撤回，无需删除 Redis 键。
 
 ## 验证要点
 

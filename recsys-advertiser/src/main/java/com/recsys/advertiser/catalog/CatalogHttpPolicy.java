@@ -91,7 +91,8 @@ public class CatalogHttpPolicy implements HandlerInterceptor, WebMvcConfigurer {
             Object expected = target == AdvertiserController.class ? ids.get("id") : ids.get("advertiserId");
             if (expected != null && !expected.equals(request.getHeader(OWNER_HEADER))) throw badRequest();
         }
-        if (!strict || !properties.enabled() || !properties.admissionEnabled()) {
+        // 关闭新准入后仍须允许受权主体核对已完成的原号。路由器查重后再决定是否准入。
+        if (!strict || !properties.enabled()) {
             throw new PublicHttpException(ErrorCode.CATALOG_NOT_READY);
         }
         subject();
