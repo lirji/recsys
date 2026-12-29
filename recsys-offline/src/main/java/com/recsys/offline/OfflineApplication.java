@@ -27,6 +27,13 @@ public class OfflineApplication {
             }
             return;
         }
+        if (requested != null && requested.contains(TitleDictionaryJob.NAME)) {
+            ReleaseAuditPlan.require(requested.size()==1);
+            var application = new SpringApplication(TitleDictionaryJob.class, JobRunner.class);
+            application.setWebApplicationType(WebApplicationType.NONE);
+            application.run(args).close();
+            return;
+        }
         if (requested != null && requested.contains(ObjectiveSamplesJob.NAME)) {
             ReleaseAuditPlan.require(requested.size()==1);
             var application = new SpringApplication(ObjectiveSamplesJob.class, JobRunner.class);

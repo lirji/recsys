@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.recsys.content.persistence.mapper.SearchPrefixMapper">
+    <select id="head" resultType="com.recsys.content.TitleDictionary$Head" useCache="false" flushCache="true" timeout="2">
+        SELECT dataset,approval,tokenizer,revision,digest,active,valid_until>clock_timestamp() AS valid
+        FROM search_v2.dictionary WHERE scope=#{k.scope} AND generation=#{k.generation}
+        <if test="writing">FOR UPDATE</if>
+    </select>
+    <insert id="document">
+        INSERT INTO search_v2.document(scope,generation,item_id,revision,deleted)
+        VALUES (#{k.scope},#{k.generation},#{d.itemId},#{revision},#{d.deleted})
+        ON CONFLICT (scope,generation,item_id) DO UPDATE SET revision=excluded.revision,deleted=excluded.deleted
+        WHERE search_v2.document.revision &lt; excluded.revision
+    </insert>
+    <delete id="clearTerms">
+        DELETE FROM search_v2.gram WHERE scope=#{k.scope} AND generation=#{k.generation} AND item_id=#{item}
+    </delete>
+    <insert id="terms">
+        INSERT INTO search_v2.gram(scope,generation,item_id,term) VALUES
+        <foreach collection="terms" item="t" separator=",">(#{k.scope},#{k.generation},#{item},#{t})</foreach>
+    </insert>
+    <insert id="words">
+        INSERT INTO search_alias(scope,generation,item_id,revision,kind,norm,locale,source,display_name,suggest,deleted)
+        VALUES
+        <foreach collection="words" item="w" separator=",">
+            (#{k.scope},#{k.generation},#{item},#{revision},#{w.kind},#{w.norm},#{w.locale},#{w.reference},#{w.text},#{w.suggest},false)
+        </foreach>
+        ON CONFLICT (scope,generation,item_id,kind,norm) DO UPDATE SET locale=excluded.locale,
+            source=excluded.source,revision=excluded.revision,display_name=excluded.display_name,suggest=excluded.suggest,deleted=false
+        WHERE search_alias.revision &lt; excluded.revision
+    </insert>
+    <update id="retire">
+        UPDATE search_alias SET deleted=true,revision=#{revision},display_name=NULL,suggest=false
+        WHERE scope=#{k.scope} AND generation=#{k.generation} AND item_id=#{item} AND revision &lt; #{revision} AND NOT deleted
+    </update>
+    <update id="advance">
+        UPDATE search_v2.dictionary SET revision=#{revision},digest=#{digest}
+        WHERE scope=#{k.scope} AND generation=#{k.generation} AND revision=#{revision}-1 AND valid_until>clock_timestamp()
+    </update>
+
+    <!-- 前缀联想只读审核通过的可展示词。查询按同代收录的实际文档频率加权，撤销后不再参与。 -->
+    <select id="candidates" resultType="com.recsys.content.TitleDictionary$Match" useCache="false" timeout="1">
+        <if test="!prefix">
+            WITH requested(term) AS (
+                VALUES <foreach collection="terms" item="t" separator=",">(#{t}::text)</foreach>
+            ), population AS (
+                SELECT count(*)::float8 AS n FROM search_v2.document
+                WHERE scope=#{k.scope} AND generation=#{k.generation} AND NOT deleted
+            ), weights AS (
+                SELECT q.term,1+ln((1+(SELECT n FROM population))/(count(g.item_id)+1)) AS w
+                FROM requested q LEFT JOIN search_v2.gram g
+                  ON g.term=q.term AND g.scope=#{k.scope} AND g.generation=#{k.generation}
+                GROUP BY q.term
+            ), relevant AS (
+                SELECT g.item_id,sum(w.w)/(SELECT sum(w) FROM weights) AS coverage
+                FROM search_v2.gram g JOIN weights w ON w.term=g.term
+                WHERE g.scope=#{k.scope} AND g.generation=#{k.generation}
+                GROUP BY g.item_id
+            )
+        </if>
+        SELECT a.item_id,i.title,i.category,a.locale,a.kind,a.norm,a.display_name AS display,
+               <choose><when test="prefix">1.0::float8</when><otherwise>coalesce(h.coverage,0)::float8</otherwise></choose>
+               AS coverage,a.suggest
+        FROM search_alias a
+        JOIN search_v2.document d ON d.scope=a.scope AND d.generation=a.generation
+          AND d.item_id=a.item_id AND d.revision=a.revision AND NOT d.deleted
+        JOIN <include refid="com.recsys.content.persistence.mapper.ItemMapper.tableName"/> i ON i.item_id=a.item_id
+        <if test="!prefix">LEFT JOIN relevant h ON h.item_id=a.item_id</if>
+        WHERE a.scope=#{k.scope} AND a.generation=#{k.generation} AND NOT a.deleted
+          AND a.display_name IS NOT NULL AND a.revision &lt;= #{revision}
+        <choose>
+            <when test="prefix">AND a.suggest AND a.norm LIKE (#{norm} || '%')</when>
+            <otherwise>AND (a.norm LIKE (#{norm} || '%') OR h.coverage > 0)</otherwise>
+        </choose>
+        ORDER BY (a.norm=#{norm}) DESC,(a.norm LIKE (#{norm} || '%')) DESC,coverage DESC,
+           (a.locale=#{locale}) DESC, length(a.norm),a.item_id,a.kind,a.norm
+        LIMIT #{limit}
+    </select>
+</mapper>
