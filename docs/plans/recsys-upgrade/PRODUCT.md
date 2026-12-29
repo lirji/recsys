@@ -104,7 +104,7 @@
 
 ## 本人身份和偏好权威 · 2026-12-30
 
-**身份。** 网关与业务服务的 RECSYS_PERSONAL_ENABLED 默认关闭。显式配置同一 RECSYS_INTEGRATION_SCOPE、非默认内部密钥和已启用的安全链。网关须固定 Casdoor 签发方、组织、受众及 RECSYS_PERSONAL_CLIENT_ID。校验含多个受众的访问令牌时还需 azp 与获准客户端一致。完整组名只能来自本组织。/api/me 使用独立场景和不超过 30 秒的内部身份，只携带本人引用、来源和可选会话引用。原始登录标识和管理员角色不向下游传递。缺少 oidc 会话 sid 时不启用会话信号。
+**身份。** 网关与业务服务的 RECSYS_PERSONAL_ENABLED 默认关闭。显式配置同一 RECSYS_INTEGRATION_SCOPE、非默认内部密钥和已启用的安全链。网关须固定 Casdoor 签发方、组织、受众及 RECSYS_PERSONAL_CLIENT_ID。本人通道仅接受带 `normal-user` 与 `access-token` 声明的用户令牌。多受众时 `azp` 必须与获准客户端一致。共享应用签发 `azp` 为基础应用号时，要求仅有一个受众，精确等于 `基础应用号-org-组织` 和已配置的授权客户端。完整组名只能来自本组织。/api/me 使用独立场景和不超过 30 秒的内部身份，只携带本人引用、来源和可选会话引用。原始登录标识和管理员角色不向下游传递。缺少 oidc 会话 sid 时不启用会话信号。
 
 **绑定。** 在用户主库已有 app_user 后执行一次 [偏好迁移](../../../recsys-user/src/main/resources/db/preferences/V001__preference.sql)。由授权登记人按 [PersonalIdentity](../../../recsys-common/src/main/java/com/recsys/common/personal/PersonalIdentity.java) 生成引用，绑定获准用户、来源、许可截止、授权引用和规则权重。未登记或已过期一律拒绝。read、回查、命令均实时核验。禁止浏览器自绑用户或改变授权。授权审核关闭新增规则后已经生效的限制仍需执行。
 

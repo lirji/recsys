@@ -165,3 +165,15 @@
 执行 `python3 scripts/check_local_authz.py`。脚本从 Git 公共目录定位主仓库同级的 `auth-platform`，即使在独立工作树也使用同一份来源。其他布局可传 `--source`。锁定 [S14 原始验收记录](../../design/enterprise-reliability/ER-S14_RESULT.md) 的源码提交和 SpiceDB 镜像 ID。要求已缓存 Maven 依赖及本地 `authzed/spicedb:v1.56.2`。源码归档到临时目录，离线编译权限服务并取同提交的 `recsys.zed`。不改相邻仓库，不使用现有授权关系。
 
 可分别选 `--suite console`、`--suite click-conversion` 或 `--suite reconciliation`。默认串行运行，以免并发重编译共享的 protobuf 生成类。控制台验收额外加载测试资源定义，检查各权限的独立授予、其他主体、其他范围及删除关系后的拒绝。转化和对账复用既有独占宿主。以上均使用隔离身份，不能证明真实组织登录和网关透传。执行 `python3 -B scripts/test_local_authz.py` 可检查镜像不符、缺制品和工作树定位。
+
+<a id="authorized-browser"></a>
+
+## 真实授权码与隔离个人交付 · 2026-12-30
+
+运行 `python3 scripts/test-authorized-flow.py --offline`。准备 JDK 21、Maven 本地依赖、已安装 npm 依赖和 Chromium 的 console、Docker 及本地镜像。Casdoor 引用来自相邻 auth-platform 的部署配置，固定摘要见脚本。数据库、Kafka、Redis 镜像沿用项目容器测试。浏览器配置独立置于 `console/e2e-authorized`，常规浏览器回归不连接登录服务。
+
+脚本建专属网络和身份库，使用新建实例的初始化应用创建一个测试组织、一个共享应用和两名临时用户。只绑定一人的合成用户号与内容，来源锁为 `ISOLATED`。Vite 预览转发至独立 Spring Cloud Gateway 进程，两套 Servlet 端口分别装配实际个人交付、偏好和回执服务，均校验内部签名，行为服务另通过 HTTP 回查交付。候选和排序端口固定一个 HOT 样例，用户与交付使用本地实现。没有替换网页响应，也没有用此结果证明真实召回质量、线上组织许可或完全独立的服务部署。
+
+核对授权码 S256、用户、签发方、组织、组织派生受众和基础应用。两名用户均经真实回调。第二人无法读取原交付、原回执或代交点击。原用户的第二标签用原命令重试，撤权后新请求和旧交付均拒绝。用浏览器的操作号、交付号、曝光号和两份回执号核对送达表、可见事实、用户行为与发送记录。结果为一个可见、一个点击、一个逻辑事件。隔离 Kafka 的分区 0 投递两份点击，已提交位置 2，重启消费者后 Redis 只见一项。未签发 sid，不在该批宣称真实会话信号通过。
+
+诊断仅显示阶段与汇总，记录号只保存于本次临时目录。退出停止子进程，按容器 ID 与本次标签清理临时资源。专用实例不接收存量库地址或共享登录凭据。未连接生产或共享组织。

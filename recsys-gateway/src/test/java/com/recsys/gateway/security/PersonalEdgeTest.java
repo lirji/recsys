@@ -41,7 +41,8 @@ class PersonalEdgeTest {
 
     private JwtAuthenticationToken auth(Map<String,Object> extra) {
         var jwt=Jwt.withTokenValue("test").header("alg","RS256").issuer(issuer).subject(sub)
-                .claim("owner","recsys").audience(List.of(client)).expiresAt(now.plusSeconds(18))
+                .claim("owner","recsys").claim("tokenType","access-token").claim("type","normal-user")
+                .audience(List.of(client)).expiresAt(now.plusSeconds(18))
                 .claims(c->c.putAll(extra)).build();
         return new JwtAuthenticationToken(jwt,List.of(new SimpleGrantedAuthority("ROLE_ADMIN")));
     }
@@ -65,6 +66,21 @@ class PersonalEdgeTest {
         assertThat(p.subject()).isEqualTo(next.subject()).isNotEqualTo(sub);
         assertThat(p.device()).isNotEqualTo(next.device());
         assertThatThrownBy(()->PersonalIdentity.parse("other",proof.subject(),proof.scene())).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test void sharedApplicationRequiresExactTenantAudienceAndHumanAccessToken() {
+        String derived=client+"-org-recsys";
+        var edge=new PersonalEdge(security,oidc,scope,derived);
+        assertThat(edge.issue(auth(Map.of("aud",List.of(derived),"azp",client)),now)).isNotBlank();
+        for(var patch:List.<Map<String,Object>>of(Map.of("azp","other"),Map.of("owner","other"),
+                Map.of("tokenType","refresh-token"),Map.of("type","application"),Map.of("aud",List.of(client)),
+                Map.of("aud",List.of(derived,"other")),Map.of("aud",List.of(client+"-org-other")))) {
+            var claims=new java.util.HashMap<String,Object>();
+            claims.put("aud",List.of(derived));
+            claims.put("azp",client);
+            claims.putAll(patch);
+            assertThatThrownBy(()->edge.issue(auth(claims),now)).isInstanceOf(PublicErrorException.class);
+        }
     }
 
     @Test void requiresEveryIdentityDimensionAndExplicitBinding() {

@@ -46,7 +46,8 @@ final class PersonalEdge {
         var claims=jwt.getClaims();
         if(!oidc.getIssuer().equals(jwt.getClaimAsString("iss")) || !organization.equals(claims.get("owner"))
                 || jwt.getAudience()==null || !jwt.getAudience().contains(client)
-                || ((jwt.getAudience().size()!=1 || claims.containsKey("azp")) && !client.equals(claims.get("azp")))
+                || !"access-token".equals(claims.get("tokenType")) || !"normal-user".equals(claims.get("type"))
+                || !authorizedParty(claims,jwt.getAudience().size(),organization)
                 || !(claims.get("sub") instanceof String sub) || !sub.equals(auth.getName())
                 || jwt.getExpiresAt()==null || !jwt.getExpiresAt().isAfter(now)
                 || claims.containsKey("sid") && !(claims.get("sid") instanceof String)) throw denied();
@@ -58,6 +59,14 @@ final class PersonalEdge {
         if(ttl<=0) throw denied();
         return InternalToken.mint(person.subject(),PersonalIdentity.ROLE,person.scene(),ttl,now.getEpochSecond(),
                 security.getInternalSecret());
+    }
+
+    /** Casdoor 共享应用的 azp 是基础 ID。只接受单一且精确的组织派生受众，不能用家族匹配其他客户端。 */
+    private boolean authorizedParty(java.util.Map<String,Object> claims,int audiences,String organization) {
+        if(!claims.containsKey("azp")) return audiences==1;
+        if(!(claims.get("azp") instanceof String party) || party.isBlank()) return false;
+        if(client.equals(party)) return true;
+        return audiences==1 && client.equals(party+"-org-"+organization);
     }
 
     private static PublicErrorException denied() { return new PublicErrorException(ErrorCode.FORBIDDEN); }
