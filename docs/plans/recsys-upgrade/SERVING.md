@@ -1,0 +1,102 @@
+# 算法装载、数据和容量设计 · 01～09
+
+[实施顺序](PLAN.md) · [接口与数据约定](CONTRACTS.md) · [界面](CONSOLE.md) · [验证手册](VERIFICATION.md)
+
+先从干净提交和隔离数据集复现。以 `datasetId → featureVersion/vectorVersion → bundleId → instanceRevision → served` 关联同一发布。所有发布指针只在完整性检查后切换，服务进程就绪、算法可选和实际出分分别验证。原始入口见 [引擎配置](../../../recsys-rec-engine/src/main/resources/application.yml)、[离线作业](../../../recsys-offline/src/main/java/com/recsys/offline) 和 [训练脚本](../../../recsys-offline/train)。文件均按所属模块标出，拟新增文件以“新增”标识。
+
+<a id="item-01"></a>
+
+## 01 ONNX 真实执行
+
+**落点。** 修改 [OnnxRankService](../../../recsys-rank/src/main/java/com/recsys/rank/OnnxRankService.java)、同包 `RankProperties.java`、`RankRouter.java`、引擎 `ModelReadinessHealthIndicator.java` 和实验版本准入。当前 ONNX Bean 只随全局 onnx 或隔离证据创建，单独改变分桶参数不能保证加载。其他按全局条件创建的深度模型按相同原则逐项适配。
+
+**流程。** 由发布清单显式列出需常驻的策略。启动时先验特征顺序、模型输入名、维度和输出有限性，再执行固定探针，登记各策略 `READY / ABSENT / INVALID / WARMING`。全局必需策略失败阻断该实例接流，可选策略不可用时只阻断选入新实验。实验候选版本必须与接流成员逐一匹配，不能依赖配置热刷新自动创建 Bean。保留 `v1` 无模型启动。把诊断证据采集和模型激活分离，不为加载而扩大采集。
+
+**验收与回退。** 用 `RankEvidenceTest` 增加全局 v1 + ONNX 实验臂、无证据采集场景。两件特征已知且应不同分的候选必须与参考分一致，每个目标实例的探针都返回 `served=onnx` 和目标摘要。另测模型缺失、错维、非有限值、空结果，明确回退原因。先令新分组停止入流，再回到已验证的 v1 配置，保留旧臂归属。
+
+<a id="item-02"></a>
+
+## 02 模型包随版本交付
+
+**落点。** [Dockerfile](../../../docker/Dockerfile)、[Compose](../../../docker/docker-compose.yml)、`scripts/check-runtime-config.py`、排序/召回/广告模型加载器，新增 `scripts/verify-serving-bundle.py` 和版本化清单定义。保持 `*.onnx` 忽略策略。模型来源由 Q1 核定。
+
+**流程。** 按宿主生成 [制品清单](CONTRACTS.md#bundle)，区分引擎、进程内广告、独立 ad-serving。训练输出先写不可变新目录，逐文件核验后再发布目录引用。部署固定摘要并以只读目录挂载，加载器显式适配文件路径和受信任 classpath，拒绝越界路径及因缺件而跨来源拼包。检查最终 fat JAR 内嵌依赖、实际卷、运行用户可读性和加载后的摘要。启动日志仅记策略与版本。切换前保留上一完整目录、镜像和清单。
+
+**验收与回退。** 两个干净构建使用同一固定包，逐项核对文件摘要和预测，不要求镜像时间戳相同。删除词表、换错 schema、损坏文件、错误宿主和不可读挂载均能拒绝对应发布。回退固定旧镜像和整套挂载，重启后复查全实例。
+
+<a id="item-03"></a>
+
+## 03 语义向量回填
+
+**落点。** `recsys-embedding` 中 `LocalBgeEmbeddingClient.java` 与 `GeminiEmbeddingClient.java`，`BackfillEmbeddingJob.java`、`UserEmbeddingJob.java`、`EmbeddingMapper.xml`、`VectorRecaller.java`、`SemanticRecaller.java`。本机 Docker 默认 provider 为 none。选择本地获准模型，外部向量化需另核对数据出域。
+
+**流程。** 先冻结可检索物品及合格反馈集合。新增派生库版本表 `item_vector_v2`、`user_vector_v2`，以范围、编码空间、版本和对象为主键，保存 768 维向量、输入摘要和更新时间。每个发布版本使用隔离索引或分区。规范化输入、截断规则、模型和池化共同决定空间标识。按稳定 ID 分页，按输入摘要续跑，先物品再用户。检查非零有限向量、维度、孤儿行与 HNSW 查询计划。在线查询、用户画像、物品必须同空间同版；广告旧 `ad_embedding` 独立核对，不假定已同步。
+
+**验收与回退。** 分别报告有效物品/合格物品、有效用户/有足量历史用户，分母空显示未知。用固定近邻、缺历史新用户、配额用尽后续跑和删除传播验证。运行 `BackfillEmbeddingPostgresTest`、`UserEmbeddingPostgresTest`、`VectorRecallPostgresTest`。失败保留旧版本读，禁止把未完成批次补入旧表。
+
+<a id="item-04"></a>
+
+## 04 双塔、MIND、LightGCN、TIGER
+
+**落点。** `train_two_tower.py / train_mind.py / train_lightgcn.py / train_rqvae.py / train_tiger.py`，`ImportTowerJob.java`、`ImportR9EmbeddingsJob.java`、`ImportSemanticIdJob.java` 和 [召回实现](../../../recsys-recall/src/main/java/com/recsys/recall/channel)。
+
+|通道|必须成组验证的输入|可击穿错误的样本|
+|---|---|---|
+|TWO_TOWER|用户塔 ONNX、桶数、tower_schema、匹配的物品向量|固定用户桶和两个预知内积，缺一侧禁用本路|
+|MULTI_INTEREST|mind_user、词表、兴趣数、历史截断和 MIND 物品向量|两类兴趣用户、全 OOV、空历史、重复候选|
+|GRAPH|LightGCN schema 与同版用户和物品向量|真实邻接样例、孤立用户、版本不匹配，图路无独立 ONNX 要求|
+|GENERATIVE / TIGER|先生成语义码与反向索引，再验 TIGER 序列输入、词表、解码宽度和模型|同码多物品、非法码、未命中、超预算终止|
+
+**流程。** R9 三份 CSV 沿用同版本单事务校验。双塔与语义码的单版存储先增加带 `datasetId + modelVersion` 的并行表和 Mapper 查询，离线导入到新代，禁止分开切塔与索引。按可用历史分层选样，逐路开诊断，再合并去重，核对每路原始、独有和最终入选数。
+
+**验收与回退。** `ImportR9EmbeddingsPostgresTest`、`R9RecallPostgresTest` 与实际包同跑，每条可用路在预期命中样本上至少一个正确候选。故意混版仅隔离受影响路，失败退上一整组版本，保留其余路。
+
+<a id="item-05"></a>
+
+## 05 特征与召回索引
+
+**落点。** `BuildFeaturesJob.java`、`ItemCfJob.java`、`UserCfJob.java`、`SwingJob.java`、`HotJob.java`、`IdfJob.java`、`BanditStatsJob.java`，`RedisKeys.java`、`RedisFeatureService.java` 与各召回读取器。
+
+**流程。** 冻结训练分界，评分输入供 build-features，交互正例分别供 CF、Swing、热度，标题快照供 IDF，Bandit 使用已归因曝光及结果。新增 `rec:{scope}:{generation}:<逻辑键>` 前缀，保留 feat:user、feat:item、i2i、u2u、swing、recall:hot、idf:terms/lexemes/doc-count、bandit:model 的既有载荷。这里花括号表示占位符。每类写入返回行数、拒绝数、有效期和摘要。全部必要类通过后用版本条件更新单一清单，读请求固定一代，旧消费者仍读原键。失效按代异步清理，不扫描删除在线键。
+
+**验收与回退。** 用 `BuildFeaturesPostgresTest`、`IdfPublishingPostgresTest`、`BanditStatsPostgresTest` 核对离线与实时同输入逐维一致，预期不同的候选不是全默认值。中断一个分区时不切指针，故障时回旧代或规则，空热度保留受控 DB 兜底。
+
+<a id="item-06"></a>
+
+## 06 训练行为补齐
+
+**落点。** `ImportItemsJob.java`、[ImportBehaviorJob](../../../recsys-offline/src/main/java/com/recsys/offline/ImportBehaviorJob.java)、`FeatureStatsMapper.xml`、`GenSamplesImprJob.java`、`AsOfFeatureBuilder.java`。现有导入先删除指定场景，build-features 只统计 RATING。不能在共享库盲跑完整 DAG。
+
+**流程。** 在独占数据集先做只读预检，核对 ratings.csv 授权、格式、版本、行数、ID 引用、时间单位和重复。新增 `DatasetImportJob.java`，分批写暂存区，记录 `datasetId/sourceKind/schemaVersion/cutoff/inputDigest/status`。相同摘要重复导入复用结果，坏行进入有限错误清单，核对成功后发布不可变数据集。演示和真实训练分区隔离。无评分来源时保留点击标签并走曝光训练分支，不能将点击伪造成高评分或将未成熟样本当负例。
+
+**验收与回退。** `ImportBehaviorPostgresTest` 扩展为空文件、孤儿、重复、乱序、坏值、批中崩溃和续跑，原库各非目标场景计数及摘要不变。核对训练/验证时间不重叠，至少有预期正负样例。回退取消暂存发布，保留原数据及失败清单。
+
+<a id="item-07"></a>
+
+## 07 点击后新鲜度
+
+**落点。** [RecommendOrchestrator](../../../recsys-rec-engine/src/main/java/com/recsys/recengine/RecommendOrchestrator.java)、`RecCache.java`、`filter/SeenItemsFilter.java` 与 DB/副本两种来源，修改 `RecallWindowProbe`。命中路径在现有已看过滤之前返回。
+
+**流程。** 仅对新请求，在命中后、生成新交付号前对该批 ID 一次求交。DB 按用户和有限 ID 集查询，Redis 用批量成员检查。读取返回 `KNOWN / UNKNOWN`，不再用空集合代表异常。已知无交集直接交付，有交集整批重算并使用同一过滤语义，避免截短后把不足额结果继续缓存。普通已看全覆盖保留既有回退；硬屏蔽永不放行。读源不可用时记录降级，按 Q2 选择可用性或严格模式。历史同号回执不重写。
+
+**验收与回退。** DB 与副本分别在首次可见、TTL 中段、到期前后验证单击、双击、纯曝光、迟写、全部已看和空池。在有替代项的已知反馈样本中，下一次新请求重复数为零，分别测从 API 接受到读源可见、再到结果改变的时长。失败可关闭新鲜度检查或临时旁路缓存，不关闭硬限制。
+
+<a id="item-08"></a>
+
+## 08 冷启与混合负载
+
+**落点。** `ColdCatalogInitialization.java`、`MultiChannelRecallService.java`、`HotReadBudget.java`、`RecallCapacityProbe.java`、[时限矩阵](../../../scripts/test-recall-matrix.sh) 和引擎健康组。
+
+**流程。** 先做无预读首访，再在相同镜像、数据、限额和并发下开启一次性目录预读。预读不签发曝光、不改变已看。就绪判断分为空目录、依赖尚未就绪、成功、超时。只在业务要求必须有目录的配置阻断接流，避免空库重启循环。用请求总时限分配预取、各路和合并时间，采集排队、拒绝、迟到、连接池等待、Redis/PG 回源与宿主资源。单独对比网关冷启、热缓存和失效尖峰。
+
+**验收与回退。** 复跑固定 2 请求/秒、300 秒的 600 个不同用户，既有满额断言在独占和并行构建/离线任务下分别记录，失败不取平均抹平。再按 Q2 峰值阶梯加压并停压验证恢复。明确真实空池返回空、短池不补假数据。预读成本或尾延迟恶化时停增流、撤预读并复查，禁止以放宽时限代替修复。
+
+<a id="item-09"></a>
+
+## 09 CI 验证必需制品
+
+**落点。** [构建流程](../../../.github/workflows/ci.yml)、[发布流程](../../../.github/workflows/release.yml)、[单文件检查](../../../scripts/check_onnx_selfcontained.sh)，复用 02 校验器。源码检查允许无业务模型但要显式显示未验证，制品发布必须有目标清单和检测结果。
+
+**流程。** 普通 CI 使用授权的小型契约夹具，加入缺目录、缺权重、外部权重、错维、错误词表及不可信来源反例。受控发布任务在不推送的镜像和拟挂载目录上运行验证，通过后以已验镜像摘要晋级。每个必需策略有至少一个选定推理测试，读取本轮新生成的 XML，断言实际运行、零跳过、零错误。缺清单不能被空遍历放行。无制品权限的分支只报告覆盖范围。
+
+**验收与回退。** 模拟干净导出无模型、同名替换、仅测试目录有模型、旧报告残留，严格任务全部失败。合规包发布前完成实例探针；保留当前部署和之前合格摘要，失败不更新发布标签。

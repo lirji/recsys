@@ -1,0 +1,81 @@
+# 广告、财务和算法平台设计 · 42～48
+
+[实施顺序](PLAN.md) · [接口与数据约定](CONTRACTS.md) · [界面](CONSOLE.md) · [验证手册](VERIFICATION.md)
+
+广告计划、归因、预算、资金和平台操作需要独立权限。既有 [目录契约](../console-renewal/CATALOG.md) 与 [结算契约](../../design/enterprise-reliability/CONTRACTS.md) 继续生效。本章提出的正式交易模型待 Q6 核准，仅允许按批准范围做隔离验证。
+
+<a id="item-42"></a>
+
+## 42 推广计划和广告组
+
+**落点。** `recsys-advertiser` 新增 `CampaignController.java`、`CampaignService.java`、`CampaignMapper.xml` 和 `db/ad-catalog` 的后续版本；扩展 `CatalogWriteRouter.java`、[可靠分片配置](../../../recsys-ad-common/src/main/resources/sharding-catalog-reliable.yaml)、投放侧 `CatalogProjectionMapper.xml`、`AdPipeline.java` 与账户预占服务。
+
+**模型。** 两片按 advertiser_id 与广告同路由，新增 campaign、ad_group、ad_group_binding，主键包含 scope、advertiserId 和资源 ID，外键在同片检查父级归属。关联表记录 adId、groupId、有效版本，活动广告最多一个归属。计划含目标、起止时间、业务时区、日上限和状态，组含人群、出价策略、时段和可选子额度。创意与关键词仍按原 adId 路由，跨片变更通过既有命令步骤处理。为 (advertiser_id,status,id) 与父子游标建索引。
+
+**生效。** DRAFT → ACTIVE ↔ PAUSED → ARCHIVED。草稿也可归档，归档只读。父级暂停遮断投放但不改写每条子状态，重开仍尊重子暂停及审核结果。投放须满足全链有效期交集、状态、审核与人群。预算是各层约束的交集。目录配置通过版本化命令送到账务，adDb 按账户、计划、组固定次序同事务检查并冻结预占，缺版本或摘要不符拒绝新签发。不得依赖两次远程余额读取。旧广告保持原规则，迁移按归属清单试算并显式绑定。
+
+**验收与回退。** 跨广告主挂接、父暂停、错时区、子额度不足、并发最后一份额度、消息乱序和未迁移广告分别验证。新旧候选按白名单差异核对。停新绑定，保留历史版本与在途结算；无法保证父级约束时暂停相关投放。
+
+<a id="item-43"></a>
+
+## 43 投放模拟
+
+**落点。** `BiddingService.java`、`AdMixer.java`、`AdReportJob.java`，新增 `SimulationJob.java`、`SimulationController.java`、`SimulationMapper.xml`。管理端受理请求，离线执行器读取获准的不可变候选/竞争摘要和参数，禁止调用 `AdPipeline.run`。
+
+**流程。** 输入计划版本、时窗、预算、出价、受众快照、目标与随机种子，冻结特征、校准及拍卖版本。按日和人群分层抽样，用纯函数重放资格、模拟预算节奏与频控、竞价、混排、预测点击和转化。覆盖人数按批准的匿名去重单元计算。按抽样权重还原总量，按用户或日期簇重复抽样给出区间，另报历史覆盖、模型回退、未支持条件、估计有效期。缺抽样概率或仅有胜出记录不能给无偏流量估计，显示受限回放。
+
+**验收与回退。** 同输入与种子重跑一致，留出期对比实际覆盖和误差，测试零预算、无竞争、缺模型、极端出价和过期快照。模拟器账号无投放库业务写权，事件、预占、频控和账本零增量。停新任务，保留标记版本的旧结果和可取消运行。
+
+<a id="item-44"></a>
+
+## 44 广告主转化回传
+
+**落点。** 现有 `SearchAdsController.java` 的 `/api/ad/outcome` 接收独立结果，`AdOutcomeService.java` 以 eventId 插入。新增广告主服务器专用 `ConversionInboxController.java`、`ConversionInboxMapper.xml`、`ConversionAttributionService.java`，由 advertiser 验证来源并经内部契约提交到 adDb。保留历史接口及独立结果语义。
+
+**流程。** 将来源凭据映射到固定组织和广告主，绑定事件类型、订单引用、业务主体引用、发生时间和可选交付凭证。先验时间、来源与字段，再在 adDb 以 (scope,source,eventId) 唯一接收，另以 (scope,advertiserId,orderRef,objective,orderLineRef) 去重业务效果。无明细用稳定的订单级标识。相同业务键不同语义进入冲突；改价、取消和退货追加引用原事件的调整，不能覆盖旧事实。原始订单号留在来源方。
+
+**归因。** 区分合法结果、存在触点、通过计费资格和实际入账。按冻结窗口和规则核准触点，保留无触点结果供增量评估。乱序入待关联队列，有界重查，超出资格时限只作分析。只允许经既有结算入口按原资格和事件号核对计费；关联失败不从当前广告反推。浏览器只读受权脱敏状态。
+
+**验收与回退。** 同号重发、异号同单、同单多明细、跨主体、转化先到、晚到、确认丢失和调整事件乱序均验证。每合法业务效果最多一次。停新来源仍能核对已接收事件和原资格。
+
+<a id="item-45"></a>
+
+## 45 广告财务中心
+
+**落点。** `BudgetAccountService.java`、`BillingRecoveryService.java`、`BillingReconciliationJob.java`、`SandboxReconciliationController.java` 作为核对基础。正式域在 adDb 另建 `db/finance/V001__journal.sql`、`FinanceCommandService.java`、`FinanceMapper.xml` 与受限内部接口；广告主管理服务提供授权视图，控制台不得直连资金库。
+
+**分期。** 第一步以隔离资金事件生成只读账单与差异。第二步用渠道替身验证充值、退款、并发及冲正。第三步仅在 Q6 批准且重跑 13 后接实际渠道。现有预算上限不是可提现余额。账务按 [资金规则](CONTRACTS.md#money) 维护不可变凭证，渠道结果与内部入账分别核对。
+
+**流程。** 经办发起、另一有权主体复核同一条件摘要。审批改变、金额或账户变化都须重新确认。提交与 Outbox 同事务，渠道侧按原业务号受理与查询。入账时锁定账户和原交易，写唯一凭证、平衡分录、余额版本与事件。退款申请先预留可退额，失败释放，未知保留，已退款与待退合计不得超过原可退金额；不能挤占在途的广告冻结资金。账期关闭后差错另期冲正并关联原期，日结从上期结余和逐笔明细复算。差异保持开放直至有凭证证明解决。
+
+**验收与回退。** 模拟充值超时但成功、同一渠道回执重放、两笔并发全额退款、本人复核、日切、对账文件缺行与恢复后重发。账实、借贷、余额差异为零或列明未决并阻断结账。紧急关创建和下发，保留渠道回调验真、查询、清算和人工核对；禁止盲退和删账。
+
+<a id="item-46"></a>
+
+## 46 模型管理
+
+**落点。** 复用 02 清单、01 探针、20 冻结版本和 `ShadowRankRunner.java`。管理侧新增 `ModelRegistryController.java`、`ModelReleaseService.java`、`ModelRegistryMapper.xml`。部署执行器与控制台分权，实例只读获准包，不能由浏览器上传可执行物或传任意路径。
+
+**流程。** 不可变版本关联样本、特征顺序及版本、代码、训练参数、模型/词表摘要、离线评测、批准范围和宿主。发布命令经历 REGISTERED → VALIDATED → APPROVED → SHADOW → CANARY → ACTIVE → RETIRED，任一检查未通过进入 BLOCKED。单范围、策略、部署目标只允许一次在途切换。按成员清单核对每个实例的实际加载、推理、尾延迟及资源。影子只报告差异和开销，灰度沿用分桶与保护指标。新旧包预留足够容量后再扩。
+
+**验收与回退。** 错特征顺序、清单被替换、部分实例不可用、审批撤回和并发晋级均阻断。回滚命令指向上一完整兼容组合，重新生成发布记录，核实实际摘要和新请求命中；引用未解除的旧制品不可回收。
+
+<a id="item-47"></a>
+
+## 47 特征管理
+
+**落点。** `FeatureAssembler.java`、`AsOfFeatureBuilder.java`、`RedisFeatureService.java`、`FeatureStatsMapper.xml`、`FeatureWindows.java` 和 `DataQualityJob.java`。新增 `FeatureCatalogController.java`、`FeatureDefinitionMapper.xml` 与离线 `FeatureParityJob.java`。
+
+**流程。** 定义含实体键、稳定 code、类型与维度、缺省值、事件时间、可用时间、窗口、来源、计算版本、刷新、有效期、敏感级别、负责人和消费者。主键为范围、特征、版本，依赖图拒绝环。特征集合显式排列，缺失掩码与合法零值分开。声明 → 回填新代 → 离在线同时间点对照 → 消费者兼容确认 → 切读 → 旧版退役。既有五维与扩展八维模型分别绑定，不就地改列。离线读取同时满足事件时间和可用时间不晚于决策时刻。
+
+**验收与回退。** 固定黄金样本逐字段比对，整数一致、浮点容差随定义登记。验证迟到修订、类型变化、过期、未授权预览、删除传播和回滚后墓碑不复活。缺关键特征禁止模型晋级。回切旧代和对应消费者，保留兼容期。
+
+<a id="item-48"></a>
+
+## 48 诊断助手
+
+**落点。** `DiagnosisController.java`、`TraceController.java`、`MetricSeriesController.java`、`IncidentController.java` 和可选 `LlmClient.java`。新增 `DiagnosticAssistantService.java`、`EvidencePolicy.java`、`AssistantPanel.tsx`，第一版限定单次受权问题。
+
+**流程。** 先将问题限定于请求、服务、实验或模型版本及固定窗口。受控查询器重新授权后读取脱敏指标、已批准的事件摘要和版本差异，不接受任意 SQL、PromQL、URL 或写操作。检索结果按不可信文本处理。确定性规则先产出事实和缺口，再可选在获准边界内用模型整理语言。每条事实绑定证据号、观测时间和范围，推测单独显示成待验证假设。无证据、相互冲突或过期时明确拒绝下结论。不得提交命令、修改策略或代审批。
+
+**验收与回退。** 使用已知 ONNX 未就绪、数据缺失、低采样、相互矛盾、诱导操作、撤权和提供方超时样例。未授权引用、写调用、未经批准外发均为零；无法追溯的事实不展示。关闭模型只保留模板与原诊断入口，关闭助手后不新增取证或推理请求。

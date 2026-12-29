@@ -1,0 +1,147 @@
+# 可靠性、真实数据与联调设计 · 10～23
+
+[实施顺序](PLAN.md) · [接口与数据约定](CONTRACTS.md) · [界面](CONSOLE.md) · [验证手册](VERIFICATION.md)
+
+[现有验收基线](../runtime-correctness/FOLLOW_UP_RESULT.md) 与 [企业验证矩阵](../../design/enterprise-reliability/VALIDATION_PLAN.md) 保持有效。以下优先复用已有代码和运行手册。新表另发版本化迁移，真实环境安装、权限下发、切流、采集和付费分别授权。
+
+<a id="item-10"></a>
+
+## 10 S22 转化样本
+
+**落点。** `FrozenAdCvrSamples.java`、`GenAdCvrSamplesJob.java`、`SyncAdEventLogJob.java`、`DataQualityJob.java`、[已有输入契约](../runtime-correctness/CVR_RESULT.md)。保留 S22 已实现的核对逻辑，增加受限快照导出与批准记录校验。
+
+**流程。** 只读检查两片审核列、来源及补洞水位。按单一来源冻结 ad_event 或 ad_event_log，固定偏移区间、输入摘要、点击决策时可用的特征和映射版本。按用户、请求、广告归组，同刻按 ID 裁决，转化只归最近合法先行点击。观察终点同时受切分点与水位限制，未成熟、跨分区泄漏、缺证据分别计数。成熟未转化样本按已有删失约定处理。与线上收费资格的五分钟时限分开定义。
+
+**验收与回退。** 同快照重算的样本、拒绝原因和摘要一致。两源对齐后同窗逐项比较。加入晚提交小 ID、点击前转化、未来特征、时间边界、空正例等反例。目标数据未获 Q1/Q4 批准只保留隔离结果，失败封存问题批次并停下游训练。
+
+<a id="item-11"></a>
+
+## 11 S23 DFM 制品
+
+**落点。** `train_dfm.py`、`DfmCvrService.java`、`AdPipeline.java`、`scripts/check_cvr_rollout.py` 和两个评分宿主配置。沿用 [整包训练与上线检查](../runtime-correctness/CVR_RESULT.md)。
+
+**流程。** 冻结样本、最小分类数量、最高验证 NLL、随机种子与代码版本。无有效最佳轮次或数值异常禁止导出。对 ONNX、schema、词表和 manifest 同目录只读验证，模型输入 dense[N,5]、sparse[N,3]，输出 pcvr[N,1]。按 AD_SERVING_MODE 确定引擎或 ad-serving，先验证关闭态，再在无真实扣费的隔离实例打分，核对候选总数、实际 DFM 采用数和回退原因。试点必须先有批准制品和固定接流集合。
+
+**验收与回退。** Python/Java 批量 1、3 探针绝对误差不大于原约定 1e-5。混版、无候选、错误宿主、计数重置、启用态回退都不能算通过。先关评分，保留旧头或先验路径，再回旧包并复验。
+
+<a id="item-12"></a>
+
+## 12 S24 可信实验
+
+**落点。** `RankRouter.java`、`ExperimentVersionController.java`、`AbEvidenceJob.java`、`AbStats.java`、`ExperimentReportBinding.java`。保留 [S24 的诊断输入](../runtime-correctness/S24_S25_RESULT.md) 和固定 `DIAGNOSTIC_ONLY`。另增 `VerifiedExperimentJob.java` 及 [正式来源契约](CONTRACTS.md#exposure)。
+
+**流程。** 事前登记范围、目标、场景、仅改变 rank 的两个臂、分流单元、最小用户数、MDE、功效、显著性、点击窗、截止水位、污染与回退上限和保护指标。先跑 A/A。单个用户按首次合格曝光确定原始臂，保留实际回退用户在原臂。按曝光号左连接执行证据和经服务端验证的点击，核对可见分母、丢失、跨桶、真实分配比例与延迟。用户聚类计算不确定性，报告原始 CTR、差值、相对提升、区间和检验。CUPED 协变量仅取试验前已成熟数据，与原始值各列分开。预设单次读数或另批序贯方案，不能按结果提前结束。
+
+**验收与回退。** 固定真值、重复、交叉、零基线、延迟、缺版本和样本不足逐一验证。基线为零不显示相对提升，证据不全禁止收益判断，结论允许无显著差异。正式报表按来源与版本重新签发，旧结果不可覆盖。异常时切回已审版本，保留原臂、有效区间和回执。
+
+<a id="item-13"></a>
+
+## 13 S25 联合恢复
+
+**落点。** `scripts/test-recovery-matrix.sh`、`scripts/recovery_evidence.py`、[S25 清单](../runtime-correctness/S24_S25_RESULT.md)、[资金手册](../../design/enterprise-reliability/SANDBOX_BUDGET_RUNBOOK.md)。补充恢复目标、实际切换驱动和无业务明文的逐源摘要。
+
+**流程。** 在独立恢复目标上登记不可变镜像、客户端、配置和密钥引用、备份点、分区下一位点、检查点、撤权及删除高水位。分别运行 in-process 与 gRPC，旧写 → 停止签发 → 单一新写 → 停 → 旧写。新旧客户端同窗读、试点跨上海零点，保留跨日待结资格、未知命令、已记未发和已投影未确认。恢复 PG、配置与事实，校验身份和删除，再恢复投影与消费者；重放只用原 ID。历史缺口无法补齐就保持停写。
+
+**验收与回退。** 每源报告最后连续可恢复点与最终提交点的时间差和条数差，RTO 从故障到业务可用且必要对账完成，积压排空另列。账户按原预算日对齐，可追溯未决、无重复收费和无归属差额。Q5 目标未给时仅报告测量值。恢复失败保留现场、封写并继续回查，禁止回挂过时卷覆盖新写。
+
+<a id="item-14"></a>
+
+## 14 组织身份与资源授权
+
+**落点。** `GatewaySecurityConfig.java`、`EdgeCasdoorProperties.java`、`ConsoleRoutes.java`、`ResourceAccess.java`、前端 `api/auth.ts` 与 `CallbackPage.tsx`，沿用 [接入手册](../../09-权限接入auth-platform.md)。新增资源必须同步外部权限定义和撤权验证。
+
+**流程。** 核实组织、issuer、audience、回调、组到角色映射、内部调用身份与权限服务实际数据源。网关校验登录，服务端强一致检查主体、范围、对象和动作。控制台资源按现行编码，广告主沿用数字 ID，不尝试旧标识二次放行。本人业务另按稳定身份映射，未绑定拒绝。多组织先隔离部署范围。按只读、命令、采集逐项开通。
+
+**验收与回退。** 复用 `scripts/test-catalog-authz.py`，新增真实浏览器登录、过期续期、另一组织、错误对象、无授权直连、撤权后重读、权限服务失联测试。拒绝时数据和写入均为零，审计可查。回退关受影响入口、保留受权回查，不切成演示免登录。
+
+<a id="item-15"></a>
+
+## 15 真实浏览器全链路
+
+**落点。** 保留 `scripts/test-runtime-flow.py --local-demo` 的合成写入用途。新增 `scripts/test-authorized-flow.py` 和 `console/e2e/authorized-flow.spec.ts`，使用批准的隔离身份、真实 OIDC 回调、同源网关和独立引擎、行为服务。不能用页面响应拦截代替联调。
+
+**流程。** 先完成 [30b 交付及回执](QUALITY.md#item-30)，同一批次确认实例、用户映射及开关。浏览器取自然交付、记录可见回执、两次发送同一曝光点击，证据采集器在服务端串接 operationId、exposureId、receiptId、behaviorId、eventId、Kafka 分区和 Seen 投影。原演示、可靠旧行为、受控正式来源分别跑，不能拼接不同批次。验证多标签页重试、身份切换、消费者重启和撤权。
+
+**验收与回退。** 每个有效可见事件只计一次，同一点击一个事实、一个逻辑事件、一个已看效果。另测隐藏标签、未到阈值、重放与前端离线。未授予真实来源时该场景标未验证。按运行号关闭专属资源，只清已登记的测试范围，保留汇总和审计。
+
+<a id="item-16"></a>
+
+## 16 可靠行为与 Seen
+
+**落点。** `BehaviorService.java`、`BehaviorEventConfiguration.java`、`SeenOffsetInitializer.java`、`SeenRecoveryService.java`，逐项按 [行为事件与 Seen 手册](../../design/enterprise-reliability/BEHAVIOR_EVENTS_RUNBOOK.md) 配置。
+
+**流程。** 先迁移 behavior-events V001/V002 和 engine-seen V001，核实唯一来源、事件身份、消费组及下一位点。关闭旧 use-kafka 与 publish-events，再接通 capture、本地事务与 Outbox、LIVE relay，HISTORY 单独审批清单并排空。Seen 的 LEGACY、LIVE、HISTORY 各用独立主题与组，另有自然曝光事件流。先验证消费者恢复再切 replica 读取。重复点击补缺失历史义务，已存在事件不重置。
+
+**验收与回退。** 验证提交前崩溃、提交后未发、发布成功丢确认、投影后未提交位点、毒消息、过期租约。事实与 Outbox 同生同灭，重投无重复效果。异常先切 DB 读，暂停新准入、原 relay 和恢复进程继续处理旧义务，严禁新旧发布器同时接同一事实。
+
+<a id="item-17"></a>
+
+## 17 双分片目录联调
+
+**落点。** `CatalogProperties.java`、`CatalogCommandController.java`、`CatalogSearchController.java`、`CatalogProjectionConfiguration.java`，沿用 [目录手册](../console-renewal/CATALOG.md) 和 [跨片恢复](../../design/enterprise-reliability/CATALOG_EVENTS_RUNBOOK.md)。
+
+**流程。** 两片分别核对 schema、control、拓扑、数据源身份及 writer，关闭旧发布。先影子投影，核对版本、删除墓碑与 Redis。授权列表有上限，超过 5,000 或无法证明完整时拒绝分页。封旧写后全节点严格校验命令头，保持新准入关闭，验证能力与回查，再逐域接流。普通命令绑定广告主，开户遵循既有特殊协议。
+
+**验收与回退。** 分片断开、并发改状态、授权变化、重复、超时、删除后迟到旧事件与滚动部署均验证。跨片不宣称全局事务，分步结果可追溯。关 admission 后保留严格校验、回查、worker、投影与恢复，禁止旧节点绕开。
+
+<a id="item-18"></a>
+
+## 18 正式计费迁移准备
+
+**落点。** `AdPipeline.java`、`FeedOrchestrator.java`、`FeedDeliveryService.java`、`PacingService.java`、`recsys-ad/billing` 与 `recsys-proto` 的 delivery、billing、impression、click、conversion。旧 `/api/feed` 先运行广告管线再频控混排，[广告管线](../../../recsys-ad/src/main/java/com/recsys/ad/AdPipeline.java#L245) 可在最终展示前增加 Redis 消费。隔离它与正式来源。
+
+**流程。** 复用纯候选、精确报价和操作恢复，先频控及最终混排，再按最终广告槽位冻结报价并预占，预占失败重新确定最终布局后才签发，未使用资格幂等释放。服务端绑定来源、主体、资格、位置、版本和时限。先接受有效可见回执，再依资格处理 CPM、CPC 或 CPA，账本和 Outbox 同一 adDb 事务。未知结果按原号查询。GD、oCPM、oCPC、DCO 等未批准组合单独列禁入；新域禁止调用旧扣费，旧来源不能消费新资格。
+
+**验收与回退。** 见 [资金不变量](CONTRACTS.md#money)。被剔除、隐藏、过期、重复和另一主体的资格不收费。并发预算仅剩一笔时最多一次成功。真实期初、存量、渠道与窗口未确认时只做模拟对账。停新签发后仍处理原资格、回查、释放与补发，尚有未决不切回旧计费。
+
+<a id="item-19"></a>
+
+## 19 观测与事件联调
+
+**落点。** `recsys-console/observation` 中 `TraceController.java`、`MetricSeriesController.java`、`IncidentController.java` 与 [观测库手册](../../../recsys-console/src/main/resources/db/observation/README.md)。复用 I1、I2、I4。
+
+**流程。** 安装版本化结构后接入受信的 trace 归属、Tempo、Prometheus、发布与目标记录、值班和脱敏日志。请求固定对象、时窗、许可服务和最大点数，先开读再开事件动作。跨实例分位数从同口径直方图汇总。来源缺失、权限不足、采样不足、无业务量和健康分开显示。按原命令号及 expectedVersion 做认领、移交和恢复。
+
+**验收与回退。** 已知 trace 检查网关、引擎与 gRPC 父子关系，撤权无残留、并发认领一胜、部分数据源失联不报零故障。停动作后保留查询和审计，逐来源撤读取开关。
+
+<a id="item-20"></a>
+
+## 20 冻结实验与回滚
+
+**落点。** `ExperimentVersionController.java`、`ExperimentReportBinding.java`、`ExperimentContextController.java`、`PublishReportsJob.java` 和 [实验版本手册](../console-renewal/EXPERIMENT.md)。现有版本模式要求单范围和同一主库。
+
+**流程。** 备份原层序、盐、权重和覆盖。离线复算固定用户分桶后封旧写、排空在途、摘旧节点并登记成员。新配置按版本条件原子写，按接流成员心跳的共同有效区间绑定报表，缺口留空。老交付使用原版本；报表内容、文件名、运行号和上下文摘要一起冻结。回滚产生新版本，禁止直接覆盖历史。
+
+**验收与回退。** 漏成员、错时钟、心跳中断、跨版本窗口、文件同名异内容、写后丢响应及重发均验证。核对基线分桶与新导入一致，实验生效区间和实际 served 分开。停止新命令时保留原号查询，不恢复 Redis 双写。
+
+<a id="item-21"></a>
+
+## 21 体验采集政策
+
+**落点。** `ExperienceController.java`、`console/src/api/experience.ts`、`api/nav.ts` 和 [体验政策迁移](../../../recsys-console/src/main/resources/db/experience/README.md)。本机已装结构并不等于已有许可。
+
+**流程。** 分离审批者与实际运行连接，检查运行身份无政策修改权。按单组织、构建、模板、时间、采样、额度和保留期批准。先启清理并验证撤销、恢复后复删，再开聚合读，最后开受限发送。现有 EVENTS 只证明事件数。若需按人数抑制或逐人删除，先另行设计，保持停收。敏感页面一律排除，不推送登录、任何凭据、参数、正文或原始错误。
+
+**验收与回退。** 未批准及采样零时零发送，验证限额、多实例并发、撤销即时拒收、清理逾期停收和备份恢复。紧急先 PAUSED，再关网关与接收端及前端构建键；REVOKED 后保留删除任务至完成。
+
+<a id="item-22"></a>
+
+## 22 实时特征投影
+
+**落点。** `ReliableFeatureJob.java`、`FeatureWindows.java`、`FeatureRedisSink.java`、`FeatureReadProperties.java`，按 [C19 手册](../../design/enterprise-reliability/C19_RUNBOOK.md) 指定持久 checkpoint、独占组、命名空间和投影身份。
+
+**流程。** 校验 LIVE 来源与历史保留起点。新投影从足够早的保留位置构建完整窗口，历史补录不进实时窗口。按事件时间、乱序容忍和水位判迟到。校验固定类别与版本，Redis 用租约及窗口摘要替换完整快照，绝对到期。先同窗比较 hot、user、control，再独立切读。旧窗口不得覆盖新窗口。
+
+**验收与回退。** 对迟到、重复、热门过期、Redis 中断、消费后崩溃与重启分别核对参考集合、检查点和位点。写端恢复前可切回离线热度与静态兴趣。命名空间冲突停新作业，不重置既有组。
+
+<a id="item-23"></a>
+
+## 23 Uplift 随机验证
+
+**落点。** `UpliftAssignmentService.java`、`GenAdUpliftSamplesJob.java`、`train_uplift.py`、`UpliftService.java` 与 `BiddingService.java`。核实既有末位机会分配是否满足目标人群和随机单元，不能外推到全部流量。
+
+**正式分配。** [现有末位采集](../../../recsys-ad/src/main/java/com/recsys/ad/UpliftAssignmentService.java#L55) 在冲突、窗口抑制或异常时可能保留展示。正式试点新增 `TrialAssignmentService.java`，在最终机会确定后、预占前按 (scope,experimentVersion,unitId) 唯一冻结原始分组，另按 opportunityId 去重资格。重复请求和丢响应按原键查回；窗口抑制仍遵循该用户已知分组。无法确认资格或分组时关闭该机会并单列证据缺口，禁止按旧策略继续展示，避免把缺口归成对照。对照位不补投同一实验广告，缺口越界停止新增机会。
+
+**流程。** 在事前批准的机会集合中先固定用户分配、入组概率、策略和成熟窗，禁止同一用户跨组或跨训练验证集。对照组该机会不展示、不预占、不扣费。两臂都接独立业务结果，不能只取看到广告后才能产生的归因转化。先核样本比例、缺失、同人污染与 propensity 区间，再报告分段 IPW、AUUC、Qini 和置信范围。采集、影子打分、实际参与竞价分三次开关。
+
+**验收与回退。** 先测同人多次机会、分配写失败、提交后断线与跨日窗口，核对原组不漂移且对照及未知机会曝光、预占、收费均为零。再用已知异质效应合成数据和零效应反例，后用批准成熟数据校验增量与成本。缺独立结果、对照有费用、任一臂无有效正例均停。先退竞价到基线，再停新增采集，已有资格仍按原约定结算。

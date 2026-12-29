@@ -2,6 +2,8 @@
 
 基于 Java 21 + Spring Boot 3.2 的推荐系统,Maven 多模块单仓,面向生产标准但可本地一键跑通。
 
+后续建设见 [48 项升级实施方案与详细设计](docs/plans/recsys-upgrade/PLAN.md)。按原编号查找前置依赖、代码落点、接口、页面交互、验收与回退。该方案待批准实施，当前运行与验收状态仍以各专项记录为准。
+
 持久层采用 MyBatis-Plus + Mapper XML，支持 PostgreSQL/pgvector 与原 ShardingSphere 分片；结构、数据源绑定及新增查询约定见[持久层与 Mapper 规范](docs/13-持久层与Mapper规范.md)。
 
 公开错误统一使用版本化错误目录，页面显示错误码和安全提示；HTTP、gRPC、离线作业及未知结果的处理约定见[错误码与故障处理](docs/14-错误码与故障处理.md)。

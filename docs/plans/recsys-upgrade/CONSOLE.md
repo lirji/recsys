@@ -1,0 +1,85 @@
+# 控制台和本人页面详细设计
+
+[实施方案](PLAN.md) · [接口契约](CONTRACTS.md) · [验证手册](VERIFICATION.md) · [设计规范](../../../DESIGN.md)
+
+## 1　入口与权限
+
+保留 [现有路由](../../../console/src/router.tsx) 和导航。沿用 ADMIN、ADVERTISER、USER，算法、运维、经办和复核是工作职责，具体动作由服务端核准。下表带“新增”的路径是设计假设。旧调试入口原有角色与数据访问要同时检查，新增受限调试仅向 ADMIN 加调试权限开放。本人页不显示可编辑 userId，广告主只访问授权对象。
+
+|编号|入口与路径|第一屏的判断与动作|返回及降级|
+|---|---|---|---|
+|01～09、32～33|`/overview → /diagnosis → /ops`，新增 `/ops/runs/:runId`|先看范围、预期与实际版本、成功时间和影响。区分容器 UP、模型就绪、已命中、数据为空或过期。选任务查看输入摘要，预检后才可触发|回原状态筛选与任务行。失败显示失败步骤、已提交区间、可续办点。不能把未验证显示为通过|
+|07～08、24～31|`/recommend、/recall-lab、/strategy-lab、/feed、/search-ads`|固定用户、场景和批次。对比先展示两侧执行路径和回退，再展示条目和漏斗。广告试算显示报价和无计费标识|编辑条件后保留“上次运行”快照，重新提交才生成新批次。历史禁写，失权清空。旧接口不代替纯计算|
+|10～12、20、23、26、37|`/reports/ab-report → /bucket-board → /experiment`|先看文件版本、数据来源、场景、用户数、窗口、水位和可比较性。原始与 CUPED 分列。缺口逐项定位，生效版本与实际执行分别展示|回原文件和桶。历史不能直接改权重；打开当前版本再对照、确认。冲突保留差异并重新读取|
+|13～16、19、21～22、48|`/alerts → /diagnosis → /observability`，恢复摘要放在 `/ops`|告警信号和正式事件分栏。按授权记录、固定时窗查看调用树、目标、日志和处置记录。恢复按来源列下一位点、最老待办和差额。助手在诊断详情打开|保留来源筛选与选中行。未采样、缺段和无数据不表示健康。助手不可用仍能看已有证据。浏览器无直接恢复权限|
+|15、30、34～37|新增 `/me/feed → /me/preferences`|30b 先开只含自然内容与受权回执的试点页。34 后内容卡片按标题、理由、反馈排列。明确单条降权、减少类目和硬屏蔽，屏蔽确认影响范围。偏好页显示目标、状态和期限|撤销使用已提交的规则版本。回列表定位下一合规项，全部屏蔽时给偏好入口。切身份重建会话|
+|38～41|保留 `/query → /search` 诊断，新增 `/me/search`|文本、建议、图片预览和提交分步。展示原词、改写、结果和可恢复条件。无命中展示纠错或清空筛选，备用内容单独标记|返回保留同一身份内非敏感筛选与滚动位置。清除图片立即释放预览，上传失败可改用文本。原始词、图片引用不进入持久历史|
+|17、18、42|`/advertiser/:id` 下新增 `campaigns → campaigns/:campaignId → groups/:groupId`，继续到 `/advertiser/ad/:adId`|先显示广告主、计划和组的生效状态、继承限制、预算日，再看广告和创意。未分组单列，父级停投说明原因|保留原广告直达、审核筛选与游标链。授权范围改变重置选择。保存后区分目录完成、投影传播和实际生效|
+|43～45|上述广告主详情下新增 `simulation、conversions、finance`|分别显示模拟区间与依据、脱敏转化三阶段、资金余额与冻结/待核对/差异。沙箱资金与正式账单分区。模拟不提供直接投放按钮|按原运行号、事件号或命令号恢复。无权限时不请求详情。真实回传须服务器身份，页面无代提交入口|
+|46～47|新增 `/models、/features` 与各自 `/:id/versions/:version`，关联 `/experiment`|版本列表 → 依赖与消费者 → 测试证据 → 预发布检查 → 审批与回执。先显示目标实例和实际覆盖，历史版本只读|返回保留按版本筛选。部分实例未就绪不放大流量，回滚通过新命令提交并跟踪|
+
+## 2　组件树与文件级变更
+
+以下路径相对 [console/src](../../../console/src)，`+` 表示新文件或拟新增组件。复用现有布局、表格、图表、回执及状态控制，不增加第二份登录态或 QueryClient。
+
+```text
+main.tsx / AuthProvider / GlobalUserProvider / BrowserRouter
+└─ App.tsx → RequireAuth → AppLayout(key=epoch) → router.tsx / lazyPage
+   ├─ pages/project/ProjectOverview → Diagnosis → +ReadinessPanel
+   │  ├─ +ServingStatus → +InstanceVersions → +QualityReasons
+   │  └─ +AssistantPanel → +EvidenceLinks
+   ├─ pages/project/OpsConsole → +JobRuns → +RunDetail → CommandReceipt
+   │  └─ +RecoverySummary → +SourceWatermarks
+   ├─ pages/project/Alerts / Observability
+   │  └─ IncidentList → IncidentDetail / IncidentLogs → ServiceHistory / TraceTimeline / Experience
+   ├─ pages/online/RecommendConsole / RecallLab / StrategyLab / FeedConsole / SearchAdsConsole
+   │  └─ DebugSnapshot → +ServingEvidence → ResultDiff / ItemCard / HistoryDrawer
+   ├─ pages/reports/ReportViewer → pages/experiment/BucketBoard → pages/online/ExperimentConsole
+   │  └─ ReportBasis / ExperimentContext → +EligibilityPanel → CupedPanel / VersionEditor
+   ├─ +pages/me/PersonalFeed → +ContentCard → +RecommendationReason / +FeedbackMenu
+   │  ├─ +pages/me/Preferences → +RuleList → +PreferenceReceipt
+   │  └─ +pages/me/PersonalSearch → +SearchSuggest / +ImageSearch → +ContentCard
+   ├─ pages/adv/AdvertiserDetail → +CampaignList → +CampaignDetail → +GroupDetail
+   │  ├─ AdList → AdDetail → CreativePanel / BidwordPanel / CatalogCommands
+   │  └─ +Simulation / +Conversions / +Finance → +Statement / +Reconciliation / CommandReceipt
+   └─ +pages/ml/Models / +pages/ml/Features
+      └─ +VersionList → +VersionDetail → +CompatibilityCheck → +Rollout → CommandReceipt
+```
+
+|文件与目录|变更和状态归属|
+|---|---|
+|`router.tsx`、`api/nav.ts`、`api/access.ts`、`components/AppLayout.tsx`|同步路由、导航、图标、命令面板、深链权限与懒加载。新增本人单独分组，不触发 showsDebugContext。详情只从父资源进入。experienceTemplate 改为审批白名单，敏感新页面不自动成为采集模板|
+|`config/features.ts`、`vite-env.d.ts`、[编排](../../../docker/docker-compose.yml)、`scripts/check-runtime-config.py`|沿用 VITE_CONSOLE_FEATURES 构建键。提议分域 readiness、debug-decisions、job-runs、me-feed、me-search、image-query、campaigns、simulations、conversion-read、finance、models、features、assistant。各有写入的域另设 commands，写依赖可查。本人 session-send 和体验发送分别授权。检查构建输入、后端真实开关和能力返回|
+|`api/client.ts`、`api/scoped.ts`、`api/contract.ts`、`api/queryKeys.ts`、`hooks/useScopedIdentity.ts`|管理读沿用 scopedGet。本人新增 `hooks/usePersonalIdentity.ts`，不扩展可编辑调试身份。key 含身份代、范围、资源、版本、筛选、游标与批次。先校验响应再投影。停权清缓存，取消传 AbortSignal|
+|`api/recommend.ts`、`api/feed.ts`、`hooks/useDebugParams.ts`、新增 `api/decisions.ts`|输入草稿、已提交快照和实际运行证据分离。敏感输入不通过当前同步 URL 的逻辑，批次 key 不能代替命令号。旧 API 兼容展示只读结果|
+|新增 `api/personal.ts`、`api/personalSearch.ts`、`hooks/useSessionSignals.ts`、`pages/me/`|本人数据、会话、建议和临时文件只在必要寿命内持有。复用 `exposure/receiptQueueCore.ts` 的有界队列模式，独立协议、身份、存储键和到期规则。不得复用沙箱回执|
+|`api/advertiser.ts`、`components/adv/useCatalogOrigin.ts`、`useCatalogList.tsx`；新增 `api/campaigns.ts`、`simulation.ts`、`conversions.ts`、`finance.ts`|受限游标、精确文本 ID、广告主切换、原号回查。预算金额和流水以带单位十进制字符串显示。原 SandboxBillingReportPanel 只显示沙箱账|
+|新增 `api/readiness.ts`、`jobs.ts`、`models.ts`、`features.ts`、`assistant.ts` 及对应页面|复用 `ScopedPanel`、`CursorButtons`、`CommandReceipt`。`api/versionCommands.ts` 继续管理实验与事件。按领域适配新回执，持久状态从服务端读取|
+|`components/experiment/`、`components/observability/`、`api/experience.ts`|在已有指标、历史和协作面板补授权范围、计量来源、实际命中与缺失状态，读写及采样独立启停。禁采页面不得发送请求正文和自由文本|
+
+## 3　首屏布局与状态转换
+
+**策略对比。** 顶部固定本次输入和运行按钮，下方一行显示候选批次、是否可比和原因。两列各先列请求、实际、摘要和回退原因，再列分路贡献和前后位置。选中同一物品时同步高亮。窄屏按同一物品先 A 后 B，缺失位置用“未入选”。只有一侧成功可看该侧，差异与结论区禁用。禁止从诊断直接下发实验。
+
+**广告与财务。** 顶部显示当前广告主、来源、币种、日期和最后核对时间。中部按可用、冻结、已入账、待核对拆分，报价另列。表格提供原交易与关联凭证抽屉；确认页同时显示账户、原单、金额、影响、版本和批准主体，改变任一字段取消原确认。回执区不随刷新或切换筛选丢失服务端状态。渠道成功、账本入账、投影完成分别有时间点。
+
+**本人搜索。** 首屏一个查询区，联想列表支持上下键、Esc 与显式提交。中文组合输入过程中不发请求、不触发 Enter 提交，结束后防抖；较早请求即使晚到也不得替换新批。图片选取 → 本地预览 → 确认上传 → 查询 → 主动移除或到期。关闭弹层撤销预览 URL，服务端删除未完成时按原号查询，不把页面关闭说成服务端已清除。
+
+|状态|显示及允许操作|禁止的误判|
+|---|---|---|
+|未启用、未授权、未绑定|隐藏未启用入口；深链给出权限或绑定状态，撤销受限请求|入口隐藏不能替代服务端鉴权|
+|初次载入、刷新失败|骨架和可取消加载。同范围可保留最近成功快照及时间，旧数据不能触发需新版本的动作|切换主体或资源后不得沿用旧值|
+|无数据、真实零、过期、部分缺失|分别给无样本、数值 0、过期时间和缺失项。图表缺点断开，表格可核对|缺失金额、模型、统计和 SLA 不填零|
+|编辑、校验、确认、提交|焦点到首个错误。确认时锁定意图，提交期间同对象防重。变更对象立即失效|重复点击不能生成新意图|
+|已受理、处理中、暂停|显示原号、已完成步骤、下一次查询和恢复入口；有界轮询，到限改手动|受理不代表完成，不伪造百分比|
+|网络中断、超时、响应不合法|标“结果待核对”，先查原号；404 仍保留未知。重新登录后由服务端恢复有权待办|禁止自动再扣、再发或切旧写补做|
+|版本冲突、业务拒绝、成功|冲突重取版本并展示草稿差异，拒绝说明可修条件，成功重读权威和传播进度|读到旧版本不允许覆盖新状态|
+|身份代变化、撤权、停收|取消请求/轮询，丢弃晚到响应，清列表、图表、草稿、上传和未发信号。停收保留合法查询与清理|不能把上一身份未决命令交给下一身份|
+
+## 4　跨页恢复和视觉验收
+
+列表进入详情保存合法筛选、游标链、来源资源与原行。返回按权限和版本复核，游标失效回首批，末行删除回上一有效批，无法恢复时说明原因。只保存已准许的稳定引用，真实查询词、主体映射、图片、凭证、订单和 AI 文本不写 URL、日志、体验采样或跨身份缓存。
+
+按 [DESIGN.md](../../../DESIGN.md)、[tokens.ts](../../../console/src/theme/tokens.ts) 和 [antdTheme.ts](../../../console/src/theme/antdTheme.ts) 复用浅色主题。992 以下侧栏变抽屉，768 以下条件、结果、动作依次纵排。局部表格允许滚动，长 ID 可换行。状态有文字，图表有等价表，按钮可键盘操作，进度使用适当的 aria-live，弹层关闭回原触发器，尊重减少动效设置。
+
+实施时每轮执行令牌检查，在 390、767、768、991、992、1440 宽度渲染并截图，覆盖长标题、长 ID、金额、小数、跨页返回、组合输入、切账号、空集、过期和失败重试。检查遮挡、焦点、点击命中、请求次数和真实写入结果，修改后复测。设计文档本身没有修改任何页面或令牌。

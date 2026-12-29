@@ -1,0 +1,109 @@
+# 质量、一致性与调度设计 · 24～33
+
+[实施顺序](PLAN.md) · [接口与数据约定](CONTRACTS.md) · [界面](CONSOLE.md) · [验证手册](VERIFICATION.md)
+
+本章按业务效果拆分。07 先解决命中后重复，31 再降低反复重算成本。16 处理行为服务的可靠事实，30 处理引擎返回列表时的旧曝光交接，正式可见曝光另见 [来源契约](CONTRACTS.md#exposure)。
+
+<a id="item-24"></a>
+
+## 24 近期种子排序
+
+**落点。** [RecallInputMapper.xml](../../../recsys-recall/src/main/resources/mapper/recall/primary/RecallInputMapper.xml)、`RecentPositiveItemsSource.java`、`MultiChannelRecallService.java` 和 `RecallInputsPostgresTest.java`。旧实现明确按 item_id 倒序，属于需要版本化的语义调整。
+
+**流程。** 新查询先按 25 的有效事件筛选，再对 user_id、item_id 去重，以最近有效时间倒序、item_id 倒序稳定取前 N。相同物品多个事件取最新有效时间，处理空时间与迟到。一次取最大 seed 数，I2I、Swing、GENERATIVE 各取前缀。按实际执行计划评估 (user_id, ts DESC, item_id) 的部分索引，避免改变既有训练序列的时间方向。用独立策略版本做影子差集比较。
+
+**验收与回退。** 给定较新小 ID、较旧大 ID、同刻、重复及低评分，核对每个前缀与独立计算相同。比较种子命中、候选贡献、PG 扫描和 P99；保留旧 ID 排序断言用于兼容分支，回退切旧版本并隔离缓存。
+
+<a id="item-25"></a>
+
+## 25 统一反馈语义
+
+**落点。** `ActionType.java`、`PositiveFeedbackFilter.java`、`PositiveFeedbackMapper.xml`、`EngineBehaviorMapper.xml`、召回 Mapper、流式 `FeatureWindows.java` 和 Python 样本生成。新增 `contracts/feedback-v2.json` 作为版本化规则和跨实现固定样本。
+
+**流程。** 建议以曝光仅作分母，CLICK 是经校验的点击，LIKE 是偏好，PLAY 需明确有效播放阈值，RATING≥4 是评分正例，低评分保留为已交互但不加兴趣。评分统计保留合法全量评分。将“已交互”“兴趣种子”“点击标签”“训练目标”作为不同列，不能共用一个布尔量。阈值和播放单位由 Q2 确认。规则版本随索引、窗口、样本和报表冻结；变更重建新读模型，旧记录不改。
+
+**验收与回退。** 3.9、4、空值、重复、负播放、迟到和无合法归因点击在 SQL、Java、Python、Flink 的同列结果一致。旧 Seen 与新规则双读对照后才切换，失败退旧版本整组。
+
+<a id="item-26"></a>
+
+## 26 CTR 口径分离
+
+**落点。** [BehaviorService](../../../recsys-behavior/src/main/java/com/recsys/behavior/BehaviorService.java#L140)、[Grafana](../../../docker/monitoring/grafana/dashboards/recsys-online.json#L77)、`AbReportMapper.xml`、`AbReportJob.java` 与控制台 `ReportBasis.tsx`。
+
+**流程。** 旧实时看板分子增加 `action="CLICK"` 筛选，LIKE、PLAY 单列互动次数，避免把时窗内事件速率比解释为同批用户转化。旧交付按返回物品计数，正式版按同范围、场景、来源、实验版本与曝光时间窗统计唯一可见曝光。分子只认该集合内窗口合法的去重 CLICK。零分母显示未知。历史口径保留版本，实时速率与冻结归因报表分栏，明确延迟水位。
+
+**验收与回退。** 固定 4 个有效曝光、2 次同号点击、1 个 LIKE、1 个 PLAY 及 1 个不匹配点击，同源正式 CTR 应为 1/4。核对迟到前后和重算，旧看板可回原版本并显式标记旧口径。
+
+<a id="item-27"></a>
+
+## 27 调试请求隔离
+
+**落点。** `RecommendController.java`、`RecommendOrchestrator.java`、`StrategyOverride.java`、`SearchAdsOrchestrator.java`、`FeedOrchestrator.java`、`ExposureLogger.java`，新增 `DebugDecisionController.java`；迁移 `StrategyLab.tsx`、`RecallLab.tsx` 和调试页 API。当前解释请求旁路缓存仍可记旧曝光。
+
+**流程。** 新增受权 `POST /api/debug/decisions`，服务端按可信调用身份选择 DIAGNOSTIC，独立于旧公共 GET。提取仅计算路径，广告只调用无写入的候选、报价和混排函数。禁止曝光签发、Redis 归因、结果缓存写、行为上报、频控、预算、DCO/GD 计数、Uplift 入组与正式指标。只留隔离诊断指标与访问审计。旧带覆盖或解释请求在兼容期记旧诊断来源，正式导出只接受获准的正向来源清单，缺来源一律排除。
+
+**验收与回退。** 两次对比、历史重开、故障重试、手输来源参数后核对正式表、Outbox、Redis 业务键和计数增量均为零。冒充调试不获得收费豁免。关闭新调试入口时不转发到旧有副作用 GET。
+
+<a id="item-28"></a>
+
+## 28 策略对比可信
+
+**落点。** `RankRouter.rankWithEvidence`、`RecommendExplain.java`、`StrategyLab.tsx`、`ResultDiff.tsx`、新增 `ServingEvidence.tsx`。旧页面按所选策略命名两列，无法据此推断服务端行为。
+
+**流程。** 排序对比一次冻结候选 ID 及顺序、特征、分组、场景、时间和随机种子，计算一次粗排，分别执行两侧后续路径。禁止影子额外执行和不受控特征重读。只允许白名单策略，返回每侧实际策略、摘要、原因、阶段耗时和排位差。召回路对比共用用户上下文，按不同候选集计算交并，不能标作同候选排序对照。复用历史批次只读投影。
+
+**验收与回退。** 两侧回退规则、缺证据、批次不同、单侧超时都显示不可比较及原因，另一侧仍可读。正常样例核对交集、独有、位置变化和并列稳定性。仅作诊断，不给统计显著性。旧客户端缺字段显示未知，关比较入口。
+
+<a id="item-29"></a>
+
+## 29 广告与混排并发
+
+**落点。** [FeedOrchestrator](../../../recsys-rec-engine/src/main/java/com/recsys/recengine/FeedOrchestrator.java)、[JdbcAdRecallService](../../../recsys-ad/src/main/java/com/recsys/ad/JdbcAdRecallService.java)、`GrpcAdServingGateway.java` 和相关配置。旧固定线程池加 join 缺少统一等待预算。
+
+**流程。** 引擎混排和投放侧四路召回分设 Spring 托管执行器。线程、队列、每主体在途和每路配额显式有界。父任务不在子池中阻塞等待，提交前判剩余时长，拒绝和超时分开记。子任务超时取剩余预算、下游上限两者较小值，预留合并和响应时间。约束 JDBC 取连接/语句与 gRPC deadline，取消只停止等待，底层退出后才释放槽。业务上下文按提交捕获并恢复。仅纯候选允许迟到丢弃，旧含扣费调用先隔离，未决走回查。
+
+**验收与回退。** 同时施加单用户热点、慢 SQL、广告服务断连、队列满和中断，正常用户自然结果不因纯广告失败丢失。记录峰值槽位与 DB 连接总量，停压后无遗留在途。先关广告扇出、保自然结果，不用无界池兜底。
+
+<a id="item-30"></a>
+
+## 30 旧曝光可靠交接
+
+**落点。** `ExposureLogger.java`、`EngineBehaviorMapper.xml`、`NaturalDeliveryService.java`、行为侧 `NaturalReceiptService.java`。新增引擎主库 `db/legacy-delivery/V001__delivery_outbox.sql`、`LegacyDeliveryRelay.java` 与行为侧受控消费适配器。旧日志单线程异步写库存在进程退出缺口。
+
+**30a 兼容路径。** 兼容域引入服务端批次 deliveryId，交付前同事务写入最小不可变快照和待发布记录，唯一 (scope, exposureId)，记录位置、场景、来源、实际策略引用。按来源独占旧写或新写。新路径 relay 按原事件号发送，接收端用 Inbox 与兼容投影同事务，提交后才确认。TTL 归因键可重建，快速点击遇投影未到先核对交付权威或暂存待关联。新模式写入失败返回可诊断的未交付，禁止仍标成功。旧 GET 无稳定请求号的再次调用是新批次，不能承诺网络重试幂等。正式回执另走独立协议。
+
+**30b 受权自然交付。** 在 15 前先打通与旧交付隔离的自然推荐、展示、点击和回查流程。引擎新增 `PersonalDeliveryController.java`、`VerifiedNaturalDeliveryService.java` 和 `db/verified-delivery/V001__delivery.sql`，行为端新增 `PersonalReceiptController.java`、`VerifiedReceiptService.java` 与 `db/verified-receipt/V001__receipt.sql`。14 建立 issuer、组织、主体到内部用户的受控唯一映射。网关和两端复核范围、发布来源、策略版本与操作绑定。按 [本人接口](CONTRACTS.md#personal) 先支持 FEED 的 PUT/GET 交付与 VISIBLE、CLICK 回执，新增 `console/src/pages/me/PersonalFeed.tsx` 的受限试点入口与有界回执适配。34 再补偏好界面与过滤，未开放前本入口限已批准的试点客户端。隔离账号一律标合成来源。
+
+引擎只调用无旧埋点的候选计算，携带实际排序证据，持久提交最终交付后返回测量策略版本和有时限的回执引用。行为服务凭受信内部接口按该引用只读核对不可变交付、身份、内容、资格和原测量策略版本。核对失败不得接受为可见。有效回执、原号结果和待发事件同事务，点击等待合法可见依据；映射至已看时按稳定引用只生成一份有效行为和 LIVE 义务。单独保存正式导出的来源关系，隔离与试点运行不能共用来源。停新交付时按原时限继续受理已签发且仍获准的回执，撤权立即拒绝。该子步不接广告、不依赖 34 的偏好能力。
+
+**验收与回退。** 提交前崩溃不产生可见资格，提交后未发送、投影后丢确认、Redis 故障和早到点击均可续办。新版本发布后旧资格仍按原策略核验，伪造版本、过期或跨主体引用不增加有效事件。旧交付永不直接构成真实可见分母。封新写后先按来源排空，核对事件与投影差额再撤换读取方。
+
+<a id="item-31"></a>
+
+## 31 智能失效与热点保护
+
+**落点。** `RedisKeys.java`、`RecCache.Scope / Envelope`、`SeenProjectionService.java`、`SeenItemsSource.java` 和 `RecCacheRedisTest.java`。保留 v2 键，新增独立 v3 空间。
+
+**流程。** 授权范围、用户、场景、有效 size、配置版本、向量/特征代、反馈代和偏好代共同构成缓存范围。DB 模式在接受事务推进版本，副本模式将有效事件去重和版本推进与 Seen 投影原子执行。仅有效状态变化递增，重放不变。读前冻结版本，版本未知旁路，迟到请求只能回写原代。优先缓存候选，命中后执行 07 与硬限制。按活跃度配置有上下限的 TTL 和抖动。同范围相同候选计算可合并，等待有界，每个新交付单独签发。
+
+**验收与回退。** 两线程锁存模拟点击后旧写、版本回退、热点失效、跨场景与跨代访问。验证旧代不可命中，不同交付 ID 不合并。回退先关 v3，旁路存量 v2 直至旧 TTL 耗尽，再恢复兼容读。
+
+<a id="item-32"></a>
+
+## 32 持久离线调度
+
+**落点。** [DagJob](../../../recsys-offline/src/main/java/com/recsys/offline/DagJob.java)、`Dag.java`、`JobRunner.java`，新增 `JobRunService.java`、`OfflineJobHandler.java`、`db/jobs/V001__job_run.sql`。控制台只访问运行投影或受限命令，不执行命令行字符串。
+
+**流程。** 由 XXL-JOB 触发白名单计划，CLI 共用同一准入。持久化 run、step、attempt、分区检查点、输入摘要、租约和 fence，唯一 (scope,pipeline,businessWindow,inputDigest,revision)。重发复用原运行，明确重算才增 revision。先 dry-run 展开依赖，禁止定时隐式重跑具有清场副作用的 import；以已冻结数据集满足前置。短事务领取、分批处理、输出校验后发布，旧持有者不得提交。失败跳过下游，人工续跑从最后已提交分区开始。取消只阻断未来步骤。
+
+**验收与回退。** 同时启动两个执行器只有一个有效发布，模拟租约过期、进程退出、上游部分写与撤销。调度成功仅在业务完成或明确可靠交接后报告，页面区分受理与完成。停触发后排空持久任务，手工 CLI 也需同一运行账。
+
+<a id="item-33"></a>
+
+## 33 质量检查与告警
+
+**落点。** `DataQualityJob.java`、`DataQuality.java`、`DataQualityCoverageMapper.xml`、`DataQualityCheck.java`、`DiagnosisController.java` 和已有报表页。保留 ECE、PSI 和 embedding 检查，追加实际执行数据。
+
+**流程。** 按快照统计非默认特征覆盖、有效索引覆盖、特征年龄、版本匹配率、各路准时返回及独有贡献、策略实际采用和回退。每项保存来源、时间、分子分母、期望方向、阈值版本、状态和影响的策略。分母空为 NO_DATA，来源异常为 UNKNOWN，过期为 STALE。必需项缺失或过期不允许晋级，可选项只停对应能力。增量输入和删除墓碑都校验。
+
+**验收与回退。** 注入全零特征、空分区、旧水位、部分节点未装载及异常基线，检查告警去重、恢复和新旧报表兼容。回退阈值要追加策略版本，保留原始异常，不关闭必需项校验。

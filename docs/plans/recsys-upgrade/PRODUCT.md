@@ -1,0 +1,93 @@
+# 个人推荐与搜索详细设计 · 34～41
+
+[实施顺序](PLAN.md) · [接口与数据约定](CONTRACTS.md) · [界面](CONSOLE.md) · [验证手册](VERIFICATION.md)
+
+新增本人入口是 Q7 的建议形态。调试页按 27 运行，不提供真实偏好写入。本人操作由网关和业务方双重绑定，参考 [本人契约](CONTRACTS.md#personal)。涉及本人搜索的完整发布必须满足 34 的硬限制，即使先在调试台验证 38。
+
+<a id="item-34"></a>
+
+## 34 本人反馈和屏蔽
+
+**落点。** `recsys-user` 新增 `PreferenceService.java`、`PreferenceMapper.xml` 与 `db/preferences/V001__preference.sql`，`recsys-user-service` 新增受限读写适配，`user.proto` 追加独立 RPC。引擎 `RecommendOrchestrator.java`、`SeenItemsFilter.java`、`RecCache.java` 与重排后最终过滤增加独立硬限制层。用户 API 由引擎经既有 user gateway 调用，保持进程内和 gRPC 一致。
+
+**数据与流程。** 同库建立 `preference_head(scope,subject,revision)`、`preference_rule(scope,subject,ruleId,kind,targetType,targetId,active,expiresAt,version)`、命令回执与待发事件。以用户行串行更新，活动规则按主体、类型、目标唯一。提交绑定本次交付和物品，类目由交付快照解析。NOT_INTERESTED 暂时降低单物品权重，LESS_CATEGORY 降低类目，BLOCK_ITEM 硬排除。期限与强度待 Q7。撤销指向原规则及版本，成功推进偏好代，不能撤他人记录。
+
+**判定。** 先从有权候选中排除硬限制，再打软权重，普通已看兜底仅从仍合规的池恢复；缓存命中、相关内容、搜索、会话与补位再次校验。硬限制未知返回不可用，全部屏蔽允许空。已签发交付保存原事实，重开历史按最新权限遮蔽，不新建回执。
+
+**验收与回退。** 两设备同时提交/撤销，重复命令仅一个变更，同号异义拒绝。操作成功后新请求已屏蔽项为零，软降权可恢复。关新增写仍读已存硬规则，老实例无法执行限制时摘除本人流量。
+
+<a id="item-35"></a>
+
+## 35 会话推荐
+
+**落点。** 行为端新增 `SessionEventService.java`，实时模块新增 `SessionProjection.java`，引擎新增 `SessionInterestScorer.java`，与原 `FeatureRedisSink.java` 的全局窗口分开。前端新增 `useSessionSignals.ts`，须独立获准，不复用体验监控授权。
+
+**数据与流程。** 服务端签发与主体、设备和范围绑定的短期会话引用。事件带唯一号、交付号、类型、发生及接收时间、序号，停留仅计可见且聚焦区间，播放按会话进度去重，限制单条时长。按事件时间有界去重，只消费已授权 LIVE 行，历史恢复不得刷新当前兴趣。Redis 保存会话代、最近 K 个不同物品及类目衰减和，闲置截止与最晚到期取较早值。跨设备默认隔离。
+
+**计算。** 权重按行为类型乘 `exp(-ln(2) × age / halfLife)`，归一后限制会话贡献上限。K、半衰期和上限随策略版本冻结。会话缺失回长期画像，硬屏蔽在最终返回前再核对。会话路径旁路完整结果缓存，或以会话代隔离。
+
+**验收与回退。** 连续两类偏好切换、乱序、重复、隐藏标签、登出与撤销分别核对排序和删除结果。按前后曝光窗口对照多样性，不让首个点击锁死内容。关增益后停收，清理到期会话与投影。
+
+<a id="item-36"></a>
+
+## 36 可披露推荐理由
+
+**落点。** `RecommendExplain.java`、`RecommendOrchestrator.java`、`NaturalDeliveryService.java`，新增 `PublicReasonProjector.java` 与 `RecommendationReason.tsx`。保留管理员分数明细，个人页仅接收白名单理由。
+
+**流程。** 冻结最终入选物品的一组可披露来源、模板版本、标签引用和有效期。同一物品有多路贡献时依策略选一个可证明的主要信号；有真实兴趣标签才展示“符合你选择的类型”，有当前热榜依据才展示“近期热门”。仅有向量匹配可用中性相似理由。不能由分桶名推断原因。私密标签、他人行为、价格、原始特征和内部得分不公开。详情请求重新校验主体、交付、偏好和内容有效性。
+
+**验收与回退。** 对冷启动、纯热门、不同回退、缓存、新旧模板逐项查证。缺依据不显示具体原因，越权无返回。关闭理由面板不影响列表、反馈与屏蔽，删除政策适用于理由快照。
+
+<a id="item-37"></a>
+
+## 37 多目标优化
+
+**落点。** `GenSamplesImprJob.java`、`AsOfFeatureBuilder.java`、`train_mmoe.py`、`train_ple.py`、`RankRouter.java` 与融合配置，新增 `MultiObjectivePolicy.java`。既有 click/like 多头保留原模型版本，新头使用独立输出 schema。
+
+**标签。** 点击与有效曝光对齐，时长取去重后有效播放、按内容时长封顶，完播分母为可核对时长的有效播放，收藏需明确 LIKE 与收藏是否同义。长期留存按独立用户和成熟观察窗计算，先用作实验保护指标。缺测值用掩码，禁止当零。训练分区只读决策时可见特征。
+
+**排序。** 先限制合格候选，再校准各目标到可比范围。按场景对点击、归一化期望播放、完播与收藏加权，减重复与疲劳项。条件概率乘相应上游概率，避免将条件预测直接相加。冻结非负权重、总和、校准版本与多样性约束。缺必需头则整组回到基线，不能临时改变比较口径。
+
+**验收与回退。** 用已知权重样例逐项还原分数，检查缺标签、长视频偏置和新用户分层。离线看校准、排序和覆盖，线上依据 12 的预注册指标与留存约束决定。回切完整基线，保留目标分解和原模型。
+
+<a id="item-38"></a>
+
+## 38 中文相关性
+
+**落点。** `QueryUnderstandingServiceImpl.java`、`QueryTokens.java`、[ItemCatalogMapper.xml](../../../recsys-content/src/main/resources/mapper/content/primary/ItemCatalogMapper.xml)、`LexicalRecaller.java` 和 `IdfJob.java`。当前标题 FTS 使用 english。新增 `TitleAliasIndexer.java`、`SearchRelevanceScorer.java`，避免破坏 [通用排序接口](../../../recsys-common/src/main/java/com/recsys/common/rank/RankService.java)。
+
+**数据。** 内容库新增 `search_alias(scope,generation,itemId,locale,kind,norm,source,revision,deleted)`，唯一 (scope,generation,itemId,kind,norm)，按规范词和前缀索引。中文标题、译名、原名、拼音全拼/首字母来自许可字典，经大小写、全半角、空白、年份规范化。分词词典和 IDF 使用同一版本。有效目录变更按递增版本更新，删除优先并保留墓碑。缺中文语料时先构造合成评测集。
+
+**计算。** 精确片名、别名、分词覆盖、短语顺序、年份和编辑距离生成 query/document 特征，拼音低于精确匹配。保留英文 FTS 和停词处理。固定训练与人审测试集，按词族去重切分，单列同名、歧义、数字、繁简、拼写、无结果和长尾。建议双人四级相关性标注，分歧复核。
+
+**验收与回退。** 报告 NDCG@10、MRR、Recall@K、零结果率、尾延迟及置信区间；固定精确片名样例首位正确，英文基线不超预注册退化容忍。新词典不达标切回旧索引，个人硬限制仍生效。
+
+<a id="item-39"></a>
+
+## 39 联想与零结果
+
+**落点。** `recsys-query` 新增 `SuggestionService.java`，内容侧新增 `SearchPrefixMapper.xml`，引擎新增 `PersonalSearchController.java`，控制台新增 `SearchSuggest.tsx`。只从已授权标题、别名与达到审批门槛的聚合热词生成候选，默认不用个人搜索史。
+
+**流程。** 组合输入结束后防抖，限制前缀长度、每主体频率和条数。排序按精确前缀、质量、时效与去重，屏蔽或下架候选复核后才能展示。输入序号与身份代同时校验，旧响应作废。选中仅填词，确认才查询。零命中时依次提供恢复原词、纠错建议、放宽筛选和明确标识的相关推荐，不把替代内容算原词命中。
+
+**验收与回退。** 中英文输入法、快速删词、慢旧响应、同音、敏感词、键盘、无可用热词及断网下均可直接搜索。联想不记正式曝光。网络不稳定时可关闭建议查询，保留完整文本搜索。
+
+<a id="item-40"></a>
+
+## 40 混合检索和精排
+
+**落点。** `LexicalRecaller.java`、`SemanticRecaller.java`、`MultiChannelRecallService.java`，新增 `SearchFusion.java`、`CrossEncoderReranker.java` 和离线相关性回放。保留原推荐融合，查询场景单独选策略。
+
+**计算。** 词法、向量各取受限 TopK，按 itemId 去重并保留每路名次。采用加权 RRF，分数为各路 `weight / (k + rank)` 之和，缺路项贡献为零，稳定按分数再按 ID。仅对融合前 N 个合法候选批量执行 query-title Cross-Encoder，锁定分词器、长度、输入和归一化。重排只改候选顺序，先精排前 N、其余保持原序，不让尾段越权或重复。预算不足跳过精排。
+
+**验收与回退。** 对同一评测集依次跑词法、向量、融合、融合加精排，报告相对增益与耗时。超时用融合序，向量不可用退词法，双路故障显示来源不可用。关精排、关融合可独立回退，记录实际路径。
+
+<a id="item-41"></a>
+
+## 41 多模态搜索
+
+**落点。** 复用 `EmbeddingClient.embedImage`、[MultimodalBackfillJob](../../../recsys-offline/src/main/java/com/recsys/offline/MultimodalBackfillJob.java)，新增 `ImageQueryService.java`、`ImageSearch.tsx`。当前可选接口允许不支持图片，现有回填可能部分成功。新增独立索引代，禁止直接改线上单版表。
+
+**流程。** 核实海报授权和图文模型能力，先做图图、文图探针。仅同一编码空间且同版归一化向量允许线性融合，否则独立查询后按 40 融合名次。保留无海报物品的文本路径。用户主动提交后先检查允许格式、实际解码、像素、字节和并发上限，去元数据再在获准环境计算。限时内存处理优先，临时对象只属于本次主体；取消、异常、到期及撤销均触发清理。禁止采集图片正文、原文件名和外部图片链接。
+
+**验收与回退。** 固定合法海报、无图、错空间、超限、解码失败、取消与中途撤权。检查索引完整度、图搜召回及临时对象清零。关闭上传和模型读取后仍可文字查询，清理任务独立保留。
