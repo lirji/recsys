@@ -76,11 +76,24 @@ public class HotRecaller implements ChannelRecaller {
     @Override
     public List<RecallItem> recall(RecallContext ctx) {
         int limit = props.getQuota().getHot();
-        return budget.read(limit, () -> {
-            if (publishedHot != null) return fromRedis(publishedHot, limit);
-            List<RecallItem> realtime = fromRedis(realtimeKey, limit);
-            return realtime.isEmpty() ? fromRedis(RedisKeys.HOT_RECALL, limit) : realtime;
-        }, () -> publishedHot == null ? fromDb(limit) : List.of());
+        return budget.read(limit, () -> redisHot(limit), () -> publishedHot == null ? fromDb(limit) : List.of());
+    }
+
+    /** 同一实例只持有一个固定代榜单，不读取用户、场景和查询。只在现有两组隔离线程中执行外部 I/O。 */
+    public final List<RecallItem> sharedHot(long deadline) throws InterruptedException,
+            java.util.concurrent.TimeoutException,java.util.concurrent.ExecutionException {
+        int limit=props.getQuota().getHot();
+        return budget.shared(limit,()->redisHot(limit),()->{
+            // 已发布榜单必须非空，读取失败禁止穿透到旧目录或报告合法空池。
+            if(publishedHot!=null) throw new IllegalStateException("已发布热门榜不可用");
+            return fromDb(limit);
+        },deadline);
+    }
+
+    private List<RecallItem> redisHot(int limit) {
+        if (publishedHot != null) return fromRedis(publishedHot, limit);
+        List<RecallItem> realtime = fromRedis(realtimeKey, limit);
+        return realtime.isEmpty() ? fromRedis(RedisKeys.HOT_RECALL, limit) : realtime;
     }
 
     @jakarta.annotation.PreDestroy

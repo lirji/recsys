@@ -25,9 +25,39 @@ import static org.junit.jupiter.api.Assertions.*;
 class RecallCapacityProbe extends RecommendIntegrationTest {
     @Autowired RecommendOrchestrator orchestrator;
     @Autowired RecallProperties properties;
+    @Autowired com.recsys.common.content.ItemCatalogReader catalog;
     @MockBean com.recsys.ad.persistence.mapper.sharded.AdCatalogMapper ads;
 
+    @Autowired com.recsys.recengine.filter.SeenItemsFilter seen;
+
+    @org.junit.jupiter.api.BeforeEach void installFeedback() throws Exception {
+        if(engineSettings.getCache().isFeedbackGenerations()
+                && Boolean.FALSE.equals(jdbc.queryForObject("SELECT to_regnamespace('feedback_v1') IS NOT NULL",Boolean.class))) {
+            jdbc.execute(java.nio.file.Files.readString(java.nio.file.Path.of(
+                    "../recsys-behavior/src/main/resources/db/feedback/V001__seen_generation.sql")));
+        }
+    }
+
+    private String key(long user) {
+        if(!engineSettings.getCache().isFeedbackGenerations()) return RedisKeys.recommendResult(user,"feed",3,null);
+        var stamp=seen.generation(user).orElseThrow();
+        return new RecCache.Scope(user,"feed",3,null).freeze(
+                "capacity/generation/cap08/legacy//legacy/no-preferences/"+stamp.keyPart(),java.util.Set.of()).key();
+    }
+
     @Test @Order(1) void capacity() throws Exception {
+        // 容器目录在每个用例前才装入。首访前按生产入口预读，单列此开销，不把它混入首访。
+        if (Boolean.getBoolean("probe.initialize")) {
+            var init = new ColdCatalogInitialization(catalog, properties, true, true);
+            long began = System.nanoTime();
+            init.afterSingletonsInstantiated();
+            long cost = elapsed(began);
+            assertEquals("READY", init.health().getDetails().get("catalog"));
+            assertEquals(2L, jdbc.queryForObject("SELECT count(*) FROM user_behavior", Long.class));
+            assertFalse(redis.hasKey(RedisKeys.seenItems(9000)));
+            assertTrue(outcomes().isEmpty() || outcomes().values().stream().allMatch(value -> value == 0));
+            System.out.printf("CAPACITY initialized ms=%d%n", cost);
+        }
         long start = System.nanoTime();
         System.out.printf("CAPACITY ready=%d processors=%d heap=%d%n", System.currentTimeMillis(),
                 Runtime.getRuntime().availableProcessors(), Runtime.getRuntime().maxMemory());
@@ -73,17 +103,90 @@ class RecallCapacityProbe extends RecommendIntegrationTest {
         jdbc.update("DELETE FROM item WHERE item_id > 2");
         Thread.sleep(properties.getCacheBudget().getSnapshotTtlMs() + 100);
         assertEquals(2, recommend(9001, 3).items().size());
-        assertFalse(redis.hasKey(RedisKeys.recommendResult(9001, "feed", 3, null)));
+        assertFalse(redis.hasKey(key(9001)));
         jdbc.execute("TRUNCATE item RESTART IDENTITY CASCADE");
         Thread.sleep(properties.getCacheBudget().getSnapshotTtlMs() + 100);
         assertTrue(recommend(9002, 3).items().isEmpty());
-        assertFalse(redis.hasKey(RedisKeys.recommendResult(9002, "feed", 3, null)));
+        assertFalse(redis.hasKey(key(9002)));
         report("controls");
     }
 
+    /** 独占容器内比较新用户、同一热键、每轮失效三种流量。峰值只报告实测值，恢复另作硬断言。 */
+    @Test @Order(3) void steps() throws Exception {
+        long hot = 9010L;
+        String key = key(hot);
+        System.out.printf("CAPACITY sharing hot=%s generation=%s%n",properties.getCacheBudget().isShareHot(),
+                engineSettings.getCache().isFeedbackGenerations());
+        assertEquals(3, recommend(hot,3).items().size());
+        assertEquals(Boolean.TRUE, redis.hasKey(key));
+        long next = 20000;
+        try (var executor = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            for (String mode : java.util.List.of("distinct","hit","invalidate")) {
+                for (int concurrency : new int[]{1,4,8,16}) {
+                    var before = outcomes();
+                    var latencies = new ArrayList<Long>();
+                    var exposures = new java.util.HashSet<String>();
+                    int full = 0, empty = 0;
+                    long start = System.nanoTime();
+                    for (int round = 0; round < 10; round++) {
+                        if (mode.equals("invalidate")) redis.delete(key);
+                        var pending = new ArrayList<java.util.concurrent.Future<Sample>>();
+                        var ready = new java.util.concurrent.CountDownLatch(concurrency);
+                        var release = new java.util.concurrent.CountDownLatch(1);
+                        for (int n = 0; n < concurrency; n++) {
+                            long user = mode.equals("distinct") ? next++ : hot;
+                            pending.add(executor.submit(() -> {
+                                ready.countDown();
+                                assertTrue(release.await(5, TimeUnit.SECONDS));
+                                var request = new RecommendRequest(user,3,"feed");
+                                long began = System.nanoTime();
+                                var response = mode.equals("distinct") ? orchestrator.naturalCandidates(request).response()
+                                        : orchestrator.recommend(request);
+                                return new Sample((System.nanoTime()-began)/1000, response.items());
+                            }));
+                        }
+                        assertTrue(ready.await(5, TimeUnit.SECONDS));
+                        release.countDown();
+                        for (var pendingSample : pending) {
+                            var sample = pendingSample.get(10, TimeUnit.SECONDS);
+                            var items = sample.items();
+                            latencies.add(sample.micros());
+                            if (items.size()==3) full++;
+                            if (items.isEmpty()) empty++;
+                            assertEquals(items.size(),items.stream().map(i->i.itemId()).distinct().count());
+                            if (!mode.equals("distinct")) for (var item : items) {
+                                assertNotNull(item.exposureId());
+                                assertTrue(exposures.add(item.exposureId()));
+                            }
+                        }
+                    }
+                    latencies.sort(Long::compare);
+                    int n = latencies.size();
+                    System.out.printf("CAPACITY step mode=%s concurrency=%d ms=%d full=%d/%d empty=%d p95us=%d p99us=%d%n",
+                            mode,concurrency,elapsed(start),full,n,empty,
+                            latencies.get((95*n+99)/100-1),latencies.get((99*n+99)/100-1));
+                    outcomes().forEach((metric,count)->{
+                        double delta = count-before.getOrDefault(metric,0.0);
+                        if (delta>0) System.out.printf("CAPACITY step-delta mode=%s concurrency=%d %s count=%.0f%n",
+                                mode,concurrency,metric,delta);
+                    });
+                    if(mode.equals("hit") || Boolean.getBoolean("probe.requireFull")) assertEquals(n,full);
+                }
+            }
+        }
+        Thread.sleep(2000);
+        long start = System.nanoTime();
+        for (int i=0;i<20;i++) assertEquals(3, orchestrator.naturalCandidates(
+                new RecommendRequest(next++,3,"feed")).response().items().size());
+        System.out.printf("CAPACITY recovered count=20 ms=%d%n",elapsed(start));
+        report("recovered");
+    }
+
+    private record Sample(long micros,java.util.List<com.recsys.common.dto.RecommendItem> items) {}
+
     private java.util.Map<String,Double> outcomes() {
         var values = new java.util.TreeMap<String,Double>();
-        for (String name : java.util.List.of("recsys.recall.channel", "recsys.recall.hot", "recsys.recall.execution")) {
+        for (String name : java.util.List.of("recsys.recall.channel", "recsys.recall.hot", "recsys.recall.execution","recsys.recommend.result.cache.events")) {
             for (Counter counter : metrics.find(name).counters()) {
                 values.put(name + counter.getId().getTags(), counter.count());
             }
@@ -98,11 +201,12 @@ class RecallCapacityProbe extends RecommendIntegrationTest {
     private void report(String phase) {
         for (var meter : metrics.getMeters()) {
             String name = meter.getId().getName();
-            if (!name.startsWith("recsys.recall.") && !name.startsWith("recsys.executor.")
+            if (!name.startsWith("hikaricp.connections.") && !name.startsWith("recsys.recall.") && !name.startsWith("recsys.executor.")
                     && !name.equals("recsys.recommend.cache") && !name.equals("recsys.recommend.result.cache.events")) continue;
             String value = switch (meter) {
                 case Counter c -> "count=" + c.count();
                 case Timer t -> "n=" + t.count() + " maxMs=" + t.max(TimeUnit.MILLISECONDS);
+                case io.micrometer.core.instrument.Gauge gauge -> "value="+gauge.value();
                 case DistributionSummary s -> "n=" + s.count() + " sum=" + s.totalAmount();
                 default -> null;
             };

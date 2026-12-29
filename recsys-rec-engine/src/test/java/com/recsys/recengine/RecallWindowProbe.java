@@ -90,7 +90,6 @@ class RecallWindowProbe extends RecommendIntegrationTest {
                 long remaining = redis.getExpire(key, TimeUnit.MILLISECONDS);
                 assertTrue(remaining > 0);
                 var sample = new Sample(uid, scenario, target, key, System.currentTimeMillis() + remaining);
-                samples.add(sample);
                 assertTrue(seen.seenItems(uid).isEmpty());
                 sample(sample, "before", true);
                 String action = scenario.equals("impression") ? "IMPRESSION" : "CLICK";
@@ -116,25 +115,41 @@ class RecallWindowProbe extends RecommendIntegrationTest {
                     System.out.printf("WINDOW case=%s action=%s accepted=%d visible=%d%n",
                             scenario, action, accepted, positive ? observed : -1);
                 }
-                sample(sample, "effective", true);
+                sample(sample, "effective", scenario.equals("impression"));
+                // 首次重算会重新设置键的真实有效期，后续测量按新键时间安排。
+                remaining=redis.getExpire(key,TimeUnit.MILLISECONDS);
+                assertTrue(remaining>0);
+                samples.add(new Sample(uid,scenario,target,key,System.currentTimeMillis()+remaining));
             }
+            samples.sort(java.util.Comparator.comparingLong(Sample::expiry));
             for (var s : samples) waitAndRead(s, "middle", -ttl * 500L);
-            for (var s : samples) waitAndRead(s, "near", -5000);
-            for (var s : samples) waitAndRead(s, "expired", 150);
+            for (var s : samples) if (!s.scenario.equals("all")) waitAndRead(s,"near",-5000);
+            // 全看完时每页都会重新过滤并走兼容兜底，最后单独等它的临期重写自然过期。
+            for (var s : samples) if (!s.scenario.equals("all")) waitAndRead(s,"expired",150);
+            for (var s : samples) if (s.scenario.equals("all")) {
+                long left=redis.getExpire(s.key,TimeUnit.MILLISECONDS);
+                Thread.sleep(Math.max(0,left-5000));
+                sample(s,"near",false);
+                left=redis.getExpire(s.key,TimeUnit.MILLISECONDS);
+                Thread.sleep(Math.max(0,left+150));
+                sample(s,"expired",false);
+            }
             assertTrue(metrics.get("recsys.recommend.seen_cleared").counter().count() > 0);
         }
     }
 
     private void waitAndRead(Sample sample, String phase, long offset) throws Exception {
         Thread.sleep(Math.max(0, sample.expiry + offset - System.currentTimeMillis()));
-        sample(sample, phase, offset < 0);
+        sample(sample,phase,offset<0 && !sample.scenario.equals("all"));
     }
 
     private void sample(Sample sample, String phase, boolean hit) throws Exception {
         long remaining = redis.getExpire(sample.key, TimeUnit.MILLISECONDS);
+        if(phase.equals("expired")) assertEquals(-2,remaining);
+        if(phase.equals("near")) assertTrue(remaining>0 && remaining<6000);
         boolean repeated = read(sample.uid, phase + "-" + sample.scenario, hit).contains(sample.target);
         System.out.printf("WINDOW phase=%s case=%s remaining=%d repeat=%s%n", phase, sample.scenario, remaining, repeated);
-        assertEquals(hit || sample.scenario.equals("impression") || sample.scenario.equals("all"), repeated);
+        assertEquals(phase.equals("before") || sample.scenario.equals("impression") || sample.scenario.equals("all"), repeated);
     }
 
     private void counters(String phase) {

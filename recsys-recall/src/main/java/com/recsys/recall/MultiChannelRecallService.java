@@ -270,12 +270,21 @@ public class MultiChannelRecallService implements RecallService {
                     continue;
                 }
                 long channelDeadline = Math.min(deadline, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(props.getParallel().getTimeoutMs()));
+                if(parallel && props.getCacheBudget().isShareHot()
+                        && recaller instanceof com.recsys.recall.channel.HotRecaller hot) {
+                    // 先并行提交其他路，再在请求线程有界等待已隔离的热门读，避免把快池槽位花在等待另一池。
+                    attempt.hot=hot;
+                    attempt.deadline=channelDeadline;
+                    tasks.add(null);
+                    continue;
+                }
                 var task = execution.submit(poolFor(recaller.channel()), request, channelDeadline, () -> boundedRecall(recaller, ctx));
                 tasks.add(task);
                 if (task == null) attempt.failure = ChannelOutcome.QUEUE_REJECTED;
                 else if (!parallel) attempt.items = await(task, attempt);
             }
             if (parallel) {
+                for(var attempt:attempts) if(attempt.hot!=null) readShared(attempt);
                 for (int i = 0; i < tasks.size(); i++) {
                     if (tasks.get(i) != null) attempts.get(i).items = await(tasks.get(i), attempts.get(i));
                 }
@@ -297,7 +306,28 @@ public class MultiChannelRecallService implements RecallService {
         final RecallChannel channel;
         List<RecallItem> items;
         ChannelOutcome failure = ChannelOutcome.UNKNOWN;
+        com.recsys.recall.channel.HotRecaller hot;
+        long deadline;
         Attempt(RecallChannel channel) { this.channel = channel; }
+    }
+
+    private void readShared(Attempt attempt) {
+        try {
+            var items=attempt.hot.sharedHot(attempt.deadline);
+            if(System.nanoTime()<=attempt.deadline) {
+                attempt.items=bounded(items);
+                return;
+            }
+            attempt.failure=ChannelOutcome.LATE_RESULT;
+        } catch(InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            attempt.failure=ChannelOutcome.INTERRUPTED;
+        } catch(TimeoutException timeout) {
+            attempt.failure=ChannelOutcome.TIMEOUT;
+        } catch(java.util.concurrent.ExecutionException|RuntimeException unavailable) {
+            attempt.failure=ChannelOutcome.FAILED;
+        }
+        execution.count(attempt.failure.code());
     }
 
     private <T> T await(com.recsys.recall.execution.RecallExecution.Task<T> task, Attempt attempt) {
@@ -328,7 +358,10 @@ public class MultiChannelRecallService implements RecallService {
 
     /** 保留 null 与合法空集的区别；异常由 Future 交给请求线程统一降级。 */
     private List<RecallItem> boundedRecall(ChannelRecaller r, RecallContext ctx) {
-        List<RecallItem> items = r.recall(ctx);
+        return bounded(r.recall(ctx));
+    }
+
+    private List<RecallItem> bounded(List<RecallItem> items) {
         return items == null ? null : List.copyOf(items.subList(0, Math.min(items.size(), props.getParallel().getMaxResultsPerChannel())));
     }
 

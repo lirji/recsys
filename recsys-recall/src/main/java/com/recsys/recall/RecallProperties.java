@@ -21,6 +21,10 @@ public class RecallProperties {
     /** 热门只读回源预算按进程限制，不用于资金/授权判断。 */
     public static class CacheBudget {
         private int redisThreads = 2;
+        private boolean shareHot;
+        /** 同一榜单的并发读共享已隔离的 Redis 和目录执行器，原热榜优先级不变。 */
+        public boolean isShareHot() { return shareHot; }
+        public void setShareHot(boolean shareHot) { this.shareHot=shareHot; }
         private long redisWaitMs = 40;
         private long databaseWaitMs = 40;
         private long failureCooldownMs = 500;

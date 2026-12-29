@@ -271,3 +271,37 @@ mvn -pl recsys-rec-engine -am test -Dtest=LocalIndexesIT -Dsurefire.failIfNoSpec
 - 源码 CI 标记构建开始时间，严格核对两个排序套件中的指定推理和失败用例、实际执行及零跳过。镜像构建目标 prebuilt 只复制本次已检 JAR，复用默认镜像的运行层。通过 `scripts/verify-serving-bundle.py --image "$IMAGE_ID" --directory "$RANK_BUNDLE_DIR" --sha256 "$RANK_BUNDLE_SHA256" --build-start "$MARKER"` 验收。镜像 ID 必须来自本地构建，默认用户必须为 appuser 或 1001。关闭网络，根文件系统和挂载只读，JNI 临时目录单独提供。
 - GitHub 发布的规则模式只验隔离夹具。指定仓库变量 RECSYS_RELEASE_RANK_MODE=onnx 时还需 RECSYS_RANK_SOURCE_TAG 和 RECSYS_RANK_BUNDLE_SHA256，来源为同仓已批准的独立 Release 中 manifest.json、model.onnx、feature_order.json。缺配置、模式冲突、报告过旧、跳过测试、错误挂载及摘要不符均在推送引擎镜像前失败。扫描与最终标签使用同一构建 ID。发布工作流仅修改和静态核对，未触发远端发布。
 - 干净打包通过 32 项网关、排序、实验与实际索引测试。独立 JAR 和本地 arm64 镜像实际加载排序模型 `ddbce0eefd07c51809b637fb70bc9c16bdcc80653eb6ea9f85a0e434dba33795`，另外核对隔离夹具、错误摘要和旧报告拒绝。Compose 覆盖文件通过配置解析。未启用任何共享库迁移或生产切换。
+
+<a id="share-hot"></a>
+
+### 08 按实例合并同一次热门榜读取
+
+仅在并行召回和 `recsys.recall.cache-budget.share-hot=true` 同时启用时生效。仍先取得请求和用户额度。提交其他召回后由协调线程等待固定来源与数量的热门榜。Redis、数据库依旧有独立线程池、熔断、回源上限和快照。首读结束即释放共享项，跟随者只能等到自己的截止时间。用户过滤、曝光、个性化排序及结果缓存各自独立。关闭开关即可恢复原有执行方式。
+
+在隔离目录中打包网关后，按以下方式运行。沿用[原长窗](../runtime-correctness/RECALL_WINDOWS.md)的 JDK 21、容器和 Maven 环境，固定 2 核、768 MiB Java 堆，保持 150 ms 召回时限。网关探针分别传 false 和 true。两个已看源的 300 秒实时时钟检查独立启动，副本用 `-Dprobe.fixed=true`。都使用隔离容器，禁止接入共享库。
+
+```sh
+export JAVA_TOOL_OPTIONS="-XX:ActiveProcessorCount=2 -Xmx768m"
+mvn -B -DuseFilter=true -pl recsys-gateway -am package -DskipTests
+mvn -B -DuseFilter=true -pl recsys-rec-engine -am test -Dsurefire.failIfNoSpecifiedTests=false \
+  '-Dtest=RecallGatewayProbe#compare' -Dprobe.initialize=true -Drecsys.behavior.seen-source=db \
+  -Dprobe.gateway="$(ls "$PWD"/recsys-gateway/target/recsys-gateway-*.jar)"
+mvn -B -DuseFilter=true -pl recsys-rec-engine -am test -Dsurefire.failIfNoSpecifiedTests=false \
+  '-Dtest=RecallCapacityProbe#capacity+controls+steps' -Dprobe.initialize=true -Dprobe.requireFull=true \
+  -Drecsys.behavior.seen-source=db -Drecsys.recall.cache-budget.share-hot=true \
+  -Drecsys.cache.feedback-generations=true -Drecsys.cache.strict-freshness=true \
+  -Drecsys.cache.snapshot-namespace=capacity -Drecsys.integration.scope=cap08
+mvn -B -DuseFilter=true -pl recsys-rec-engine -am test -Dsurefire.failIfNoSpecifiedTests=false \
+  '-Dtest=RecallWindowProbe#window' -Drecsys.cache.rec-ttl-seconds=300 \
+  -Drecsys.behavior.seen-source=replica -Dprobe.fixed=true -Drecsys.cache.candidate-checks=true
+```
+
+实测两个独立网关进程各发出 12 个不同的曝光编号。未预读时网关启动 6812 ms，首访、命中、异用户、失效后分别为 945、41、44、48 ms。引擎预读用时 75 ms 的一轮网关启动 4865 ms，四次请求为 575、34、30、28 ms。样本很小且背景负载不同，不能据此推断因果。原有召回矩阵独占和并发构建各重复十轮，均达到 200 次正常与 100 次热点拒绝的预期。
+
+未合并时并行构建窗口返回 600/600，P95 与 P99 分别为 110.671 和 242.361 ms。不同用户 8 并发有 3 次空，16 并发有 66 次空。单用户反复失效 16 并发有 145 次因配额未获得结果。启用热门榜合并和[同代计算合并](QUALITY.md#feedback-generation)后复测，逐级 1、4、8、16 并发，各 10 轮，不同用户、缓存命中、同用户每轮先失效三组共 870 次。
+
+初次合并后的并行构建组在五分钟内全额返回，870 次阶梯也全部满额。但独占重放暴露了启动顺序问题。合法空集对照后重新灌入目录，1 秒有效的空快照挡住热门榜，新用户 16 并发时 48 次冷通道拒绝导致空结果。保留原顺序和断言，改为只在批次内共享空集，后续批次仍只允许一次实际回源。非空快照继续复用。短测 870 次全额，停压 2 秒后 20 次恢复正常。
+
+直读与 Kafka 副本各在临期、实际失效后核对点击、重复点击、仅曝光、全部看完四种结果。两轮均通过。前两种不重复，仅曝光不视作已看，全部看完仍按原约定回退。副本确认到偏移 16。单次首条点击从接受到副本可读相差 8358 ms，包含本机消息系统冷启，不推算服务延迟承诺。
+
+保留空集对照的修复后独占实测，预读 55 ms，首访 303 ms，300009 ms 内 600 次全额。P95 为 19.174 ms，P99 为 29.361 ms。首访和后续 600 次的热门、冷启各 601 次有结果，标签均合法空。阶梯 870 次全额。16 并发时新用户、命中、失效的 P99 分别为 27.987、18.179、21.288 ms。不同用户 16 并发的 160 次中热门榜 160 次有结果，冷启和标签分别有 52、60 次拒绝。停压 2 秒后 129 ms 内完成 20 次。以上描述候选与本机观测，不能当作目标环境 SLA 或无降级证明。
