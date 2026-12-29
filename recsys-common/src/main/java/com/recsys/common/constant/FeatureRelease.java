@@ -22,9 +22,17 @@ public record FeatureRelease(String scope, UUID generation) {
     /** 只接受完整发布清单，拒绝空壳、错误版本、缺分区以及截断摘要。 */
     public static boolean validManifest(String value) {
         // v3 额外包含 i2i、u2u、Swing、文档、词干与原词数量，任意一个为零都不能读。
-        if (value == null || value.length() > 384) return false;
+        if (value == null || value.length() > 448) return false;
         return value.matches("v2[|][0-9a-f]{64}([|][1-9][0-9]{0,11}){5}[|][0-9a-f]{64}")
-                || value.matches("v3[|][0-9a-f]{64}([|][1-9][0-9]{0,11}){11}[|][0-9a-f]{64}");
+                || value.matches("v3[|][0-9a-f]{64}([|][1-9][0-9]{0,11}){11}[|][0-9a-f]{64}")
+                || value.matches("v4[|][0-9a-f]{64}([|][1-9][0-9]{0,11}){12}([|][0-9a-f]{64}){3}");
+    }
+
+    /** 仅 v4 同时核验了冻结曝光摘要、模型内容与观测条数。 */
+    public static String banditDigest(String value) {
+        if (!validManifest(value) || !value.startsWith("v4|")) return null;
+        String[] fields = value.split("[|]");
+        return fields[fields.length - 2];
     }
 
     /** 旧配置保持原键。版本化读方不得在某类索引缺失时回读其他版本。 */

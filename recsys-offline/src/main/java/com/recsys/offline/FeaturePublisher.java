@@ -60,6 +60,7 @@ final class FeaturePublisher {
             indexes.swing().keySet().forEach(id -> keys.add(prefix + RedisKeys.swing(id)));
             keys.addAll(List.of(prefix + RedisKeys.IDF_TERMS, prefix + RedisKeys.IDF_LEXEMES, prefix + RedisKeys.IDF_DOC_COUNT));
         }
+        if (data.bandit() != null) keys.add(prefix + RedisKeys.BANDIT_MODEL);
         require(Long.valueOf(1).equals(redis.execute(PUBLISH, keys, expected, release.id(), manifest, Long.toString(expires))));
     }
 
@@ -101,9 +102,19 @@ final class FeaturePublisher {
         if (build) require(Boolean.TRUE.equals(redis.opsForValue().setIfAbsent(docs,
                 Integer.toString(idf.totalDocuments()), RETENTION)));
         require(Integer.toString(idf.totalDocuments()).equals(redis.opsForValue().get(docs)) && redis.getExpire(docs) > 0);
-        String manifest = "v3|" + counts + "|" + index.itemCf().size() + "|" + index.userCf().size()
+        String version = "v3|", extra = "";
+        var model = data.bandit();
+        if (model != null) {
+            String key = release.prefix() + RedisKeys.BANDIT_MODEL;
+            if (build) require(Boolean.TRUE.equals(redis.opsForValue().setIfAbsent(key, model.payload(), RETENTION)));
+            require(model.payload().equals(redis.opsForValue().get(key)) && redis.getExpire(key) > 0);
+            version = "v4|";
+            extra = "|" + model.rows() + "|" + model.input() + "|" + model.digest();
+            hash.update(bytes(extra));
+        }
+        String manifest = version + counts + "|" + index.itemCf().size() + "|" + index.userCf().size()
                 + "|" + index.swing().size() + "|" + idf.totalDocuments() + "|" + idf.lexemes().size()
-                + "|" + idf.rawTerms().size() + "|" + HexFormat.of().formatHex(hash.digest());
+                + "|" + idf.rawTerms().size() + extra + "|" + HexFormat.of().formatHex(hash.digest());
         require(FeatureRelease.validManifest(manifest));
         return manifest;
     }

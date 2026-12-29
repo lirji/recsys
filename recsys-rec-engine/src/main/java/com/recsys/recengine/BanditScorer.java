@@ -37,13 +37,17 @@ public class BanditScorer {
     private volatile long loadedAt = -1;
 
     private String readPrefix = "";
+    private String expectedDigest;
 
     /** 进程绑定一次。未构建本路的版本按缺失处理，不能混入同名旧键。 */
     @org.springframework.beans.factory.annotation.Autowired
     public void bindRelease(@org.springframework.beans.factory.annotation.Value("${recsys.feature.release:}") String id,
                             @org.springframework.beans.factory.annotation.Value("${recsys.feedback.policy:legacy}") String policy) {
-        readPrefix = com.recsys.common.constant.FeatureRelease.checkedPrefix(id, policy,
-                key -> redis.opsForValue().get(key));
+        readPrefix = com.recsys.common.constant.FeatureRelease.checkedPrefix(id, policy, key -> {
+            String manifest = redis.opsForValue().get(key);
+            expectedDigest = com.recsys.common.constant.FeatureRelease.banditDigest(manifest);
+            return manifest;
+        });
     }
 
     public BanditScorer(StringRedisTemplate redis) {
@@ -87,11 +91,16 @@ public class BanditScorer {
 
     private Loaded load() {
         try {
+            if (!readPrefix.isEmpty() && expectedDigest == null) return null;
             String json = redis.opsForValue().get(readPrefix + RedisKeys.BANDIT_MODEL);
             if (json == null || json.isBlank()) {
                 return null;
             }
+            if (expectedDigest != null && !expectedDigest.equals(java.util.HexFormat.of().formatHex(
+                    java.security.MessageDigest.getInstance("SHA-256")
+                            .digest(json.getBytes(java.nio.charset.StandardCharsets.UTF_8))))) return null;
             BanditModelDto dto = mapper.readValue(json, BanditModelDto.class);
+            if (expectedDigest != null && !com.recsys.rank.FeatureAssembler.FEATURE_ORDER.equals(dto.order())) return null;
             LinUcbModel model = dto.toModel();
             double[][] aInv = model.inverseA();          // 奇异 → 抛异常 → 视为未就绪
             double[] thetaHat = model.theta(aInv);

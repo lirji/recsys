@@ -138,3 +138,13 @@
 `DagJob` 每次执行使用独立持有者标识，每个步骤前核验并延续 6 小时租约。在项目单机 Redis 内用 Lua 分别原子完成条件续租、条件写入七天状态和条件释放。锁到期后，旧持有者无法删除新锁、覆盖状态或再启动下游。兼容原有键名和状态编码。部署时应先排空旧版本的执行器，旧代码会无条件删除同名锁。跨槽 Redis Cluster 不在该脚本支持范围。
 
 `DagJobRedisTest` 在第一个业务步骤中模拟其他运行接管，校验新锁和两个步骤的状态保留，旧运行停止。超过租期的在途业务写入仍需各输出端实行版本核验。以上不提供持久运行账、分区恢复或 XXL-JOB 调度。禁止据此自动重跑会清场的导入。
+
+<a id="frozen-feedback"></a>
+
+## 同一批次的点击归因与 Bandit · 2026-12-30
+
+[冻结回执契约](../../../recsys-offline/src/main/java/com/recsys/offline/FrozenFeedback.java) 使用 UTC 毫秒。只接收范围、场景、实验版本、资格政策和来源确定的快照。可见记录必须在资格有效期内，点击按唯一事件号和曝光号两层去重，核对主体、物品、来源、臂和左闭右开的窗口。重复号异义直接拒绝。只有窗口成熟、来源无洞且唯一曝光量相符时才输出可见 CTR，零分母保留空值。旧的交付分母、互动速率不变。
+
+- `ab-evidence` 可以使用 `--observations=<绝对路径> --observations-sha256=<外部固定摘要>`，不能同时传旧 snapshot、sha256。模式 SANDBOX 始终为诊断。正式来源 VERIFIED_VISIBLE 另须由受控作业环境通过 RECSYS_VERIFIED_OBSERVATIONS_SHA256 固定同一摘要。该检查不能替代来源审核和采集授权。报表保留原五列及分臂统计，追加 basis、window_state、unique_visible、unique_clicked、visible_ctr、排除和重放计数，未授予业务收益结论。
+- `dataset-features --indexes=cf-idf` 可选用相同的两个 observations 参数一起发布 Bandit。v4 清单追加观测数、来源快照及模型摘要。只用交付时已有的五维快照，要求曝光与特征一一对应、水位在训练截点内、同时存在正负例。核验时传入相同文件与摘要，读端核对实际载荷摘要和顺序。v2、v3 不混入其他日期的旧 Bandit 键。
+- [固定真值](../../../recsys-offline/src/test/java/com/recsys/offline/FrozenFeedbackTest.java) 中 4 个可见曝光、1 次有效点击及重投、LIKE、PLAY、错误主体和窗口右边界点击得到 1/4。模型累计 4 次观测、仅 1 次奖励。无水位、空分母、晚到特征、异义回执和未批准的正式来源均不能进入训练。经独占 PostgreSQL 与 Redis 验证发布、只读审计及损坏拒绝。未从 MovieLens 评分虚构曝光，也未开通真实采集。

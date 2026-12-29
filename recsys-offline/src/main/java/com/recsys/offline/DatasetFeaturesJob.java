@@ -74,7 +74,12 @@ public final class DatasetFeaturesJob implements OfflineJob {
             case "cf-idf" -> true;
             default -> throw new PublicErrorException(ErrorCode.JOB_INVALID_ARGUMENT);
         };
-        var data = aggregate(mapper, id, cutoff, expanded);
+        FrozenFeedback.Model model = null;
+        if (args.containsOption("observations") || args.containsOption("observations-sha256")) {
+            if (!expanded) throw new PublicErrorException(ErrorCode.JOB_INVALID_ARGUMENT);
+            model = FrozenFeedback.read(args).bandit(scope, id, cutoff);
+        }
+        var data = aggregate(mapper, id, cutoff, expanded, model);
         var factory = new LettuceConnectionFactory(config);
         try {
             factory.afterPropertiesSet();
@@ -95,14 +100,15 @@ public final class DatasetFeaturesJob implements OfflineJob {
     }
 
     record Data(int rows, Map<Long, Stats> items, Map<Long, Stats> users, Map<Long, Double> hot,
-                DatasetIndexes indexes) {
+                DatasetIndexes indexes, FrozenFeedback.Model bandit) {
         Data(int rows, Map<Long, Stats> items, Map<Long, Stats> users, Map<Long, Double> hot) {
-            this(rows, items, users, hot, null);
+            this(rows, items, users, hot, null, null);
         }
     }
 
     /** 所有评分进入统计，只有 v2 兴趣事件进入热榜。只读不可变数据，游标按原文件行号推进。 */
-    static Data aggregate(DatasetMapper mapper, String id, long cutoff, boolean expanded) {
+    static Data aggregate(DatasetMapper mapper, String id, long cutoff, boolean expanded,
+                          FrozenFeedback.Model bandit) {
         var positives = new TreeMap<Long, java.util.List<DatasetMapper.Sample>>();
         var items = new TreeMap<Long, Stats>();
         var users = new TreeMap<Long, Stats>();
@@ -127,7 +133,7 @@ public final class DatasetFeaturesJob implements OfflineJob {
             }
         }
         if (hot.isEmpty()) throw new PublicErrorException(ErrorCode.JOB_NO_BEHAVIOR);
-        return new Data(count, items, users, hot, expanded ? DatasetIndexes.build(positives, mapper, id) : null);
+        return new Data(count, items, users, hot, expanded ? DatasetIndexes.build(positives, mapper, id) : null, bandit);
     }
 
     /** 与旧 build-features 的字段名、总体标准差和四位舍入保持一致。 */

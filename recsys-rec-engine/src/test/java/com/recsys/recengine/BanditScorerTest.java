@@ -56,6 +56,32 @@ class BanditScorerTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
+    void versionedModelChecksDigestAndCannotReadLegacyKey() throws Exception {
+        var release = new com.recsys.common.constant.FeatureRelease("probe", java.util.UUID.randomUUID());
+        StringRedisTemplate redis = mock(StringRedisTemplate.class);
+        ValueOperations<String, String> ops = mock(ValueOperations.class);
+        when(redis.opsForValue()).thenReturn(ops);
+        var model = LinUcbModel.create(5, 1);
+        model.accumulate(new double[]{1, 0, 0, 0, 0}, 1);
+        String valid = new ObjectMapper().writeValueAsString(
+                BanditModelDto.from(com.recsys.rank.FeatureAssembler.FEATURE_ORDER, model));
+        String digest = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                .digest(valid.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        String hash = "a".repeat(64);
+        String manifest = "v4|" + hash + "|1".repeat(12) + "|" + hash + "|" + digest + "|" + hash;
+        when(ops.get(release.manifest())).thenReturn(manifest);
+        when(ops.get(release.prefix() + RedisKeys.BANDIT_MODEL)).thenReturn(valid, valid + " ");
+        var good = new BanditScorer(redis);
+        good.bindRelease(release.id(), "v2");
+        assertTrue(good.isReady());
+        var changed = new BanditScorer(redis);
+        changed.bindRelease(release.id(), "v2");
+        assertFalse(changed.isReady());
+        org.mockito.Mockito.verify(ops, org.mockito.Mockito.never()).get(RedisKeys.BANDIT_MODEL);
+    }
+
+    @Test
     void ready_whenValidModel() throws Exception {
         assertTrue(scorerReturning(modelJson()).isReady());
     }

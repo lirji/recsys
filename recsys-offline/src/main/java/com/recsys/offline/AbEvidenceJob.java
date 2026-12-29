@@ -36,7 +36,8 @@ public class AbEvidenceJob implements OfflineJob {
                  boolean verified, String arm) {}
     record Input(Plan plan, List<Exposure> exposures, List<Click> clicks) {}
     record Unit(String arm, int exposures, int clicks, Double preCtr, boolean crossed) {}
-    record Result(Map<String, Unit> units, Map<String, Object> metrics) {}
+    record Result(Map<String, Unit> units, Map<String, Object> metrics,
+                  Map<String, Exposure> eligible, Set<String> clicked) {}
 
     @Override public String name() { return "ab-evidence"; }
 
@@ -46,13 +47,22 @@ public class AbEvidenceJob implements OfflineJob {
     }
 
     void generate(ApplicationArguments args, Path dir) throws Exception {
+        if (args.containsOption("observations") || args.containsOption("observations-sha256")) {
+            require(!args.containsOption("snapshot") && !args.containsOption("sha256"));
+            var frozen = FrozenFeedback.read(args);
+            render(dir, frozen.plan(), frozen.hash(), frozen.result());
+            return;
+        }
         Path file = Path.of(option(args, "snapshot"));
         byte[] bytes;
         try (var stream = Files.newInputStream(file)) { bytes = stream.readNBytes(MAX_BYTES + 1); }
         String hash = ExperimentReportBinding.digest(bytes);
         require(bytes.length <= MAX_BYTES && hash.equals(option(args, "sha256")));
         Input input = JSON.readValue(bytes, Input.class);
-        Result result = calculate(input);
+        render(dir, input.plan, hash, calculate(input));
+    }
+
+    private void render(Path dir, Plan plan, String hash, Result result) throws Exception {
         // 兼容既有五列观测报表。禁止填充旧 Wilson/显著性字段，以免误读为收益结论。
         var metrics = result.metrics;
         var csv = new StringBuilder("bucket,impressions,clicks,ctr,users,input_sha256,")
@@ -66,7 +76,7 @@ public class AbEvidenceJob implements OfflineJob {
             csv.append('\n');
         }
         if (binding != null) {
-            binding.generateEvidence(dir, input.plan, (a,b,tmp) -> Files.writeString(tmp,csv));
+            binding.generateEvidence(dir, plan, (a,b,tmp) -> Files.writeString(tmp,csv));
         } else {
             Files.createDirectories(dir);
             Path tmp = Files.createTempFile(dir, ".evidence-", ".partial");
@@ -94,8 +104,13 @@ public class AbEvidenceJob implements OfflineJob {
 
     /** 同号内容冲突中断重算，完全一致的恢复副本才可去重。 */
     static Result calculate(Input input) {
+        return calculate(input, false);
+    }
+
+    /** 验证过来源与可见资格的冻结数据才允许使用新的可见口径。 */
+    static Result calculate(Input input, boolean visible) {
         Plan p = input.plan;
-        require(Set.of("SYNTHETIC","SANDBOX","LEGACY_DELIVERY").contains(p.source)
+        require((visible ? Set.of("VERIFIED_VISIBLE", "SANDBOX") : Set.of("SYNTHETIC","SANDBOX","LEGACY_DELIVERY")).contains(p.source)
                 && token(p.scope) && token(p.scene) && token(p.version) && token(p.build)
                 && p.modelSha.matches("[0-9a-f]{64}") && p.preDays > 0 && p.preDays <= 365
                 && p.start >= p.preDays * 86400000L && p.end > p.start && p.watermark >= 0
@@ -203,7 +218,7 @@ public class AbEvidenceJob implements OfflineJob {
         compare(m,"raw",b,t,false,p.alpha);
         if (model.applied()) compare(m,"cuped",b,t,true,p.alpha);
         m.put("blockers",String.join("|",blocked));
-        return new Result(units,m);
+        return new Result(units, m, Map.copyOf(eligible), Set.copyOf(clicked));
     }
 
     private static List<CupedObservation> observations(Map<String,Unit> users,String arm) {

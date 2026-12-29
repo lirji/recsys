@@ -71,9 +71,9 @@ class DatasetFeaturesPostgresTest {
         Files.writeString(directory.resolve("ratings.csv"), "userId,movieId,rating,timestamp\n"
                 + "1,1,5,100\n1,2,4,100\n2,1,5,100\n2,2,4,100\n2,3,5,101\n2,4,5,201\n3,4,1,100\n");
         var check = new DatasetPreflightJob(directory.toString());
-        String data = check.inspect(201).digest();
+        String data = check.inspect(100001).digest();
         new DatasetImportJob(check, PG.getJdbcUrl(), PG.getUsername(), PG.getPassword()).run(
-                new DefaultApplicationArguments("--dataset-id=" + data, "--cutoff-seconds=201"));
+                new DefaultApplicationArguments("--dataset-id=" + data, "--cutoff-seconds=100001"));
         var job = new DatasetFeaturesJob(PG.getJdbcUrl(), PG.getUsername(), PG.getPassword(),
                 REDIS.getHost(), REDIS.getMappedPort(6379), "");
         var args = new DefaultApplicationArguments("--scope=indexed", "--dataset-id=" + data,
@@ -111,6 +111,30 @@ class DatasetFeaturesPostgresTest {
                 "--expected-release=" + active.id(), "--cutoff-seconds=100", "--indexes=cf-idf");
         assertThrows(PublicErrorException.class, () -> job.run(sparse));
         assertEquals(active.id(), redis.opsForValue().get(active.pointer()));
+        var obs = directory.resolve("observations.json");
+        String pin = FrozenFeedbackTest.write(obs, FrozenFeedbackTest.sample("indexed", data, "SANDBOX",
+                FrozenFeedbackTest.T, 120, 4));
+        // 此夹具训练截点是秒，曝光水位是毫秒。先证明超出范围不能切换，再精确设置兼容截点。
+        assertThrows(PublicErrorException.class, () -> job.run(new DefaultApplicationArguments("--scope=indexed",
+                "--dataset-id=" + data, "--cutoff-seconds=200", "--indexes=cf-idf",
+                "--observations=" + obs, "--observations-sha256=" + pin, "--expected-release=" + active.id())));
+        assertEquals(active.id(), redis.opsForValue().get(active.pointer()));
+        job.run(new DefaultApplicationArguments("--scope=indexed", "--dataset-id=" + data,
+                "--cutoff-seconds=100001", "--indexes=cf-idf", "--observations=" + obs,
+                "--observations-sha256=" + pin, "--expected-release=" + active.id()));
+        var next = FeatureRelease.parse(redis.opsForValue().get(active.pointer()));
+        String nextManifest = redis.opsForValue().get(next.manifest());
+        String modelKey = next.prefix() + RedisKeys.BANDIT_MODEL;
+        String content = redis.opsForValue().get(modelKey);
+        assertEquals(ExperimentReportBinding.digest(content.getBytes(java.nio.charset.StandardCharsets.UTF_8)),
+                FeatureRelease.banditDigest(nextManifest));
+        var audit = new DefaultApplicationArguments("--scope=indexed", "--dataset-id=" + data,
+                "--cutoff-seconds=100001", "--indexes=cf-idf", "--observations=" + obs,
+                "--observations-sha256=" + pin, "--verify-release=" + next.id());
+        job.run(audit);
+        redis.opsForValue().set(modelKey, "{}", java.time.Duration.ofMinutes(5));
+        assertThrows(PublicErrorException.class, () -> job.run(audit));
+        assertEquals("{}", redis.opsForValue().get(modelKey));
         redis.opsForZSet().add(prefix + RedisKeys.u2u(1), "3", 99);
         assertThrows(PublicErrorException.class, () -> job.run(verify));
         assertEquals(99d, redis.opsForZSet().score(prefix + RedisKeys.u2u(1), "3"));

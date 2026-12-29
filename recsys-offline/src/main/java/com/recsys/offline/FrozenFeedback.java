@@ -1,0 +1,161 @@
+package com.recsys.offline;
+
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.recsys.common.bandit.BanditModelDto;
+import com.recsys.common.bandit.LinUcbModel;
+import com.recsys.common.error.ErrorCode;
+import com.recsys.common.error.PublicErrorException;
+import com.recsys.offline.AbEvidenceJob.*;
+import com.recsys.rank.FeatureAssembler;
+import org.springframework.boot.ApplicationArguments;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.util.*;
+
+/** 冻结可见回执与点击的单一归因结果。只输出汇总或充分统计，不写原始主体、资格和特征。 */
+final class FrozenFeedback {
+    private static final int LIMIT = 32 * 1024 * 1024;
+    private static final ObjectMapper JSON = new ObjectMapper().enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+            .enable(DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES)
+            .enable(DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES)
+            .disable(DeserializationFeature.ACCEPT_FLOAT_AS_INT);
+
+    /** at 是可信可见时间。实际展示前的特征时间必须不晚于交付时间。 */
+    record Visible(String scope, String scene, String policy, long issued, long expires,
+                   boolean qualified, Exposure fact) {}
+    record Action(String scope, String scene, String policy, String version, String action, Click fact) {}
+    record Context(String exposure, long available, List<Double> dense) {}
+    record Snapshot(int schemaVersion, String dataset, String approvalRef, String policy, Plan plan,
+                    List<Visible> visible, List<Action> actions, List<String> order, List<Context> contexts) {}
+    record Model(String input, String digest, long rows, String payload) {}
+
+    private final Snapshot snapshot;
+    private final String hash;
+    private final Result result;
+    private final Map<String, Visible> receipts;
+    private final boolean mature;
+
+    Plan plan() { return snapshot.plan; }
+    String hash() { return hash; }
+    Result result() { return result; }
+
+    /** 外部摘要锁定实际读取字节。正式输入还需由作业环境独立绑定获准摘要，文件自报来源不能升级权限。 */
+    static FrozenFeedback read(ApplicationArguments args) {
+        return read(args, System.getenv("RECSYS_VERIFIED_OBSERVATIONS_SHA256"));
+    }
+
+    static FrozenFeedback read(ApplicationArguments args, String authorized) {
+        String location = JobArguments.text(args, "observations", "");
+        String pin = JobArguments.text(args, "observations-sha256", "");
+        require(pin.matches("[a-f0-9]{64}"));
+        Path file = Path.of(location);
+        require(file.isAbsolute() && file.normalize().equals(file) && Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS));
+        try (var stream = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
+            byte[] bytes = stream.readNBytes(LIMIT + 1);
+            require(bytes.length <= LIMIT && pin.equals(ExperimentReportBinding.digest(bytes)));
+            Snapshot s = JSON.readValue(bytes, Snapshot.class);
+            require(s != null && s.schemaVersion == 1 && s.plan != null && s.dataset != null
+                    && s.dataset.matches("[0-9a-f]{64}") && token(s.policy) && token(s.approvalRef)
+                    && s.visible != null && s.actions != null && s.order != null && s.contexts != null);
+            require("SANDBOX".equals(s.plan.source())
+                    || "VERIFIED_VISIBLE".equals(s.plan.source()) && pin.equals(authorized));
+            return new FrozenFeedback(s, pin);
+        } catch (IOException | IllegalArgumentException | NullPointerException invalid) {
+            // 外部输入异常可能包含片段，不把原始字节或主体信息带入运行日志。
+            throw new PublicErrorException(ErrorCode.JOB_INPUT_INVALID);
+        }
+    }
+
+    private FrozenFeedback(Snapshot s, String digest) {
+        snapshot = s;
+        hash = digest;
+        var p = s.plan;
+        receipts = new TreeMap<>();
+        int duplicates = 0;
+        for (Visible v : s.visible) {
+            require(v != null && v.fact != null && p.scope().equals(v.scope) && p.scene().equals(v.scene)
+                    && s.policy.equals(v.policy) && p.version().equals(v.fact.version())
+                    && p.source().equals(v.fact.traffic()) && v.issued >= 0 && v.expires > v.issued);
+            if (v.qualified && v.fact.accepted()) require(v.issued <= v.fact.at() && v.fact.at() < v.expires);
+            Visible prior = receipts.putIfAbsent(v.fact.id(), v);
+            if (prior != null) { require(prior.equals(v)); duplicates++; }
+        }
+        List<Exposure> qualified = receipts.values().stream().filter(Visible::qualified).map(Visible::fact).toList();
+        var events = new HashMap<String, Action>();
+        var clicks = new ArrayList<Click>();
+        int other = 0, repeated = 0;
+        for (var action : s.actions) {
+            require(action != null && action.fact != null && token(action.fact.id()) && token(action.action));
+            var prior = events.putIfAbsent(action.fact.id(), action);
+            if (prior != null) { require(prior.equals(action)); repeated++; continue; }
+            if (!p.scope().equals(action.scope) || !p.scene().equals(action.scene) || !s.policy.equals(action.policy)
+                    || !p.version().equals(action.version) || !"CLICK".equals(action.action)) {
+                other++;
+                continue;
+            }
+            clicks.add(action.fact);
+        }
+        result = AbEvidenceJob.calculate(new Input(p, qualified, clicks), true);
+        var m = result.metrics();
+        long visible = result.eligible().values().stream().filter(e -> e.at() >= p.start()).count();
+        long hits = result.clicked().stream().filter(id -> result.eligible().get(id).at() >= p.start()).count();
+        mature = p.holesClosed() && p.watermark() >= p.end() + p.horizon() && visible == p.sourceAccepted();
+        m.put("basis", p.source().equals("SANDBOX") ? "SANDBOX_VISIBLE" : "VERIFIED_VISIBLE");
+        m.put("policy_version", s.policy);
+        m.put("receipt_replays", duplicates);
+        m.put("unqualified", receipts.size() - qualified.size());
+        m.put("action_replays", repeated);
+        m.put("excluded_actions", other);
+        m.put("unique_visible", visible);
+        m.put("unique_clicked", hits);
+        m.put("visible_ctr", !mature || visible == 0 ? null : (double) hits / visible);
+        m.put("window_state", !mature ? "INCOMPLETE" : visible == 0 ? "NO_DATA" : "MATURE");
+        if (!mature) {
+            // 旧五列表格只认分臂 CTR，也不得把延迟水位下的临时值展示成完整统计。
+            for (String arm : List.of("v1", "onnx")) m.put(arm + "_ctr", null);
+            String blocked = m.get("blockers").toString();
+            m.put("blockers", (blocked.isEmpty() ? "" : blocked + "|") + "INCOMPLETE_WINDOW");
+        }
+    }
+
+    /** 只使用每次交付当时的五维特征，绝不根据当前用户或物品状态回填历史。 */
+    Model bandit(String scope, String dataset, long cutoff) throws IOException {
+        var p = plan();
+        require(mature && p.scope().equals(scope) && snapshot.dataset.equals(dataset)
+                && p.watermark() <= Math.multiplyExact(cutoff, 1000L)
+                && FeatureAssembler.FEATURE_ORDER.equals(snapshot.order)
+                && Integer.valueOf(0).equals(result.metrics().get("missing_evidence")));
+        var contexts = new TreeMap<String, Context>();
+        for (Context row : snapshot.contexts) {
+            require(row != null && token(row.exposure) && row.dense != null && row.dense.size() == snapshot.order.size()
+                    && row.dense.stream().allMatch(n -> n != null && Double.isFinite(n) && n >= 0 && n <= 1)
+                    && contexts.putIfAbsent(row.exposure, row) == null);
+        }
+        var model = LinUcbModel.create(snapshot.order.size(), 1);
+        long positive = 0;
+        for (var entry : receipts.entrySet()) {
+            var exposure = result.eligible().get(entry.getKey());
+            if (exposure == null || exposure.at() < p.start()) continue;
+            var context = contexts.remove(exposure.id());
+            require(context != null && context.available >= 0 && context.available <= entry.getValue().issued);
+            int reward = result.clicked().contains(exposure.id()) ? 1 : 0;
+            model.accumulate(context.dense.stream().mapToDouble(Double::doubleValue).toArray(), reward);
+            positive += reward;
+        }
+        require(contexts.isEmpty() && positive > 0 && positive < model.getN());
+        var payload = JSON.writeValueAsString(BanditModelDto.from(snapshot.order, model));
+        return new Model(hash, ExperimentReportBinding.digest(payload.getBytes(StandardCharsets.UTF_8)), model.getN(), payload);
+    }
+
+    private static boolean token(String s) { return s != null && s.matches("[a-zA-Z0-9_][a-zA-Z0-9_.:-]{0,127}"); }
+    private static void require(boolean valid) {
+        if (!valid) throw new PublicErrorException(ErrorCode.JOB_INPUT_INVALID);
+    }
+}
