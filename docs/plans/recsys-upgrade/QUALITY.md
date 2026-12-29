@@ -72,7 +72,7 @@
 
 **30a 兼容路径。** 兼容域引入服务端批次 deliveryId，交付前同事务写入最小不可变快照和待发布记录，唯一 (scope, exposureId)，记录位置、场景、来源、实际策略引用。按来源独占旧写或新写。新路径 relay 按原事件号发送，接收端用 Inbox 与兼容投影同事务，提交后才确认。TTL 归因键可重建，快速点击遇投影未到先核对交付权威或暂存待关联。新模式写入失败返回可诊断的未交付，禁止仍标成功。旧 GET 无稳定请求号的再次调用是新批次，不能承诺网络重试幂等。正式回执另走独立协议。
 
-**30b 受权自然交付。** 在 15 前先打通与旧交付隔离的自然推荐、展示、点击和回查流程。引擎新增 `PersonalDeliveryController.java`、`VerifiedNaturalDeliveryService.java` 和 `db/verified-delivery/V001__delivery.sql`，行为端新增 `PersonalReceiptController.java`、`VerifiedReceiptService.java` 与 `db/verified-receipt/V001__receipt.sql`。14 建立 issuer、组织、主体到内部用户的受控唯一映射。网关和两端复核范围、发布来源、策略版本与操作绑定。按 [本人接口](CONTRACTS.md#personal) 先支持 FEED 的 PUT/GET 交付与 VISIBLE、CLICK 回执，新增 `console/src/pages/me/PersonalFeed.tsx` 的受限试点入口与有界回执适配。34 再补偏好界面与过滤，未开放前本入口限已批准的试点客户端。隔离账号一律标合成来源。
+**30b 受权自然交付。** 在 15 前先打通与旧交付隔离的自然推荐、展示、点击和回查流程。引擎新增 `PersonalDeliveryController.java`、`VerifiedNaturalDeliveryService.java` 和 `db/personal-delivery/V001__personal_delivery.sql`，行为端新增 `PersonalReceiptController.java`、`VerifiedReceiptService.java` 与 `db/personal-receipt/V001__personal_receipt.sql`。14 建立 issuer、组织、主体到内部用户的受控唯一映射。网关和两端复核范围、发布来源、策略版本与操作绑定。按 [本人接口](CONTRACTS.md#personal) 先支持 FEED 的 PUT/GET 交付与 VISIBLE、CLICK 回执，新增 `console/src/pages/me/PersonalFeed.tsx` 的受限试点入口与有界回执适配。34 再补偏好界面与过滤，未开放前本入口限已批准的试点客户端。隔离账号一律标合成来源。
 
 引擎只调用无旧埋点的候选计算，携带实际排序证据，持久提交最终交付后返回测量策略版本和有时限的回执引用。行为服务凭受信内部接口按该引用只读核对不可变交付、身份、内容、资格和原测量策略版本。核对失败不得接受为可见。有效回执、原号结果和待发事件同事务，点击等待合法可见依据；映射至已看时按稳定引用只生成一份有效行为和 LIVE 义务。单独保存正式导出的来源关系，隔离与试点运行不能共用来源。停新交付时按原时限继续受理已签发且仍获准的回执，撤权立即拒绝。该子步不接广告、不依赖 34 的偏好能力。
 
@@ -177,3 +177,25 @@ java -jar "$OFFLINE_JAR" --job=release-audit --action=CONTROL
 **质量口径。** release-v1 明确记录来源、分子、分母、阈值、方向、观测时间和有效期。基础项 ALL 与分路准入分别计算，零分母、缺证据、过期均不能通过。当前门槛随数据库时间变化，最迟 900 秒失效，历史判定保留。告警按来源、策略和指标去重，恢复单独记账。GET /api/console/readiness 的 execution 来自应答实例最近五个自然分钟的实际请求，剔除探针，不能推断全批次流量。历史查询不返回实时计数。
 
 **隔离复验。** 本地同一组 MovieLens、Redis、ONNX 和向量版本，首次巡检 49 项中 18 项通过、31 项无样本。两实例加载相同版本，固定候选对 20 次实际请求均采用 ONNX，U2U 和 HOT 各 20 次按预算返回，分别累计 1,000 个候选、572 个独有候选。加入窗口后 25 项通过，恢复 7 项，24 项仍无样本。真实离线包用原命令排空一次产生一次运行，再次排空返回 EMPTY。仅回环网络验证 XXL-JOB 注册、错误回调与注销。独立 SpiceDB 验证跨域拒绝和撤权。现有旧 DAG 继续使用原租约保护，尚未全部迁入新账。以上不能证明生产注册、真实流量或正式告警外送。
+
+<a id="personal-receipts"></a>
+
+## 30b、34、36 本人交付与测量
+
+在 [本人域授权](PRODUCT.md#personal-principal) 完成后，为引擎主库单独应用 `db/personal-delivery/V001__personal_delivery.sql`，行为端在已执行可靠行为迁移的独占库上应用 `db/personal-receipt/V001__personal_receipt.sql`。应用账号只读政策和内容许可。运行时不会凭空生成许可，也不会创建表。仅启用个人试点的行为实例禁用普通行为录入，原服务继续承接老入口。
+
+|控制点|使用方式|
+|---|---|
+|引擎交付|`RECSYS_PERSONAL_ADMISSION=true`。按 scope、来源引用、审批号和版本登记政策、内容范围，隔离来源使用 ISOLATED。文本基准 natural-text-v1 要求连续可见至少 1000 ms，最低比例 5000 万分点，有效期 300000 ms。查询还要求 allow_search|
+|行为受理|`RECSYS_PERSONAL_ENGINE_URL` 指定内部引擎根地址。打开可靠捕获和 `RECSYS_PERSONAL_RECEIPTS`，仅允许行为服务用短期 SERVICE 凭据请求 `/internal/personal/verify`。两端 `RECSYS_PERSONAL_VERIFIED` 默认关闭，正式来源必须使用独立部署和独立授权|
+|消息|为每个范围准备独占的 Kafka 主题，后缀为 `.me-ISOLATED-<scope>` 或 `.me-VERIFIED_VISIBLE-<scope>`。点击使用 `behavior-accepted-v1` 加后缀，分别配置行为的 events.topic、events.relay-enabled 和引擎的 seen.live-topic、独占消费组及恢复基线。自然可见和会话使用 `personal-visible-v1`、`personal-session-v1` 加相同后缀，由 `RECSYS_PERSONAL_RELAY` 控制。仅向预置主题授权，不开放任意建主题|
+|停用|先停止签发，原资格按原政策核验至到期。紧急撤销直接拒绝，停止受理后仍可排空队列。待发按原事件号接管，20 秒租约、最多 8 次，耗尽进入 PAUSED，按事件号与代理记录核对后受控处置。不可把未决发送改记为成功|
+
+`PUT /api/me/deliveries/{命令 UUID}` 支持 FEED 和获准的 SEARCH。初始登记冻结实验和政策版本，计算前后检查授权，最后整批写入物品快照、原位置、可见资格、实际排序和白名单理由。命令同号异义返回 409，处理中 202，PAUSED 可按原号、原参数续办。命令查询和理由重开会重读授权、内容摘要和屏蔽，永不补写历史。理由只从当次实际进入候选的 HOT、VECTOR、SEMANTIC 通道生成，无法证明时隐藏。
+
+`PUT /api/me/receipts/{命令 UUID}` 必须带原始 receiptRef、exposureId 和 policyVersion。VISIBLE 另带 minRatioBps、durationMs、visible、focused，CLICK 不收计时字段。后台、焦点丢失、过短及超过签发时长的报告均不能产生有效事实。点击可先到，等待期间返回 202；早到点击与可见按曝光锁串行，最终行为时间取首次点击的数据库受理时间。测量命令、可见事件、行为及可靠 LIVE 义务同库原子提交。命令号、事件号、曝光号和行为号用途不同，不能单凭请求成功计数。
+
+`PersonalDeliveryPostgresTest`、`NaturalCandidatesTest` 覆盖原号并发、第二位置失败回滚、政策切换、权限变化、已看恢复和屏蔽。 `VerifiedReceiptPostgresTest` 和 `EngineProofClientTest` 覆盖先点击、丢响应、并发重复、证据修改、撤权、最终确认失败和 HTTP 绑定。测量只能核对客户端按政策上报的证据，无法证明人眼注视。正式流量审批、用户研究与独立联调需另核。
+
+
+`PersonalChainIntegrationTest` 在独占 PostgreSQL、Kafka 和 Redis 中检查了一个合格可见、一个点击、一个逻辑事件。跨目标主题的发送全部失败。正确的 LIVE 主题在分区 0 收到两份同字节消息，消费组提交偏移量 2，数据库记两次物理应用，Redis 已看集合只有一个物品。重开消费者后集合相同。此用例直接注入隔离交付资格，浏览器和正式来源另验。

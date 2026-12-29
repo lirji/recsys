@@ -10,6 +10,7 @@ import java.util.concurrent.TimeUnit;
 public class BehaviorKafkaPublisher implements AutoCloseable {
     private final Producer<String, String> producer;
     private final String topic;
+    private final BehaviorEventCodec codec = new BehaviorEventCodec();
     private final BehaviorEventRepository.Destination destination;
 
     /** 物理 topic 必须与行为来源隔离策略一致。 */
@@ -21,6 +22,10 @@ public class BehaviorKafkaPublisher implements AutoCloseable {
     /** 发送原负载，等待超时属于未知结果，后续允许原事件重发。 */
     public void publish(Pending event) throws Exception {
         if (!destination.topic().equals(event.destination())) throw new IllegalArgumentException("行为事件发送流不匹配");
+        if(destination==BehaviorEventRepository.Destination.LIVE) {
+            var original=codec.validate(event);
+            com.recsys.common.personal.PersonalStreams.checkLive(topic,original.behavior().exposureId());
+        }
         producer.send(new ProducerRecord<>(topic, event.key(), event.payload())).get(6, TimeUnit.SECONDS);
     }
 

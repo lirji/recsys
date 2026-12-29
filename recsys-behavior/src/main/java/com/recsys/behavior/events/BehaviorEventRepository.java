@@ -53,6 +53,9 @@ public class BehaviorEventRepository {
     private final javax.sql.DataSource dataSource;
     /** 是否新业务行决定指标；重复修复也成功，但不能重复计业务。 */
     public enum Acceptance { INSERTED, DUPLICATE, COLLISION }
+    /** 已核权点击与旧公开入口使用独立的曝光号空间，原曝光号保留在资格表。 */
+    public static final String PERSONAL_PREFIX=com.recsys.common.personal.PersonalStreams.PREFIX;
+    public record PersonalCapture(long behaviorId,String eventId) {}
     /** 两个逻辑流独立排空，不接收任意目标。 */
     public enum Destination {
         LIVE(LegacyBehaviorAccepted.LIVE_TOPIC), HISTORY(LegacyBehaviorAccepted.HISTORY_TOPIC);
@@ -125,6 +128,23 @@ public class BehaviorEventRepository {
             }
             return Acceptance.DUPLICATE;
         });
+    }
+
+    /** 在已经持有资格锁的同源事务内创建唯一点击及原有 LIVE 事件，不使用旧入口的独立事务。 */
+    public PersonalCapture capturePersonalInTransaction(com.recsys.common.personal.PersonalProof proof,long clickedAt) {
+        if(!org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()
+                || !org.springframework.transaction.support.TransactionSynchronizationManager.hasResource(dataSource)
+                || !proof.measure() || clickedAt<proof.issuedMs() || clickedAt>=proof.expiresMs()) {
+            throw new IllegalStateException("受权点击缺少同源事务或有效资格");
+        }
+        String key=com.recsys.common.personal.PersonalStreams.exposure(proof);
+        Long id=behavior.insertReturning(new BehaviorWrite(proof.userId(),proof.itemId(),"CLICK",0d,
+                proof.scene().toLowerCase(java.util.Locale.ROOT),proof.bucket(),key,new Timestamp(clickedAt)));
+        if(id==null) throw new IllegalStateException("原点击归属与资格不一致");
+        capture(id,Origin.BEHAVIOR_POST,"ONLINE_ACCEPT",clickedAt);
+        var event=mapper.existing(id);
+        if(event==null || !"READY".equals(event.status())) throw new IllegalStateException("点击待发义务未能建立");
+        return new PersonalCapture(id,event.eventId());
     }
 
     /** 历史清单复用原捕获实现；必须加入同源现有事务，不能另开事务提前提交Outbox。 */

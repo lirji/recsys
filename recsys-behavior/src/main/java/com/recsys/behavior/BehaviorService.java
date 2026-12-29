@@ -62,6 +62,10 @@ public class BehaviorService {
     @Value("${recsys.behavior.use-kafka:false}")
     private boolean useKafka;
 
+    /** 本人试点实例与普通行为库分离，禁止旧接口绕过资格核验生成 LIVE 义务。 */
+    @Value("${recsys.personal.enabled:false}")
+    private boolean personalOnly;
+
     @Value("${recsys.behavior.topic:behavior-events}")
     private String topic;
 
@@ -82,7 +86,14 @@ public class BehaviorService {
 
     /** 接收一条行为事件:点击类行为使用服务端接收时间，并用服务端曝光归因后落地。 */
     public void record(BehaviorEvent raw) {
-        BehaviorEvent ev = resolveExposureBucket(normalize(raw));
+        if(personalOnly) throw com.recsys.platform.web.PersonalRequests.denied();
+        var normalized=normalize(raw);
+        // 公开旧入口不得抢占本人资格的唯一键，身份和政策必须走受权回执服务核验。
+        if(normalized.exposureId()!=null && normalized.exposureId().startsWith(
+                com.recsys.behavior.events.BehaviorEventRepository.PERSONAL_PREFIX)) {
+            throw new com.recsys.common.error.PublicErrorException(com.recsys.common.error.ErrorCode.VALIDATION_FAILED);
+        }
+        BehaviorEvent ev = resolveExposureBucket(normalized);
         if (reliableCapture!=null) {
             var accepted=reliableCapture.accept(ev);
             if (accepted==com.recsys.behavior.events.BehaviorEventRepository.Acceptance.INSERTED) recordClickMetric(ev);

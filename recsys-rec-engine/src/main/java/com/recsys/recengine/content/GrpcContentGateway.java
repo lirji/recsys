@@ -39,6 +39,11 @@ public class GrpcContentGateway implements ContentGateway {
     @Retry(name = "content-grpc", fallbackMethod = "findByIdsFallback")
     @CircuitBreaker(name = "content-grpc")
     public Map<Long, Item> findByIds(List<Long> itemIds) {
+        return requiredItems(itemIds);
+    }
+
+    /** 受限读失败直接终止，不返回伪造的空数据。 */
+    @Override public Map<Long,Item> requiredItems(List<Long> itemIds) {
         if (itemIds == null || itemIds.isEmpty()) {
             return Map.of();
         }

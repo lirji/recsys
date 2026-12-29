@@ -29,13 +29,41 @@ class NaturalCandidatesTest {
     ExperimentService experiments=mock(ExperimentService.class);
     RerankRouter reranks=mock(RerankRouter.class);
     RecommendOrchestrator orchestrator;
+    ContentGateway content=mock(ContentGateway.class);
+    SeenItemsFilter seen=mock(SeenItemsFilter.class);
+    ShadowRankRunner shadow=mock(ShadowRankRunner.class);
     RecommendRequest request=new RecommendRequest(1,3,"feed");
     @BeforeEach void setup() {
         var trace=mock(TraceIds.class);when(trace.current()).thenReturn("trace");
-        orchestrator=new RecommendOrchestrator(recall,ranks,pre,mock(ShadowRankRunner.class),mock(ContentGateway.class),cache,new RecEngineProperties(),
-                experiments,reranks,exposures,mock(ColdStartDetector.class),mock(SeenItemsFilter.class),mock(QueryUnderstandingService.class),
+        orchestrator=new RecommendOrchestrator(recall,ranks,pre,shadow,content,cache,new RecEngineProperties(),
+                experiments,reranks,exposures,mock(ColdStartDetector.class),seen,mock(QueryUnderstandingService.class),
                 mock(PersonalizationScorer.class),mock(RecScoreCalibrator.class),mock(FtrlScorer.class),mock(BanditScorer.class),mock(DynamicTuningService.class),trace,new SimpleMeterRegistry());
     }
+    @Test void personalHardRestrictionsPrecedeSeenFallbackAndStayOutOfLegacy() {
+        var blocked=new com.recsys.common.personal.Preferences.Rule(UUID.randomUUID(),
+                com.recsys.common.personal.Preferences.Kind.BLOCK_ITEM,"2",0,null,1);
+        var prefs=new com.recsys.common.personal.Preferences.Snapshot(1,1,true,true,false,List.of(blocked));
+        var personal=new com.recsys.recengine.personal.PersonalRanking(prefs,ids->Set.of(1L,2L));
+        when(experiments.freeze("v1")).thenReturn(experiments);
+        when(experiments.pinnedVersion()).thenReturn("v1");
+        when(experiments.assign(1,"feed")).thenReturn(new ExperimentDecision());
+        when(seen.seenItems(1)).thenReturn(Set.of(1L,2L,3L));
+        when(recall.recall(any())).thenReturn(List.of(new RecallItem(1,1,RecallChannel.HOT),
+                new RecallItem(2,1,RecallChannel.HOT),new RecallItem(3,1,RecallChannel.HOT)));
+        when(pre.preRank(eq(1L),eq(List.of(1L)),anyMap(),eq("feed"))).thenReturn(List.of(1L));
+        when(content.requiredItems(List.of(1L))).thenReturn(Map.of(1L,new com.recsys.content.Item(1,"A","Action",List.of(),"",1)));
+        var decision=new RankRouter.Decision(List.of(new RankedItem(1,.5,Map.of())),"onnx","rule","not_ready","b1");
+        when(ranks.rankWithEvidence(1,List.of(1L),"feed",null)).thenReturn(decision);
+        when(reranks.rerank(anyString(),anyList(),any())).thenReturn(List.of(new RecommendItem(1,.5,List.of("HOT"),"reason")));
+        var candidates=orchestrator.personalCandidates(request,"v1",personal);
+        assertEquals("v1",candidates.version());
+        assertEquals(decision,candidates.scoring());
+        assertEquals(List.of(1L),candidates.response().items().stream().map(RecommendItem::itemId).toList());
+        var none=new com.recsys.recengine.personal.PersonalRanking(prefs,ids->Set.of(2L));
+        assertTrue(orchestrator.personalCandidates(request,"v1",none).response().items().isEmpty());
+        verifyNoInteractions(cache,exposures,shadow);
+    }
+
     @Test void cachedCandidatesDropOldExposureIdentityWithoutLegacySideEffects() {
         var response=new RecommendResponse(1,"feed",List.of(new RecommendItem(1,.5,List.of("HOT"),"reason","old")),"old-trace");
         when(cache.get(new RecCache.Scope(1,"feed",3,null))).thenReturn(new RecCache.CacheEntry(response.items(),"rank:original"));

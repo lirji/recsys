@@ -60,7 +60,12 @@ public final class Preferences {
         }
         /** 对外意图只含调用者可提交的字段，重放不依赖重新读取已过期的内容。 */
         public String intent() {
-            return PersonalIdentity.reference("preference",Long.toString(expectedVersion),kind.name(),
+            return intent(expectedVersion,kind,deliveryId,itemId,ruleId);
+        }
+
+        /** 回查未明结果时不需要再次提取已过期或已屏蔽的物品。 */
+        public static String intent(long version,Kind kind,UUID deliveryId,Long itemId,UUID ruleId) {
+            return PersonalIdentity.reference("preference",Long.toString(version),kind.name(),
                     Objects.toString(deliveryId),Objects.toString(itemId),Objects.toString(ruleId));
         }
     }

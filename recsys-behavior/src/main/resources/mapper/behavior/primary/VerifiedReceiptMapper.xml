@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.recsys.behavior.persistence.mapper.primary.VerifiedReceiptMapper">
+    <select id="now" resultType="long" useCache="false" flushCache="true">
+        SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint
+    </select>
+    <insert id="reserve">
+        INSERT INTO personal_receipt_v1.exposure(scope,subject,source,user_id,operation_id,delivery_id,exposure_id,receipt_ref,
+                item_id,position,scene,traffic,policy_version,ratio,duration_ms,issued_ms,expires_ms,bucket,
+                experiment_version,requested,served,reason,artifact,digest)
+        VALUES (#{proof.person.scope},#{proof.person.subject},#{proof.person.source},#{proof.userId},#{proof.operationId},
+                #{proof.deliveryId},#{proof.exposureId},#{proof.receiptRef},#{proof.itemId},#{proof.position},#{proof.scene},
+                #{proof.traffic},#{proof.policy.version},#{proof.policy.minRatioBps},#{proof.policy.minDurationMs},
+                #{proof.issuedMs},#{proof.expiresMs},#{proof.bucket},#{proof.experimentVersion},#{proof.requested},
+                #{proof.served},#{proof.reason},#{proof.artifact},#{digest})
+        ON CONFLICT (scope,exposure_id) DO NOTHING
+    </insert>
+    <select id="lock" resultType="string" useCache="false" flushCache="true" timeout="3">
+        SELECT digest FROM personal_receipt_v1.exposure
+        WHERE scope=#{scope} AND exposure_id=#{exposure}::uuid FOR UPDATE
+    </select>
+    <select id="outcome" resultType="com.recsys.behavior.persistence.mapper.primary.VerifiedReceiptMapper$Outcome" useCache="false" flushCache="true">
+        SELECT c.command_id::text,c.receipt_id::text,c.exposure_id::text,e.receipt_ref::text,e.policy_version,c.kind,
+               c.intent,c.rejection,f.accepted_ms,e.expires_ms,e.digest
+          FROM personal_receipt_v1.command c JOIN personal_receipt_v1.exposure e USING(scope,subject,source,exposure_id)
+          LEFT JOIN personal_receipt_v1.fact f ON f.scope=c.scope AND f.exposure_id=c.exposure_id AND f.kind=c.kind
+         WHERE c.scope=#{p.scope} AND c.subject=#{p.subject} AND c.source=#{p.source} AND c.command_id=#{command}::uuid
+    </select>
+    <insert id="submit">
+        INSERT INTO personal_receipt_v1.command(scope,subject,source,command_id,receipt_id,exposure_id,kind,intent,ratio,
+                     duration_ms,focused,visible,received_ms,rejection)
+        VALUES (#{p.scope},#{p.subject},#{p.source},#{commandId}::uuid,#{receiptId}::uuid,#{exposureId}::uuid,
+                #{kind},#{intent},#{ratio},#{duration},#{focused},#{visible},#{now},#{rejection})
+        ON CONFLICT(scope,subject,command_id) DO NOTHING
+    </insert>
+    <select id="fact" resultType="com.recsys.behavior.persistence.mapper.primary.VerifiedReceiptMapper$Fact" useCache="false">
+        SELECT scope,exposure_id::text,kind,receipt_id::text,observed_ms,accepted_ms,behavior_id,event_id
+          FROM personal_receipt_v1.fact WHERE scope=#{scope} AND exposure_id=#{exposure}::uuid AND kind=#{kind}
+    </select>
+    <insert id="insert">
+        INSERT INTO personal_receipt_v1.fact(scope,exposure_id,kind,receipt_id,observed_ms,accepted_ms,behavior_id,event_id)
+        VALUES(#{scope},#{exposureId}::uuid,#{kind},#{receiptId}::uuid,#{observedMs},#{acceptedMs},#{behaviorId},#{eventId})
+    </insert>
+    <update id="acceptClick">
+        UPDATE personal_receipt_v1.fact SET accepted_ms=#{acceptedMs},behavior_id=#{behaviorId},event_id=#{eventId}
+         WHERE scope=#{scope} AND exposure_id=#{exposureId}::uuid AND kind='CLICK' AND receipt_id=#{receiptId}::uuid
+           AND accepted_ms IS NULL
+    </update>
+    <insert id="emit">
+        INSERT INTO personal_receipt_v1.outbox(event_id,scope,traffic,aggregate_id,kind,payload,digest)
+        VALUES(#{eventId}::uuid,#{scope},#{traffic},#{aggregateId}::uuid,#{kind},#{payload},
+                encode(sha256(convert_to(#{payload},'UTF8')),'hex'))
+    </insert>
+    <insert id="audit">
+        INSERT INTO personal_receipt_v1.access_log(scope,subject,source,command_id,operation)
+        VALUES(#{p.scope},#{p.subject},#{p.source},#{id}::uuid,#{op})
+    </insert>
+</mapper>

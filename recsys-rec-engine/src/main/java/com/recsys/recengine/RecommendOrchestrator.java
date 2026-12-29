@@ -1,5 +1,6 @@
 package com.recsys.recengine;
 
+import com.recsys.recengine.personal.PersonalRanking;
 import com.recsys.common.dto.RecommendExplain;
 import com.recsys.common.dto.RecommendItem;
 import com.recsys.common.dto.RecommendRequest;
@@ -189,8 +190,18 @@ public class RecommendOrchestrator {
         return compute(req, false, null, false);
     }
 
-    /** 分桶随候选返回，交付 owner 冻结后不重新分桶；尚无可靠实际模型 lineage。 */
-    public record NaturalCandidates(RecommendResponse response, String bucket) {}
+    /** 受权交付在同一计算内携带实际排序证据，旧测试交付继续允许无证据的二参构造。 */
+    public record NaturalCandidates(RecommendResponse response, String bucket, String version, RankRouter.Decision scoring) {
+        public NaturalCandidates(RecommendResponse response,String bucket) { this(response,bucket,null,null); }
+    }
+
+    /** 本人请求必须指定从版本权威读取的版本，旁路旧缓存、曝光写入和影子任务。 */
+    public NaturalCandidates personalCandidates(RecommendRequest req,String version,PersonalRanking personal) {
+        if(version==null || version.isBlank() || personal==null || personal.preferences().userId()!=req.userId()) {
+            throw new IllegalArgumentException("本人候选缺少版本或授权");
+        }
+        return compute(req,false,null,false,version,personal);
+    }
 
     /** 混排续办使用已持久化的分桶版本。 */
     public NaturalCandidates naturalCandidates(RecommendRequest req,String version) {
@@ -202,9 +213,15 @@ public class RecommendOrchestrator {
     }
 
     private NaturalCandidates compute(RecommendRequest req,boolean explain,StrategyOverride override,boolean legacyExposure,String version) {
+        return compute(req,explain,override,legacyExposure,version,null);
+    }
+
+    private NaturalCandidates compute(RecommendRequest req,boolean explain,StrategyOverride override,boolean legacyExposure,
+                                      String version,PersonalRanking personal) {
         var frozen=experimentService.freeze(version);
         if(frozen==null) frozen=experimentService;
         String cacheVersion=frozen.pinnedVersion();
+        if(personal!=null && !version.equals(cacheVersion)) throw new IllegalStateException("本人交付实验版本不符");
         // traceId 取 OTel 当前 span 的 traceId(与结构化日志 %X{traceId} / Tempo 一致),前端可据此在 Tempo 钻取链路;
         // 无活动 span 时回退短 UUID。见 TraceIds。
         String traceId = traceIds.current();
@@ -225,7 +242,7 @@ public class RecommendOrchestrator {
             // 查询、策略对比和解释既不能借用普通结果，也不能回写。版本只取本次冻结值。
             boolean capture = legacyExposure && !req.hasQuery() && !explain && override == null
                     && rankRouter.evidenceEnabled();
-            RecCache.Scope scope = (!isolatedInputs || snapshotNamespace != null) && !capture && !req.hasQuery() && !explain && override == null
+            RecCache.Scope scope = personal==null && (!isolatedInputs || snapshotNamespace != null) && !capture && !req.hasQuery() && !explain && override == null
                     && props.getCache().accepts(req.size(), req.scene())
                     ? new RecCache.Scope(req.userId(), req.scene(), req.size(), cacheVersion) : null;
             Set<Long> checkedSeen = null;
@@ -295,7 +312,7 @@ public class RecommendOrchestrator {
                 recallParams = buildRecallParams(sq);
                 queryTerms = sq.terms();
                 channels = withQueryChannels(channels);
-                log.debug("query 驱动召回 user={} q=[{}] intents={} channels={}",
+                if(personal==null) log.debug("query 驱动召回 user={} q=[{}] intents={} channels={}",
                         req.userId(), sq.normalized(), sq.intents(), channels);
             }
 
@@ -304,10 +321,14 @@ public class RecommendOrchestrator {
                     req.userId(), Math.max(req.size() * 20, 200), req.scene(), channels, recallParams,
                     queryTerms, recallExplain, null));
             if (measured) servingWindow.recall(recallExplain,recalled);
+            if(personal!=null && !recalled.isEmpty()) {
+                Set<Long> permitted=personal.eligible(recalled.stream().map(RecallItem::itemId).toList());
+                recalled=recalled.stream().filter(r->permitted.contains(r.itemId())).toList();
+            }
             if (recalled.isEmpty()) {
                 meterRegistry.counter("recsys.recommend.empty", "stage", "recall").increment();
                 outcome = "empty";
-                return new NaturalCandidates(new RecommendResponse(req.userId(), req.scene(), List.of(), traceId), bucketTag);
+                return new NaturalCandidates(new RecommendResponse(req.userId(), req.scene(), List.of(), traceId), bucketTag,cacheVersion,null);
             }
 
             // 已看过滤:剔除用户已正反馈过的物品。冷启动用户行为本就 < 阈值,过滤是空操作。
@@ -344,13 +365,14 @@ public class RecommendOrchestrator {
             }
 
             // 4. 排序(按实验选中的策略;null 回落全局配置)
-            RankRouter.Decision scoring = capture || measured ? rankRouter.rankWithEvidence(
+            boolean needEvidence=capture || measured || personal!=null;
+            RankRouter.Decision scoring = needEvidence ? rankRouter.rankWithEvidence(
                     req.userId(), candidateIds, req.scene(), decision.rankStrategy()) : null;
-            List<RankedItem> ranked = capture || measured ? scoring.items() : rankRouter.rank(
+            List<RankedItem> ranked = needEvidence ? scoring.items() : rankRouter.rank(
                     req.userId(), candidateIds, req.scene(), decision.rankStrategy());
             if (measured) servingWindow.rank(scoring);
             // 4b. 影子流量(P5):按比例异步用影子策略再排一次,只对比打点、不影响返回(零风险灰度评估)
-            shadowRankRunner.maybeShadow(req.userId(), candidateIds, req.scene(),
+            if(personal==null) shadowRankRunner.maybeShadow(req.userId(), candidateIds, req.scene(),
                     decision.rankStrategy(), ranked);
 
             // 5. 融合召回分 + 排序分(归一化召回分,权重可由 rank 层实验覆盖)。
@@ -433,7 +455,8 @@ public class RecommendOrchestrator {
                 rerankStrategy = decision.rerankStrategy();
             }
             List<Long> fusedIds = fused.stream().map(RerankCandidate::itemId).toList();
-            Map<Long, Item> itemMap = contentGateway.findByIds(fusedIds);
+            Map<Long, Item> itemMap = personal==null?contentGateway.findByIds(fusedIds):contentGateway.requiredItems(fusedIds);
+            if(personal!=null) fused=personal.apply(fused,itemMap);
             // 先限制交付集合，避免解释、曝光和实际返回条数不一致。
             List<RecommendItem> rankedItems = rerankRouter.rerank(
                     rerankStrategy, fused, new RerankInput(req.size(), recallChannel, itemMap, rerankParams));
@@ -460,10 +483,11 @@ public class RecommendOrchestrator {
             if (legacyExposure && scope != null && full) recCache.put(scope, items, bucketTag);
             log.debug("推荐完成 user={} cold={} bucket=[{}] trace={} items={}",
                     req.userId(), cold, bucketTag, traceId, items.size());
-            return new NaturalCandidates(resp, bucketTag);
+            return new NaturalCandidates(resp,bucketTag,cacheVersion,personal==null?null:scoring);
         } catch (Exception e) {
             outcome = "error";
-            log.error("推荐失败 user={} trace={}: {}", req.userId(), traceId, e.getMessage(), e);
+            if(personal==null) log.error("推荐失败 user={} trace={}: {}", req.userId(), traceId, e.getMessage(), e);
+            else log.warn("本人候选计算失败 trace={} type={}",traceId,e.getClass().getSimpleName());
             // 新持久化交付不能把依赖未知固化成成功空结果；旧 API 兼容期保留原降级。
             if (!legacyExposure) throw new IllegalStateException("自然候选计算失败", e);
             return new NaturalCandidates(new RecommendResponse(req.userId(), req.scene(), List.of(), traceId), "");

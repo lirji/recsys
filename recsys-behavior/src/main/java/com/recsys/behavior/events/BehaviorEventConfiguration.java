@@ -2,6 +2,7 @@ package com.recsys.behavior.events;
 
 import com.recsys.behavior.events.BehaviorEventRepository.Destination;
 import com.recsys.common.behavior.LegacyBehaviorAccepted;
+import com.recsys.common.personal.PersonalStreams;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.apache.kafka.clients.producer.ProducerConfig;
 import org.apache.kafka.common.serialization.StringSerializer;
@@ -43,7 +44,13 @@ public class BehaviorEventConfiguration {
         if (p.enabled() && old) throw new IllegalArgumentException("可靠行为模式不能同时开启旧发布");
         String topic=env.getProperty("recsys.behavior.topic","behavior-events");
         if (old && (reserved(topic,LegacyBehaviorAccepted.LIVE_TOPIC) || reserved(topic,LegacyBehaviorAccepted.HISTORY_TOPIC)
+                || reserved(topic,PersonalStreams.SESSION) || reserved(topic,PersonalStreams.VISIBLE)
                 || reserved(topic,"natural-impression-accepted-v1"))) throw new IllegalArgumentException("旧格式不能投递保留事件流");
+        if(env.getProperty("recsys.personal.enabled",Boolean.class,false) && (p.captureEnabled() || p.relayEnabled())) {
+            String traffic=PersonalStreams.traffic(env.getProperty("recsys.personal.verified",Boolean.class,false));
+            String expected=PersonalStreams.topic(LegacyBehaviorAccepted.LIVE_TOPIC,traffic,env.getProperty("recsys.integration.scope"));
+            if(!expected.equals(p.topic())) throw new IllegalArgumentException("本人试点须使用独占行为源库与 LIVE 主题");
+        }
         return new CheckedMode(p.enabled());
     }
     private static boolean reserved(String topic,String logical) { return topic.equals(logical) || topic.startsWith(logical+"."); }
@@ -75,7 +82,7 @@ public class BehaviorEventConfiguration {
         }
     }
     /** 保留 TLS/SASL 等受控连接属性，覆盖不能被降低的可靠性与资源上限。 */
-    static Map<String, Object> producerProperties(Environment environment) {
+    public static Map<String, Object> producerProperties(Environment environment) {
         var kafka = Binder.get(environment).bind("spring.kafka", KafkaProperties.class).orElseGet(KafkaProperties::new);
         var properties = new HashMap<String, Object>(kafka.buildProducerProperties(null));
         properties.remove(ProducerConfig.TRANSACTIONAL_ID_CONFIG);

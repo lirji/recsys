@@ -1,0 +1,75 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.recsys.recengine.persistence.mapper.primary.PersonalDeliveryMapper">
+    <select id="policy" resultType="com.recsys.recengine.persistence.mapper.primary.PersonalDeliveryMapper$Policy" useCache="false">
+        SELECT version,traffic,ratio,duration_ms,ttl_ms,allow_search,revoked
+          FROM personal_delivery_v1.policy WHERE scope=#{p.scope} AND source=#{p.source}
+        <choose><when test="version!=null">AND version=#{version}</when><otherwise>AND active</otherwise></choose>
+    </select>
+    <select id="allowed" resultType="long" useCache="false" timeout="3">
+        SELECT item_id FROM personal_delivery_v1.content_grant WHERE scope=#{p.scope} AND source=#{p.source}
+         AND enabled AND valid_until>statement_timestamp() AND item_id IN
+         <foreach item="id" collection="ids" open="(" close=")" separator=",">#{id}</foreach>
+    </select>
+    <select id="now" resultType="long" useCache="false">SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint</select>
+    <insert id="start">
+        INSERT INTO personal_delivery_v1.delivery(scope,subject,source,user_id,operation_id,delivery_id,intent,
+                        scene,size,session_ref,device,policy_version,experiment_version,state)
+        SELECT #{owner.person.scope},#{owner.person.subject},#{owner.person.source},#{owner.userId},
+               #{operation}::uuid,#{delivery}::uuid,#{intent},#{scene},#{size},#{session}::uuid,#{device},#{policy},#{experiment},'READY'
+          FROM personal_delivery_v1.policy WHERE scope=#{owner.person.scope} AND source=#{owner.person.source}
+           AND version=#{policy} AND active AND NOT revoked
+        ON CONFLICT (scope,subject,operation_id) DO NOTHING
+    </insert>
+    <sql id="byOwner">
+        SELECT d.operation_id::text,d.delivery_id::text,d.intent,d.scene,d.size,d.session_ref::text,d.device,
+               d.policy_version,d.experiment_version,d.state,d.fence,
+               coalesce(d.lease_until&lt;=clock_timestamp(),false) AS expired,
+               d.bucket,d.requested,d.served,d.reason,d.artifact,d.preference_version,d.issued_ms,d.expires_ms,d.slots
+          FROM personal_delivery_v1.delivery d
+         WHERE d.scope=#{o.person.scope} AND d.subject=#{o.person.subject} AND d.source=#{o.person.source} AND d.user_id=#{o.userId}
+          AND (d.session_ref IS NULL OR d.device=#{o.person.device})
+    </sql>
+    <select id="operation" resultType="com.recsys.recengine.persistence.mapper.primary.PersonalDeliveryMapper$Operation" useCache="false">
+        <include refid="byOwner"/> AND d.operation_id=#{id}::uuid
+    </select>
+    <select id="delivery" resultType="com.recsys.recengine.persistence.mapper.primary.PersonalDeliveryMapper$Operation" useCache="false">
+        <include refid="byOwner"/> AND d.delivery_id=#{id}::uuid AND d.state='COMPLETE'
+    </select>
+    <select id="proof" resultType="com.recsys.recengine.persistence.mapper.primary.PersonalDeliveryMapper$Operation" useCache="false">
+        <include refid="byOwner"/> AND d.state='COMPLETE' AND EXISTS(
+            SELECT 1 FROM personal_delivery_v1.delivery_snapshot s WHERE s.scope=d.scope AND s.delivery_id=d.delivery_id
+            AND s.exposure_id=#{exposure}::uuid AND s.receipt_ref=#{ref}::uuid)
+    </select>
+    <select id="items" resultType="com.recsys.recengine.persistence.mapper.primary.PersonalDeliveryMapper$Entry" useCache="false">
+        SELECT item_id,position,exposure_id::text,receipt_ref::text,category,content_sha,
+               reason_ref::text,reason_code,template
+          FROM personal_delivery_v1.delivery_snapshot WHERE scope=#{scope} AND delivery_id=#{id}::uuid ORDER BY position
+    </select>
+    <update id="claim">
+        UPDATE personal_delivery_v1.delivery SET state='RUNNING',fence=fence+1,lease_until=clock_timestamp()+interval '30 seconds'
+         WHERE delivery_id=#{id}::uuid AND fence=#{fence} AND (state='READY' OR (state='RUNNING' AND lease_until&lt;=clock_timestamp()))
+    </update>
+    <update id="release">
+        UPDATE personal_delivery_v1.delivery SET state='READY',lease_until=NULL
+         WHERE delivery_id=#{id}::uuid AND state='RUNNING' AND fence=#{fence}
+    </update>
+    <update id="freeze">
+        UPDATE personal_delivery_v1.delivery d SET state='COMPLETE',lease_until=NULL,bucket=#{bucket},requested=#{requested},
+               served=#{served},reason=#{reason},artifact=#{artifact},preference_version=#{preferenceVersion},
+               issued_ms=#{issuedMs},expires_ms=#{expiresMs},slots=#{slots}
+         WHERE d.delivery_id=#{deliveryId}::uuid AND d.state='RUNNING' AND d.fence=#{fence} AND d.lease_until>clock_timestamp()
+           AND EXISTS(SELECT 1 FROM personal_delivery_v1.policy p WHERE p.scope=d.scope AND p.source=d.source
+                   AND p.version=d.policy_version AND NOT p.revoked)
+    </update>
+    <insert id="slot">
+        INSERT INTO personal_delivery_v1.delivery_snapshot(scope,delivery_id,item_id,position,exposure_id,receipt_ref,
+                  category,content_sha,reason_ref,reason_code,template)
+        VALUES (#{scope},#{id}::uuid,#{r.itemId},#{r.position},#{r.exposureId}::uuid,#{r.receiptRef}::uuid,
+                #{r.category},#{r.contentSha},#{r.reasonRef}::uuid,#{r.reasonCode},#{r.template})
+    </insert>
+    <insert id="audit">
+        INSERT INTO personal_delivery_v1.access_log(scope,source,subject,operation,ref)
+        VALUES(#{p.scope},#{p.source},#{p.subject},#{op},#{ref}::uuid)
+    </insert>
+</mapper>

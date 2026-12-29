@@ -15,4 +15,7 @@ public interface ContentGateway {
 
     /** 批量取物品详情(id→Item;缺失的 id 不在 map 中),供展示 hydrate。 */
     Map<Long, Item> findByIds(List<Long> itemIds);
+
+    /** 受权交付不允许把依赖故障解释为物品已下架。远端实现必须绕过旧展示兜底。 */
+    default Map<Long,Item> requiredItems(List<Long> ids) { return findByIds(ids); }
 }

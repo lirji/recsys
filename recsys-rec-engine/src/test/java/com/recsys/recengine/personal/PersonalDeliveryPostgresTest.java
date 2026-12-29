@@ -1,0 +1,230 @@
+package com.recsys.recengine.personal;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.recsys.common.dto.RecommendItem;
+import com.recsys.common.dto.RecommendResponse;
+import com.recsys.common.personal.PersonalIdentity;
+import com.recsys.common.personal.PersonalProof;
+import com.recsys.common.personal.Preferences.*;
+import com.recsys.content.Item;
+import com.recsys.persistence.spring.SpringSqlSessions;
+import com.recsys.platform.security.AuthProperties;
+import com.recsys.platform.security.PersonalAccess;
+import com.recsys.platform.web.GlobalExceptionHandler;
+import com.recsys.platform.web.PublicHttpException;
+import com.recsys.rank.RankRouter;
+import com.recsys.recengine.RecommendOrchestrator;
+import com.recsys.recengine.content.ContentGateway;
+import com.recsys.recengine.experiment.ExperimentService;
+import com.recsys.recengine.rerank.RerankCandidate;
+import com.recsys.user.PreferenceService;
+import com.recsys.user.persistence.mapper.PreferenceMapper;
+import org.junit.jupiter.api.*;
+import org.mybatis.spring.SqlSessionTemplate;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.testcontainers.containers.PostgreSQLContainer;
+import org.testcontainers.junit.jupiter.*;
+
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.assertj.core.api.Assertions.*;
+import static org.mockito.Mockito.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
+
+@Testcontainers
+class PersonalDeliveryPostgresTest {
+    @Container static final PostgreSQLContainer<?> PG=new PostgreSQLContainer<>("postgres:16-alpine");
+    private static final PersonalIdentity PERSON=PersonalIdentity.fromClaims("test","issuer","org","a","client",null);
+    private static final PersonalIdentity OTHER=PersonalIdentity.fromClaims("test","issuer","org","b","client",null);
+    private static final String PATH="/api/me/";
+    private final UUID id=UUID.randomUUID();
+    private final VerifiedNaturalDeliveryService.Request req=new VerifiedNaturalDeliveryService.Request(id,"FEED",2,null);
+    private final RecommendOrchestrator rank=mock(RecommendOrchestrator.class);
+    private final ExperimentService experiment=mock(ExperimentService.class);
+    private final ContentGateway content=mock(ContentGateway.class);
+    private final AtomicInteger computes=new AtomicInteger();
+    private final Map<Long,Item> items=new HashMap<>();
+    private final ObjectMapper json=new ObjectMapper();
+    private JdbcTemplate db;
+    private PreferenceService users;
+    private PersonalDeliveryStore store;
+    private VerifiedNaturalDeliveryService service;
+    private MockMvc http;
+
+    @BeforeEach void init() throws Exception {
+        var ds=new DriverManagerDataSource(PG.getJdbcUrl(),PG.getUsername(),PG.getPassword());
+        db=new JdbcTemplate(ds);
+        db.execute("DROP SCHEMA IF EXISTS personal_delivery_v1 CASCADE");
+        db.execute("DROP SCHEMA IF EXISTS preferences_v1 CASCADE");
+        db.execute("CREATE TABLE IF NOT EXISTS app_user(user_id bigint PRIMARY KEY)");
+        db.execute("INSERT INTO app_user VALUES(1),(2) ON CONFLICT DO NOTHING");
+        for(String path:List.of("db/preferences/V001__preference.sql","db/personal-delivery/V001__personal_delivery.sql")) {
+            db.execute(new ClassPathResource(path).getContentAsString(StandardCharsets.UTF_8));
+        }
+        var session=new SqlSessionTemplate(SpringSqlSessions.create(ds,"classpath*:mapper/*/primary/**/*.xml"));
+        users=new PreferenceService(session.getMapper(PreferenceMapper.class),ds,"test",true);
+        store=new PersonalDeliveryStore(session);
+        for(var p:List.of(PERSON,OTHER)) db.update("""
+                INSERT INTO preferences_v1.preference_head(scope,subject,source,user_id,approval,enabled,write_rules,measure,
+                           valid_until,soft_ttl_seconds,block_ttl_seconds,soft_permille)
+                VALUES('test',?,?,?,'approved',true,true,true,now()+interval '1 day',3600,0,500)
+                """,p.subject(),p.source(),p==PERSON?1:2);
+        addPolicy("natural-text-v1",1000);
+        for(long n:List.of(10L,11L)) {
+            items.put(n,new Item(n,"Title "+n,"Comedy",List.of(),"",1));
+            db.update("""
+                    INSERT INTO personal_delivery_v1.content_grant(scope,source,item_id,approval,valid_until,enabled)
+                    VALUES('test',?,?,'approved',now()+interval '1 day',true)
+                    """,PERSON.source(),n);
+        }
+        when(experiment.freeze(null)).thenReturn(experiment);
+        when(experiment.pinnedVersion()).thenReturn("version-1");
+        when(content.requiredItems(anyList())).thenReturn(items);
+        when(rank.personalCandidates(any(),anyString(),any())).thenAnswer(call->result());
+        service=service(true);
+        var properties=new AuthProperties();
+        properties.setInternalSecret(UUID.randomUUID().toString());
+        http=MockMvcBuilders.standaloneSetup(new PersonalDeliveryController(new PersonalAccess(properties,"test"),service,users))
+                .setControllerAdvice(new GlobalExceptionHandler()).build();
+        actor(PERSON);
+    }
+
+    private void addPolicy(String version,int duration) {
+        db.update("""
+                INSERT INTO personal_delivery_v1.policy(scope,source,version,traffic,approval,ratio,duration_ms,ttl_ms,active,allow_search)
+                VALUES('test',?,?,'ISOLATED','test-only',5000,?,300000,true,true)
+                """,PERSON.source(),version,duration);
+    }
+
+    private void actor(PersonalIdentity p) {
+        var auth=UsernamePasswordAuthenticationToken.authenticated(p.subject(),null,List.of(new SimpleGrantedAuthority("ROLE_PERSONAL")));
+        auth.setDetails(p.scene());
+        SecurityContextHolder.getContext().setAuthentication(auth);
+    }
+    @AfterEach void close(){SecurityContextHolder.clearContext();}
+
+    private VerifiedNaturalDeliveryService service(boolean enabled) {
+        return new VerifiedNaturalDeliveryService(store,users,experiment,rank,content,enabled,false);
+    }
+    private RecommendOrchestrator.NaturalCandidates result() {
+        computes.incrementAndGet();
+        return new RecommendOrchestrator.NaturalCandidates(new RecommendResponse(1,"feed",List.of(
+                new RecommendItem(10,.7,List.of("HOT"),"private"),
+                new RecommendItem(11,.5,List.of("I2I"),"private")),"trace"),
+                "rank:trial","version-1",new RankRouter.Decision(List.of(),"onnx","rule","not_ready","build1"));
+    }
+    private static PersonalProof.Request proof(PersonalViews.Item item) {
+        return new PersonalProof.Request(PERSON,UUID.fromString(item.exposureId()),UUID.fromString(item.receiptRef()));
+    }
+
+    @Test void frozenPolicyAfterRotationCrossSubjectAndContentRevocation() {
+        var first=service.issue(PERSON,req);
+        assertThat(first.items()).hasSize(2);
+        assertThat(first.degraded()).isTrue();
+        var ref=proof(first.items().getFirst());
+        var confirmation=service.proof(ref);
+        assertThat(confirmation.policy().minDurationMs()).isEqualTo(1000);
+        assertThat(confirmation.requested()).isEqualTo("onnx");
+        assertThat(confirmation.served()).isEqualTo("rule");
+        assertThat(confirmation.artifact()).isEqualTo("build1");
+        assertThatThrownBy(()->db.execute("UPDATE personal_delivery_v1.policy SET duration_ms=10")).isInstanceOf(RuntimeException.class);
+        db.execute("UPDATE personal_delivery_v1.policy SET active=false");
+        addPolicy("natural-text-v2",2000);
+        assertThat(service.proof(ref)).isEqualTo(confirmation);
+        assertThat(service(false).issue(PERSON,req)).isEqualTo(first);
+        assertThatThrownBy(()->service.proof(new PersonalProof.Request(OTHER,ref.exposureId(),ref.receiptRef())))
+                .isInstanceOf(PublicHttpException.class);
+        assertThatThrownBy(()->service.proof(new PersonalProof.Request(PERSON,ref.exposureId(),UUID.randomUUID())))
+                .isInstanceOf(PublicHttpException.class);
+        assertThatThrownBy(()->service.issue(PERSON,new VerifiedNaturalDeliveryService.Request(id,"FEED",1,null)))
+                .isInstanceOf(PublicHttpException.class);
+        items.put(10L,new Item(10,"Changed","Other",List.of(),"",1));
+        assertThat(service.read(PERSON,id).items()).containsExactly(first.items().getLast());
+        assertThatThrownBy(()->service.proof(ref)).isInstanceOf(PublicHttpException.class);
+        db.execute("UPDATE personal_delivery_v1.content_grant SET enabled=false");
+        assertThat(service.read(PERSON,id).items()).isEmpty();
+        assertThat(computes).hasValue(1);
+    }
+
+    @Test void oneLeaseOnlyAndLostResponseDoesNotRecompute() throws Exception {
+        var entered=new CountDownLatch(1);
+        var finish=new CountDownLatch(1);
+        doAnswer(invocation->{entered.countDown();assertThat(finish.await(8,TimeUnit.SECONDS)).isTrue();return result();})
+                .when(rank).personalCandidates(any(),anyString(),any());
+        try(var executor=Executors.newVirtualThreadPerTaskExecutor()) {
+            var pending=executor.submit(()->service.issue(PERSON,req));
+            try {
+                assertThat(entered.await(5,TimeUnit.SECONDS)).isTrue();
+                assertThat(service.issue(PERSON,req).state()).isEqualTo("PENDING");
+                assertThat(service.read(PERSON,id).items()).isEmpty();
+            } finally { finish.countDown(); }
+            var delivered=pending.get(5,TimeUnit.SECONDS);
+            assertThat(service.issue(PERSON,req)).isEqualTo(delivered);
+            assertThat(computes).hasValue(1);
+        }
+    }
+
+    @Test void failureOnSecondSlotLeavesNoQualifyingRows() {
+        db.execute("ALTER TABLE personal_delivery_v1.delivery_snapshot ADD CONSTRAINT refuse CHECK (position<2)");
+        assertThatThrownBy(()->service.issue(PERSON,req)).isInstanceOf(RuntimeException.class);
+        assertThat(service.read(PERSON,id).state()).isEqualTo("PAUSED");
+        assertThat(db.queryForObject("SELECT count(*) FROM personal_delivery_v1.delivery_snapshot",Long.class)).isZero();
+        db.execute("ALTER TABLE personal_delivery_v1.delivery_snapshot DROP CONSTRAINT refuse");
+        assertThat(service.issue(PERSON,req).items()).hasSize(2);
+        assertThat(db.queryForObject("SELECT fence FROM personal_delivery_v1.delivery",Long.class)).isEqualTo(2);
+        assertThatThrownBy(()->db.execute("UPDATE personal_delivery_v1.delivery SET bucket='forged'")).isInstanceOf(RuntimeException.class);
+        assertThatThrownBy(()->db.execute("UPDATE personal_delivery_v1.delivery_snapshot SET position=3")).isInstanceOf(RuntimeException.class);
+    }
+
+    @Test void routesNeverExposeInternalSignalsAndBlockingAppliesToHistory() throws Exception {
+        String url=PATH+"deliveries/"+id;
+        for(String invalid:List.of("{\"scene\":\"FEED\",\"size\":2,\"actor\":\"other\"}",
+                "{\"scene\":\"FEED\",\"size\":2,\"size\":1}","{\"scene\":\"FEED\",\"size\":2,\"userId\":1}")) {
+            http.perform(put(url).contentType("application/json").content(invalid)).andExpect(status().isBadRequest());
+        }
+        var data=http.perform(put(url).contentType("application/json").content("{\"scene\":\"FEED\",\"size\":2}"))
+                .andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+                .andExpect(jsonPath("$.items.length()").value(2)).andReturn().getResponse().getContentAsString();
+        assertThat(data).doesNotContain("rank:trial","private","version-1","userId","score","served","bucket");
+        var delivery=json.readTree(data).get("deliveryId").asText();
+        var action=PATH+"preference-commands/"+UUID.randomUUID();
+        String block="{\"kind\":\"BLOCK_ITEM\",\"expectedVersion\":\"0\",\"deliveryId\":\""+delivery+"\",\"itemId\":\"10\"}";
+        http.perform(get(PATH+"deliveries/"+delivery+"/reasons/10")).andExpect(jsonPath("$.templateCode").value("TRENDING"));
+        http.perform(get(PATH+"deliveries/"+delivery+"/reasons/11")).andExpect(jsonPath("$.safeLabel").doesNotExist());
+        http.perform(put(action).contentType("application/json").content(block.replace("\"10\"","\"990\"")))
+                .andExpect(status().isNotFound());
+        for(int n=0;n<2;n++) http.perform(put(action).contentType("application/json").content(block))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.revision").value("1"));
+        http.perform(get(url)).andExpect(jsonPath("$.items[0].itemId").value("11")).andExpect(jsonPath("$.items.length()").value(1));
+        http.perform(get(PATH+"deliveries/"+delivery+"/reasons/10")).andExpect(status().isNotFound());
+        http.perform(get(PATH+"preferences?userId=1")).andExpect(status().isBadRequest());
+        http.perform(get(PATH+"preferences")).andExpect(jsonPath("$.items[0].target").value("10"));
+        actor(OTHER);
+        http.perform(get(url)).andExpect(status().isNotFound());
+        http.perform(get(action)).andExpect(status().isNotFound());
+        actor(PERSON);
+        db.update("UPDATE preferences_v1.preference_head SET enabled=false");
+        http.perform(get(url)).andExpect(status().isForbidden());
+        http.perform(get(action)).andExpect(status().isForbidden());
+    }
+
+    @Test void weightsNeverIncreaseNegativeScoresAndPrivateReasonsStayHidden() {
+        var soft=new Rule(UUID.randomUUID(),Kind.LESS_CATEGORY,"Comedy",500,null,1);
+        var model=new PersonalRanking(new Snapshot(1,1,false,false,false,List.of(soft)),Set::copyOf);
+        var ordered=model.apply(List.of(new RerankCandidate(10,-1),new RerankCandidate(11,1)),items);
+        assertThat(ordered).extracting(RerankCandidate::score).containsExactly(.5,-1.5);
+        assertThat(PublicReasonProjector.project(List.of("I2I","U2U"))).isNull();
+        assertThat(PublicReasonProjector.display("wrong","TRENDING")).isNull();
+    }
+}

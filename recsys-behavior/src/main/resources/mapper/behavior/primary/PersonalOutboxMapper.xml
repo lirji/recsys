@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.recsys.behavior.persistence.mapper.primary.PersonalOutboxMapper">
+    <sql id="due">
+        scope=#{scope} AND traffic=#{traffic} AND state IN ('READY','SENDING') AND due_at&lt;=clock_timestamp()
+    </sql>
+    <select id="claim" resultType="com.recsys.behavior.persistence.mapper.primary.PersonalOutboxMapper$Claim"
+            affectData="true" useCache="false" flushCache="true" timeout="3">
+        WITH picked AS (
+            SELECT event_id FROM personal_receipt_v1.outbox
+            WHERE <include refid="due"/> AND attempts&lt;8
+            ORDER BY due_at,event_id LIMIT 1 FOR UPDATE SKIP LOCKED
+        )
+        UPDATE personal_receipt_v1.outbox e SET fence=fence+1,attempts=attempts+1,state='SENDING',
+               due_at=clock_timestamp()+interval '20 seconds'
+          FROM picked WHERE e.event_id=picked.event_id
+        RETURNING e.event_id::text,e.scope,e.traffic,e.aggregate_id::text,e.kind,e.payload,e.digest,e.fence,e.attempts
+    </select>
+    <update id="exhaust" timeout="3">
+        WITH picked AS (
+            SELECT event_id FROM personal_receipt_v1.outbox
+            WHERE <include refid="due"/> AND attempts&gt;=8
+            ORDER BY due_at,event_id LIMIT 20 FOR UPDATE SKIP LOCKED
+        )
+        UPDATE personal_receipt_v1.outbox e SET state='PAUSED'
+          FROM picked WHERE e.event_id=picked.event_id
+    </update>
+    <update id="finish" timeout="3">
+        UPDATE personal_receipt_v1.outbox
+           SET state=#{state},published_at=CASE WHEN #{state}='PUBLISHED' THEN clock_timestamp() END,
+               due_at=clock_timestamp()+least(60,1&lt;&lt;attempts)*interval '1 second'
+         WHERE scope=#{row.scope} AND traffic=#{row.traffic} AND event_id=#{row.eventId}::uuid
+           AND state='SENDING' AND fence=#{row.fence} AND due_at&gt;clock_timestamp()
+    </update>
+</mapper>
