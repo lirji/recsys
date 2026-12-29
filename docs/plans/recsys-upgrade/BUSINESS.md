@@ -96,7 +96,7 @@ java -Dloader.main=com.recsys.ad.SimulationJob -cp recsys-rec-engine/target/recs
 
 在摘要参数后追加 `--distribution` 时，另返回 `distribution`。每次按原匿名单元数有放回抽取整组机会，保留组内事件，重复抽到的组使用不同的频控身份。按原时间顺序重放，重置预算并重新模拟点击和转化。使用原种子派生 400 轮，按升序第 10、200、390 个值报告胜出、覆盖、点击、转化与模拟消耗的经验分位数。此选项要求 至少 2 个不同匿名单元、至多 5000 条输入，单轮扩展超过 10 万条时拒绝。分布同时包含用户构成和行为模拟的波动，样本过小会使区间不稳定。默认单次回放保留原上限与输出字段。
 
-仅支持单位置 CPC 的受限回放。输入资格、竞争摘要和预测值均由批准的快照提供，未模拟真实人群准入、节奏、混排、抽样加权、总体置信区间与多日策略。结果不能外推为真实增量或订单，不接正式计费。管理面受理、运行回执和持久执行器未接入。
+此旧入口只支持单位置 CPC 的受限回放。输入资格、竞争摘要和预测值均由批准的快照提供，未模拟真实人群准入、节奏、混排、抽样加权、总体置信区间与多日策略。结果不能外推为真实增量或订单，不接正式计费。管理面与持久执行器见[隔离模拟](#simulation-runtime)。
 
 <a id="trace-analysis"></a>
 
@@ -138,3 +138,27 @@ java -Dloader.main=com.recsys.ad.SimulationJob -cp recsys-rec-engine/target/recs
 - 分开提交业务受理与关联。签发后先收到转化而尚未可见时等待原资格，最多检查 64 次并受原期限约束。有效可见后才允许按原 CPA 报价结清。已结清资格不会因其他明细重复计费。迟到仅留分析。改价、取消、退货均追加引用原号的业务事实，允许先到后关联。涉及已收费原单进入复核，不能据此直接退款。
 - 管理读数按广告主和时间范围查询，最多 31 天，仅返回脱敏来源、管理引用、业务时间、状态及原因。独立试验的成熟结果另走专用输入，归因事件不自动生成试验标签。
 - `ConversionInboxPostgresTest` 覆盖十个并发请求、两个来源、异号同单、多明细、错主体、证书与组织不符、无触点、先回传、先调整、超窗、关停与故障恢复。受理后制造收费事件写入失败，重启后按原号补办只产生一次扣款。
+
+<a id="simulation-runtime"></a>
+
+## 第 43 项的独立模拟运行
+
+**边界与权限。** 管理服务仅从已生效的 [计划版本](#campaign-projection) 固定广告主、计划、组、广告、受众和时段。目标绑定必须是 CPC。模拟在独立 PostgreSQL 内执行，不连接投放、财务、频控、训练和生产事件流。模拟变更只允许出价、模拟预算、单日频控和随机种子。结果保留运行号、输入摘要和版本，不提供写回投放的操作。
+
+- 在独立库执行 [建表脚本](../../../recsys-offline/src/main/resources/db/ad-simulation/V001__isolated_runs.sql)。每库只登记一个范围。安装者在 `simulation_v1.access_policy` 绑定批准凭据、独立非管理员登录角色 controller、runner、publisher，使用 [授权脚本](../../../recsys-offline/src/main/resources/db/ad-simulation/grants.sql) 授权。接受新运行、执行、读取各有独立开关。管理账号没有轨迹读取权，三个账号都不能修改审批。
+- 各进程只配置自身角色的 `RECSYS_SIMULATION_JDBC_URL、RECSYS_SIMULATION_DB_USER、RECSYS_SIMULATION_DB_PASSWORD` 和相同的 `RECSYS_INTEGRATION_SCOPE`。原文为 [Snapshot](../../../recsys-ad-common/src/main/java/com/recsys/common/ad/pilot/SimulationSpec.java)，含完整的 manifest、rows，所有字段均要出现，缺失的可空值写 null。上限 8 MiB、10,000 个机会、31 日。匿名簇只在本快照内复用，时间升序。模型、特征、校准和受众版本用内容摘要固定。
+- 导入者仅使用已批准文件的绝对路径 `RECSYS_SIMULATION_ARTIFACT` 与独立摘要 `RECSYS_SIMULATION_SHA256`，执行 `--job=ad-simulation --action=IMPORT`。重传只接受同一摘要。安装者另行核实数据来源、归属、版本和窗口，记录 source.approval，显式授权 readable 与 accepting。关闭 accepting 停新任务，保留历史和取消。撤销 readable 时隐藏结果并禁止提交，过期只允许查看已完成历史并标记过期。
+- 广告主服务额外开启 `recsys.ad.pilot.admin、campaigns、simulations`。相对路径 `/api/advertiser/{owner}` 下 GET `/simulations/inputs`、`/simulations`、`/simulations/{id}` 和 `/simulation-commands/{id}`。PUT 最后一条路径以原号提交 START 和 scenario，或新号提交 CANCEL 和 runId。启动号就是运行号。每户最多 4 个在途任务。权限由广告主、范围及 simulation_view、simulation_run 共同决定。
+- 独立执行者运行 `--job=ad-simulation --action=DRAIN` 或用现有受控 XXL-JOB 入口 `recsysAdSimulation` 以空参数领取。一次至多一个任务，租约 30 秒，失联三次封存。计算中检查取消，提交时重查租约、权限、栅栏和有效期。重算使用原始数据与场景，新运行号。回退先停受理，再取消或完成在途，最后停执行器，保留只读历史。
+
+**估计含义。** [纯计算](../../../recsys-offline/src/main/java/com/recsys/offline/SimulationReplay.java) 按匿名用户首次出现的上海日期和受众分层，固定种子无放回抽整簇。按层内总人数除以抽中人数，再除以已知来源纳入概率。按用户簇还原覆盖和频控。仅有胜出、未知来源或缺少必要纳入概率时全量回放现有记录，不作总体扩展，不报告历史总体误差。使用单一信息流第 2 位、实际 GSP 精确计价函数、保守的并列失败、前一自然位去重、账户/计划/组/模拟日预算最小值和按分钟线性释放。提交前按加权点击价检查余量，实际模拟消耗按微元舍入。没有模型分数的比例与回退条数单列。按层内用户簇有放回重抽 200 轮，报告第 5、100、195 个有序值，包含场景行为随机性。历史误差始终按原留出期参数重放。单层样本少、对手不响应、样本权重与预算频控的非线性交互会影响外推，区间不能解释为实际增量收益。
+
+**隔离验证。** 先构建离线 JAR，再执行下面的跨进程验收，需本地 Docker。受控目录、身份、合成输入，真实 PostgreSQL 角色、控制器、最终 JAR 的 IMPORT 和两次 DRAIN。360 次机会、120 人、4 层抽取 60 人，恢复覆盖 120 人、胜出 240、模拟消耗 2.640000 元，已知基线误差为零。第二次领取为空。另测并发同号、跨户、版本替换、停收取消、租约接管与迟到提交、过期和权限撤销。实际业务快照和留出期误差需另验。
+
+```sh
+mvn -B -DuseFilter=true -pl recsys-offline -am package -DskipTests
+export SIMULATION_TEST_JAR="$(find "$PWD/recsys-offline/target" -maxdepth 1 -name 'recsys-offline-*.jar' -print -quit)"
+mvn -B -DuseFilter=true -pl recsys-advertiser,recsys-offline -am test \
+  -Dtest=SimulationWorkerFlowIT,SimulationCatalogPostgresTest,AdSimulationPostgresTest,SimulationReplayTest \
+  -Dsurefire.failIfNoSpecifiedTests=false
+```

@@ -48,6 +48,17 @@ public final class OfflineJobHandler {
         }
     }
 
+    /** 模拟执行只允许空参数领取已经审核的快照，不向调度中心开放导入入口。 */
+    @XxlJob("recsysAdSimulation")
+    public void simulation() {
+        try {
+            require(XxlJobHelper.getJobParam()==null || XxlJobHelper.getJobParam().isBlank());
+            XxlJobHelper.handleSuccess("simulation="+AdSimulationJob.drain());
+        } catch(Exception failure) {
+            XxlJobHelper.handleFail(JobFailures.publicFailure(failure).errorCode().code());
+        }
+    }
+
     /** 单独巡检已到期的最近结论。晋级本身不依赖本次巡检是否及时运行。 */
     @XxlJob("recsysQualityExpiry")
     public void expire() {

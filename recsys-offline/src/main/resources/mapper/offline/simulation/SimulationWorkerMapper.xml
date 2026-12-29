@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.recsys.offline.persistence.mapper.simulation.SimulationWorkerMapper">
+    <sql id="now">(extract(epoch FROM clock_timestamp())*1000)::bigint</sql>
+    <select id="permitted" resultType="boolean" useCache="false" flushCache="true">
+        SELECT simulation_v1.permitted(#{scope},#{role})
+    </select>
+    <select id="digest" resultType="string" useCache="false" flushCache="true">
+        SELECT payload_sha FROM simulation_v1.source WHERE scope=#{scope} AND snapshot_id=#{id}
+    </select>
+    <insert id="publish">
+        INSERT INTO simulation_v1.source(scope,snapshot_id,advertiser_id,manifest,manifest_sha,payload_sha,expires_ms)
+        SELECT #{scope},#{snapshotId},#{advertiserId},#{manifest},#{manifestSha},#{payloadSha},#{expiresMs}
+         WHERE simulation_v1.permitted(#{scope},'PUBLISHER') AND #{expiresMs} &gt; <include refid="now"/>
+        ON CONFLICT DO NOTHING
+    </insert>
+    <insert id="store">
+        INSERT INTO simulation_v1.trajectory(scope,snapshot_id,advertiser_id,payload_sha,payload)
+        VALUES(#{scope},#{snapshotId},#{advertiserId},#{payloadSha},#{payload})
+    </insert>
+    <sql id="available">s.readable AND s.expires_ms &gt; <include refid="now"/></sql>
+    <sql id="join">
+        FROM simulation_v1.run r JOIN simulation_v1.source s USING(scope,snapshot_id,advertiser_id,payload_sha)
+    </sql>
+    <update id="stale">
+        WITH old AS (
+            SELECT r.seq,CASE WHEN NOT s.readable THEN 'REVOKED'
+                   WHEN s.expires_ms &lt;= <include refid="now"/> THEN 'EXPIRED' ELSE 'FAILED' END AS reason
+              <include refid="join"/>
+             WHERE r.scope=#{scope} AND r.state IN ('QUEUED','RUNNING') AND simulation_v1.permitted(#{scope},'WORKER')
+               AND (NOT (<include refid="available"/>) OR (r.attempt>=3 AND r.lease_until &lt;= <include refid="now"/>))
+             ORDER BY r.seq LIMIT 64 FOR UPDATE OF r SKIP LOCKED
+        )
+        UPDATE simulation_v1.run r SET state=old.reason,reason=CASE WHEN old.reason='FAILED' THEN 'ATTEMPT_LIMIT' ELSE old.reason END,
+               fence=fence+1,lease_until=NULL,updated_ms=<include refid="now"/> FROM old WHERE r.seq=old.seq
+    </update>
+    <select id="claim" resultType="com.recsys.offline.persistence.mapper.simulation.SimulationWorkerMapper$Claim"
+            useCache="false" flushCache="true" affectData="true">
+        WITH pending AS (
+            SELECT r.seq <include refid="join"/>
+             WHERE r.scope=#{scope} AND <include refid="available"/> AND r.attempt&lt;3
+               AND (r.state='QUEUED' OR (r.state='RUNNING' AND r.lease_until &lt;= <include refid="now"/>))
+               AND simulation_v1.permitted(#{scope},'WORKER')
+             ORDER BY r.seq LIMIT 1 FOR UPDATE OF r SKIP LOCKED
+        )
+        UPDATE simulation_v1.run r SET state='RUNNING',attempt=attempt+1,fence=fence+1,
+               lease_until=<include refid="now"/> + 30000,updated_ms=<include refid="now"/>
+         FROM pending p WHERE p.seq=r.seq
+        RETURNING r.scope,r.advertiser_id AS "advertiserId",r.run_id AS "runId",r.snapshot_id AS "snapshotId",
+                  r.payload_sha AS "payloadSha",r.frozen,r.frozen_sha AS "frozenSha",r.fence,r.attempt
+    </select>
+    <select id="payload" resultType="com.recsys.offline.persistence.mapper.simulation.SimulationWorkerMapper$Trajectory" useCache="false" flushCache="true">
+        SELECT payload FROM simulation_v1.trajectory
+        WHERE scope=#{scope} AND advertiser_id=#{advertiserId} AND snapshot_id=#{snapshotId} AND payload_sha=#{payloadSha}
+    </select>
+    <select id="held" resultType="boolean" useCache="false" flushCache="true">
+        SELECT EXISTS(SELECT 1 <include refid="join"/>
+          WHERE r.scope=#{scope} AND r.advertiser_id=#{advertiserId} AND r.run_id=#{runId}
+            AND r.fence=#{fence} AND r.state='RUNNING' AND r.lease_until&gt;<include refid="now"/>
+            AND <include refid="available"/> AND simulation_v1.permitted(#{scope},'WORKER'))
+    </select>
+    <update id="finish">
+        UPDATE simulation_v1.run r SET state=#{state},reason=#{reason},lease_until=NULL,fence=fence+1,
+               updated_ms=<include refid="now"/>,result=#{result,jdbcType=BINARY},result_sha=#{resultSha}
+         FROM simulation_v1.source s
+        WHERE r.scope=#{task.scope} AND r.advertiser_id=#{task.advertiserId} AND r.run_id=#{task.runId}
+          AND r.fence=#{task.fence} AND r.state='RUNNING' AND r.lease_until&gt;<include refid="now"/>
+          AND s.scope=r.scope AND s.snapshot_id=r.snapshot_id AND <include refid="available"/>
+          AND simulation_v1.permitted(#{task.scope},'WORKER')
+    </update>
+</mapper>

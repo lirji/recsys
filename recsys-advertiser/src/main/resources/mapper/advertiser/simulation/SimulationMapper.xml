@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.recsys.advertiser.persistence.mapper.simulation.SimulationMapper">
+    <sql id="now">(extract(epoch FROM clock_timestamp())*1000)::bigint</sql>
+    <select id="permitted" resultType="boolean" useCache="false" flushCache="true">
+        SELECT simulation_v1.permitted(#{scope},'CONTROLLER')
+    </select>
+    <select id="lock" resultType="string" useCache="false" flushCache="true">
+        SELECT pg_advisory_xact_lock(hashtextextended(#{scope},#{advertiserId}))::text
+    </select>
+    <sql id="ready">s.accepting AND s.readable AND p.accepting AND p.reading AND s.expires_ms&gt;<include refid="now"/></sql>
+    <select id="sources" resultType="com.recsys.advertiser.persistence.mapper.simulation.SimulationMapper$Source"
+            useCache="false" flushCache="true">
+        SELECT s.seq,s.snapshot_id AS "snapshotId",s.payload_sha AS "payloadSha",s.manifest_sha AS "manifestSha",
+               s.manifest,s.expires_ms AS "expiresMs"
+          FROM simulation_v1.source s JOIN simulation_v1.access_policy p USING(scope)
+         WHERE s.scope=#{k.scope} AND s.advertiser_id=#{k.advertiserId} AND <include refid="ready"/>
+           AND s.seq&lt;#{cursor} <if test="key!=null">AND s.snapshot_id=#{key}</if>
+         ORDER BY s.seq DESC LIMIT #{limit}
+    </select>
+    <select id="command" resultType="com.recsys.advertiser.persistence.mapper.simulation.SimulationMapper$Recorded"
+            useCache="false" flushCache="true">
+        SELECT c.actor_sha AS "actorSha",c.intent,c.command_id AS "commandId",c.action,c.run_id AS "runId",r.state
+          FROM simulation_v1.command c JOIN simulation_v1.run r USING(scope,advertiser_id,run_id)
+         WHERE c.scope=#{k.scope} AND c.advertiser_id=#{k.advertiserId} AND c.command_id=#{id}
+    </select>
+    <select id="runs" resultType="com.recsys.advertiser.persistence.mapper.simulation.SimulationMapper$Task"
+            useCache="false" flushCache="true">
+        SELECT r.seq,r.run_id AS "runId",r.snapshot_id AS "snapshotId",r.state,r.attempt,r.reason,
+               r.created_ms AS "createdMs",r.updated_ms AS "updatedMs",s.expires_ms&lt;=<include refid="now"/> AS expired,
+               r.payload_sha AS "payloadSha",r.frozen,r.frozen_sha AS "frozenSha",s.manifest,s.manifest_sha AS "manifestSha",
+               r.result,r.result_sha AS "resultSha"
+          FROM simulation_v1.run r JOIN simulation_v1.source s USING(scope,advertiser_id,snapshot_id,payload_sha)
+         WHERE r.scope=#{k.scope} AND r.advertiser_id=#{k.advertiserId} AND s.readable
+           AND r.seq&lt;#{cursor} <if test="key!=null">AND r.run_id=#{key}</if>
+         ORDER BY r.seq DESC LIMIT #{limit}
+    </select>
+    <insert id="enqueue">
+        INSERT INTO simulation_v1.run(scope,advertiser_id,run_id,snapshot_id,payload_sha,frozen,frozen_sha)
+        SELECT s.scope,s.advertiser_id,#{runId},s.snapshot_id,#{payloadSha},#{frozen},#{frozenSha}
+          FROM simulation_v1.source s JOIN simulation_v1.access_policy p USING(scope)
+         WHERE s.scope=#{account.scope} AND s.advertiser_id=#{account.advertiserId} AND s.snapshot_id=#{snapshotId}
+           AND s.payload_sha=#{payloadSha} AND <include refid="ready"/>
+           AND (SELECT count(*) FROM simulation_v1.run r WHERE r.scope=s.scope AND r.advertiser_id=s.advertiser_id
+                 AND r.state IN ('QUEUED','RUNNING'))&lt;4
+    </insert>
+    <update id="cancel">
+        UPDATE simulation_v1.run SET state='CANCELLED',reason='CANCELLED',lease_until=NULL,
+               updated_ms=<include refid="now"/>,fence=fence+1
+         WHERE scope=#{k.scope} AND advertiser_id=#{k.advertiserId} AND run_id=#{id} AND state IN ('QUEUED','RUNNING')
+    </update>
+    <insert id="audit">
+        INSERT INTO simulation_v1.command(scope,advertiser_id,command_id,actor_sha,intent,action,run_id)
+        VALUES(#{account.scope},#{account.advertiserId},#{commandId},#{actorSha},#{intent},#{action},#{runId})
+    </insert>
+</mapper>

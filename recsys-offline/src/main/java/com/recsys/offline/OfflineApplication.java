@@ -15,6 +15,13 @@ public class OfflineApplication {
     /** 文件预检与独立对账使用最小上下文，避免全量扫描初始化四路数据库。 */
     public static void main(String[] args) {
         var requested = new DefaultApplicationArguments(args).getOptionValues("job");
+        if (requested != null && requested.contains(AdSimulationJob.NAME)) {
+            ReleaseAuditPlan.require(requested.size()==1);
+            var application=new SpringApplication(AdSimulationJob.class,JobRunner.class);
+            application.setWebApplicationType(WebApplicationType.NONE);
+            application.run(args).close();
+            return;
+        }
         if (requested != null && (requested.contains(ReleaseAuditJob.NAME) || requested.contains(ReleaseAuditJob.WORKER))) {
             boolean worker = requested.contains(ReleaseAuditJob.WORKER);
             ReleaseAuditPlan.require(requested.size()==1 && (!worker || args.length==1));

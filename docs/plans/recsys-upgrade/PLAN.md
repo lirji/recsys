@@ -38,7 +38,7 @@
 |38～40|[中文词典](PRODUCT.md#alias-pilot)及[有界联想、增量发布、混合检索与精排](PRODUCT.md#search-lab)已用真实数据库、模型与 79 个样例对照。[本人搜索](CONSOLE.md#personal-search-ui)覆盖联想与纠错、反馈、返回恢复|正式词典、独立人工盲评|
 |18、23|[受控签发与可见后收费](INTEGRATION.md#controlled-ad-delivery)覆盖最终混排、独立试验、CPM/CPC、CPA 等待、释放及事件故障恢复，已完成[跨服务回传与续办](INTEGRATION.md#pilot-wire)|真实版位、正式来源与计费迁移|
 |42|[双分片计划与三层预算](BUSINESS.md#campaign-projection)覆盖归属、状态、命令恢复、投放端版本与原日结算及[管理端权限和发布接口](INTEGRATION.md#pilot-wire)|操作页面、真实广告迁移及差异清单|
-|43|[单位置 CPC 模拟](BUSINESS.md#cpc-replay)支持模拟预算、频控和用户簇重抽样分位数|受权样本、总体估计、混排模拟、命令及运行账|
+|43|[独立模拟运行](BUSINESS.md#simulation-runtime)覆盖分层权重、受限回放、混排频控、预算、留出期、取消和租约接管，已跨进程验证|操作页面、获准业务样本与真实留出期误差|
 |44|[隔离回传与归因](BUSINESS.md#isolated-conversion)支持独立结果、跨来源去重、异步关联、调整及原资格结算，[临时双向 TLS 和管理接口](INTEGRATION.md#pilot-wire)已验证|操作页面及真实渠道联调|
 |45|[隔离资金账本](BUSINESS.md#isolated-finance)覆盖分权审批、广告冻结、同号渠道恢复、并发退款、日结及冲正，[分权接口及轮转日结](INTEGRATION.md#pilot-wire)已验证|操作页面、实际期初与渠道核准、联合恢复|
 |48|[单次请求分析](BUSINESS.md#trace-analysis)按次核验、证据引用、缺失拒答和模拟撤权|跨来源诊断与真实授权联调|

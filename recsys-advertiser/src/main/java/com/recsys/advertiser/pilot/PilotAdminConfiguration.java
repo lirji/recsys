@@ -40,6 +40,18 @@ public class PilotAdminConfiguration {
         return new CampaignService(scope,policy,tx,local,business,mapper,tasks,json,client);
     }
 
+    /** 专用模拟库的控制角色不能读取轨迹，也不复用投放、目录与派生库凭据。 */
+    @Bean @ConditionalOnProperty(name="recsys.ad.pilot.simulations",havingValue="true")
+    public SimulationService simulations(CampaignService campaigns,
+            @Value("${recsys.integration.scope}") String scope,
+            @Value("${recsys.simulation.jdbc-url}") String jdbc,
+            @Value("${recsys.simulation.db-user}") String user,
+            @Value("${recsys.simulation.db-password}") String password) throws Exception {
+        if(!jdbc.startsWith("jdbc:postgresql://") || user.isBlank() || password.isBlank())
+            throw new IllegalArgumentException("模拟控制账号未配置");
+        return new SimulationService(scope,campaigns,new org.springframework.jdbc.datasource.DriverManagerDataSource(jdbc,user,password));
+    }
+
     /** 按原号续投，不在持有目录事务时调用远程服务。 */
     @Bean(destroyMethod="close") @ConditionalOnProperty(name="recsys.ad.pilot.campaign-worker",havingValue="true")
     public AutoCloseable campaignPublisher(CampaignService service) {
