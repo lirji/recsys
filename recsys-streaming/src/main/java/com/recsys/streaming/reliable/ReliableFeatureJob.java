@@ -79,6 +79,7 @@ public final class ReliableFeatureJob {
                 value(args,"pg-user","PG_USER","recsys"), value(args,"pg-pass","PG_PASSWORD",""),
                 Long.parseLong(value(args,"window-ms","RT_WINDOW_MS","600000")), Long.parseLong(value(args,"slide-ms","RT_SLIDE_MS","20000")),
                 Long.parseLong(value(args,"disorder-ms","RT_DISORDER_MS","30000")), Long.parseLong(value(args,"freshness-ms","RT_FRESHNESS_MS","120000")),
-                Long.parseLong(value(args,"checkpoint-ms","RT_CHECKPOINT_MS","10000")), Integer.parseInt(value(args,"max-events","RT_MAX_EVENTS","100000")), sourceIdentity);
+                Long.parseLong(value(args,"checkpoint-ms","RT_CHECKPOINT_MS","10000")), Integer.parseInt(value(args,"max-events","RT_MAX_EVENTS","100000")), sourceIdentity,
+                value(args,"feedback-policy","RT_FEEDBACK_POLICY","legacy"));
     }
 }

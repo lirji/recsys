@@ -17,7 +17,6 @@ import com.recsys.offline.persistence.mapper.primary.PositiveFeedbackMapper;
 import com.recsys.offline.persistence.mapper.primary.TrainingCatalogMapper;
 import com.recsys.offline.persistence.model.BehaviorSource;
 import com.recsys.content.persistence.model.CatalogTable;
-import com.recsys.offline.persistence.model.PositiveFeedbackFilter;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
@@ -104,7 +103,7 @@ public class FtrlTrainJob implements OfflineJob {
         }
         // 正样本 (user,item)
         List<long[]> pos = new ArrayList<>();
-        feedback.scanPairs(new PositiveFeedbackFilter(source, minRating, maxTs), context -> {
+        feedback.scanPairs(BehaviorQuery.positive(args, source, minRating, maxTs), context -> {
             var row = context.getResultObject();
             pos.add(new long[]{row.userId(), row.itemId()});
         });

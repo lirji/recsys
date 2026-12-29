@@ -1,0 +1,16 @@
+{
+  "version": "v2",
+  "playThreshold": null,
+  "cases": [
+    {"action":"IMPRESSION","value":1,"interacted":false,"weight":0},
+    {"action":"CLICK","value":0,"interacted":true,"weight":1},
+    {"action":"LIKE","value":1,"interacted":true,"weight":2},
+    {"action":"PLAY","value":-1,"interacted":true,"weight":0},
+    {"action":"PLAY","value":60,"interacted":true,"weight":0},
+    {"action":"RATING","value":null,"interacted":true,"weight":0},
+    {"action":"RATING","value":3.9,"interacted":true,"weight":0},
+    {"action":"RATING","value":4,"interacted":true,"weight":4},
+    {"action":"RATING","value":5,"interacted":true,"weight":5},
+    {"action":"RATING","value":6,"interacted":true,"weight":0}
+  ]
+}

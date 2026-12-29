@@ -73,7 +73,7 @@ public class SwingJob implements OfflineJob {
         // 1. 正反馈:user -> Set<item>(用 Set 便于求交集);item -> List<user>(找共现用户对)
         Long maxTs = BehaviorQuery.maxTs(args);
         BehaviorSource bt = BehaviorQuery.source(args);   // #2
-        Map<Long, Set<Long>> userItems = loadUserItems(bt, minRating, maxUserItems, maxTs);
+        Map<Long, Set<Long>> userItems = loadUserItems(BehaviorQuery.positive(args, bt, minRating, maxTs), maxUserItems);
         log.info("正反馈用户数 {};min-rating={}, topk={}, alpha={}, max-ts={}", userItems.size(), minRating,
                 topK, alpha, maxTs == null ? "全量" : maxTs);
         if (userItems.isEmpty()) {
@@ -127,9 +127,9 @@ public class SwingJob implements OfflineJob {
         log.info("swing 完成:写入 {} 个物品的 swing 倒排到 Redis", written);
     }
 
-    private Map<Long, Set<Long>> loadUserItems(BehaviorSource table, double minRating, int maxUserItems, Long maxTs) {
+    private Map<Long, Set<Long>> loadUserItems(PositiveFeedbackFilter filter, int maxUserItems) {
         Map<Long, Set<Long>> userItems = new HashMap<>();
-        feedback.scanPairs(new PositiveFeedbackFilter(table, minRating, maxTs), context -> {
+        feedback.scanPairs(filter, context -> {
             var row = context.getResultObject();
             userItems.computeIfAbsent(row.userId(), k -> new HashSet<>()).add(row.itemId());
         });

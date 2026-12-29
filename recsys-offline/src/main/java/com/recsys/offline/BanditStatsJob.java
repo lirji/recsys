@@ -17,7 +17,6 @@ import org.springframework.boot.ApplicationArguments;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import com.recsys.offline.persistence.mapper.primary.BanditImpressionMapper;
 import com.recsys.offline.persistence.mapper.primary.PositiveFeedbackMapper;
-import com.recsys.offline.persistence.model.PositiveFeedbackFilter;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
@@ -102,7 +101,7 @@ public class BanditStatsJob implements OfflineJob {
 
         // 正反馈集合作 reward 标签(与 gen-samples/FtrlTrainJob 同口径:CLICK/LIKE/PLAY 或 RATING≥min)
         Set<String> positives = new HashSet<>();
-        feedback.scanPairs(new PositiveFeedbackFilter(source, minRating, maxTs), context -> {
+        feedback.scanPairs(BehaviorQuery.positive(args, source, minRating, maxTs), context -> {
             var row = context.getResultObject();
             positives.add(row.userId() + ":" + row.itemId());
         });

@@ -80,6 +80,39 @@ class RecallInputsPostgresTest {
     }
 
     @Test
+    void sharedContractMatchesJavaAndDatabase() throws Exception {
+        var file = java.nio.file.Path.of("../contracts/feedback-v2.json");
+        var contract = new com.fasterxml.jackson.databind.ObjectMapper().readTree(file.toFile());
+        var source = new RecentPositiveItemsSource(mapper, contract.get("version").asText());
+        long user = 100;
+        for (var row : contract.get("cases")) {
+            var action = com.recsys.common.constant.ActionType.valueOf(row.get("action").asText());
+            Double value = row.get("value").isNull() ? null : row.get("value").doubleValue();
+            double expected = row.get("weight").doubleValue();
+            assertThat(com.recsys.common.constant.FeedbackPolicy.interestWeight(action, value)).isEqualTo(expected);
+            assertThat(com.recsys.common.constant.FeedbackPolicy.interacted(action)).isEqualTo(row.get("interacted").booleanValue());
+            jdbc.update("INSERT INTO user_behavior VALUES(?,1,?,?,now())", ++user, action.name(), value);
+            assertThat(source.recentPositiveItems(user, 1)).hasSize(expected > 0 ? 1 : 0);
+        }
+        assertThat(user).isEqualTo(110);
+    }
+
+    @Test
+    void v2SeedsUseStableRecentInterestPrefixes() {
+        jdbc.execute("""
+                INSERT INTO user_behavior VALUES
+                (7,8,'CLICK',1,'2026-01-04'),(7,10,'RATING',3.9,'2026-01-07'),
+                (7,6,'RATING',4,'2026-01-07'),(7,5,'RATING',NULL,'2026-01-08'),
+                (7,12,'RATING',6,'2026-01-09'),(7,1,'RATING',1,'2026-01-10')
+                """);
+        var source = new RecentPositiveItemsSource(mapper, "v2");
+        assertThat(source.recentPositiveItems(7, 10)).containsExactly(6L, 8L, 1L, 2L);
+        assertThat(source.recentPositiveItems(7, 2)).containsExactly(6L, 8L);
+        assertThatThrownBy(() -> new RecentPositiveItemsSource(mapper, "typo"))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
     void legacySeedsIncludeAllRatingsAndSortByItemId() {
         RecentPositiveItemsSource source = new RecentPositiveItemsSource(mapper);
         assertThat(source.recentPositiveItems(7, 10)).containsExactly(4L, 3L, 2L, 1L);

@@ -67,6 +67,16 @@ class PositiveFeedbackPostgresTest {
         assertThat(weighted("user_behavior",null)).contains(new Feedback(Long.MAX_VALUE,Long.MAX_VALUE,"LIKE",1,101));
     }
 
+    @Test void v2RejectsPlayAndConflictingRatingThreshold() {
+        var args = new DefaultApplicationArguments("--feedback-policy=v2");
+        var filter = BehaviorQuery.positive(args, BehaviorSource.USER_BEHAVIOR, 4, 100L);
+        var result = new java.util.ArrayList<Long>();
+        mapper.scanPairs(filter, row -> result.add(row.getResultObject().itemId()));
+        assertThat(result).containsExactlyInAnyOrder(10L, 10L, 11L, 13L);
+        assertThrows(PublicErrorException.class, () ->
+                BehaviorQuery.positive(args, BehaviorSource.USER_BEHAVIOR, 3, 100L));
+    }
+
     @Test void parserKeepsDefaultsAndRejectsUntrustedSourcesBeforeQueries() {
         var defaults=new DefaultApplicationArguments();
         assertEquals(BehaviorSource.USER_BEHAVIOR,BehaviorQuery.source(defaults));assertNull(BehaviorQuery.maxTs(defaults));

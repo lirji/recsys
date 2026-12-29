@@ -73,7 +73,7 @@ public class UserCfJob implements OfflineJob {
         // 1. 正反馈:user -> Set<item>(--max-ts 时只用切分点前的行为,供严格 eval)
         Long maxTs = BehaviorQuery.maxTs(args);
         BehaviorSource bt = BehaviorQuery.source(args);   // #2
-        Map<Long, Set<Long>> userItems = loadUserItems(bt, minRating, maxUserItems, maxTs);
+        Map<Long, Set<Long>> userItems = loadUserItems(BehaviorQuery.positive(args, bt, minRating, maxTs), maxUserItems);
         log.info("正反馈用户数 {};min-rating={}, topk={}, sim-users={}, max-ts={}", userItems.size(), minRating,
                 topK, simUsers, maxTs == null ? "全量" : maxTs);
         if (userItems.isEmpty()) {
@@ -176,9 +176,9 @@ public class UserCfJob implements OfflineJob {
         return written[0];
     }
 
-    private Map<Long, Set<Long>> loadUserItems(BehaviorSource table, double minRating, int maxUserItems, Long maxTs) {
+    private Map<Long, Set<Long>> loadUserItems(PositiveFeedbackFilter filter, int maxUserItems) {
         Map<Long, Set<Long>> userItems = new HashMap<>();
-        feedback.scanPairs(new PositiveFeedbackFilter(table, minRating, maxTs), context -> {
+        feedback.scanPairs(filter, context -> {
             var row = context.getResultObject();
             userItems.computeIfAbsent(row.userId(), k -> new HashSet<>()).add(row.itemId());
         });

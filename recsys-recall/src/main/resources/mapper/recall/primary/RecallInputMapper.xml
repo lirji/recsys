@@ -18,6 +18,12 @@
         AND ((action='RATING' AND value>=4) OR action IN ('CLICK','LIKE','PLAY'))
         ORDER BY ts DESC LIMIT #{limit}
     </select>
+    <select id="recentInterestItems" resultType="long">
+        SELECT item_id FROM user_behavior
+        WHERE user_id=#{userId} AND item_id > 0 AND ts IS NOT NULL
+          AND (action IN ('CLICK','LIKE') OR (action='RATING' AND value BETWEEN 4 AND 5))
+        GROUP BY item_id ORDER BY max(ts) DESC,item_id DESC LIMIT #{limit}
+    </select>
     <select id="categories" resultType="string">
         SELECT jsonb_array_elements_text(profile->'categories') FROM app_user WHERE user_id=#{userId}
     </select>

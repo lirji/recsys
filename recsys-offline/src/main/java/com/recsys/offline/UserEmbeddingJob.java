@@ -11,7 +11,6 @@ import com.recsys.offline.persistence.mapper.derived.ItemEmbeddingMapper;
 import com.recsys.offline.persistence.mapper.derived.UserEmbeddingMapper;
 import com.recsys.offline.persistence.mapper.primary.PositiveFeedbackMapper;
 import com.recsys.offline.persistence.model.BehaviorSource;
-import com.recsys.offline.persistence.model.PositiveFeedbackFilter;
 import org.springframework.stereotype.Component;
 
 import java.util.HashMap;
@@ -63,7 +62,7 @@ public class UserEmbeddingJob implements OfflineJob {
         // 时间衰减参考时刻:正反馈集里最近一次行为(严格 eval 下 ≤ maxTs)。相对它算每条行为的"年龄",
         // 越久远权重越低,让 user_embedding 偏向近期兴趣,修 VECTOR 召回"纯长期、无新鲜度"。
         Double refEpoch = halfLifeDays > 0
-                ? feedback.maxEpoch(new PositiveFeedbackFilter(bt, minRating, maxTs))
+                ? feedback.maxEpoch(BehaviorQuery.positive(args, bt, minRating, maxTs))
                 : null;
         final boolean decayOn = halfLifeDays > 0 && refEpoch != null;
         final double refTs = refEpoch != null ? refEpoch : 0.0;
@@ -81,7 +80,7 @@ public class UserEmbeddingJob implements OfflineJob {
         Map<Long, float[]> acc = new HashMap<>();
         Map<Long, Double> wsum = new HashMap<>();
         int[] hit = {0};
-        feedback.scanWeighted(new PositiveFeedbackFilter(bt, minRating, maxTs), context -> {
+        feedback.scanWeighted(BehaviorQuery.positive(args, bt, minRating, maxTs), context -> {
                     var row = context.getResultObject();
                     long u = row.userId();
                     long it = row.itemId();

@@ -16,6 +16,9 @@ public interface RecallInputMapper {
     /** 旧通道种子保留全评分动作及物品ID排序，与模型序列分开建模。 */
     List<Long> recentPositiveItems(@Param("userId") long userId, @Param("limit") int limit);
 
+    /** v2 先按兴趣过滤，再按最近时刻和物品号倒序取稳定前缀。 */
+    List<Long> recentInterestItems(@Param("userId") long userId, @Param("limit") int limit);
+
     /** JSONB 数组保留重复和NULL元素，错误仍由画像读者按原约定降级。 */
     List<String> categories(@Param("userId") long userId);
 }

@@ -7,6 +7,10 @@
     <select id="positiveBehaviorCount" resultType="long">
         SELECT count(*) FROM user_behavior WHERE user_id=#{userId} AND action IN ('CLICK','LIKE','PLAY','RATING')
     </select>
+    <select id="interestCount" resultType="long">
+        SELECT count(*) FROM user_behavior WHERE user_id=#{userId} AND item_id > 0 AND ts IS NOT NULL
+          AND (action IN ('CLICK','LIKE') OR (action='RATING' AND value BETWEEN 4 AND 5))
+    </select>
     <insert id="appendExposures">
         INSERT INTO user_behavior(user_id,item_id,action,value,scene,bucket,position,exposure_id) VALUES
         <foreach collection="rows" item="row" separator=",">

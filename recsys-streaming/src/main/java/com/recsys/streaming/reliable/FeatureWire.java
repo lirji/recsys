@@ -19,7 +19,12 @@ import java.util.Set;
 /** 完整消费坐标参与旧流身份；新版只使用既有严格codec，不另造事件语言。 */
 public final class FeatureWire implements KafkaRecordDeserializationSchema<FeatureWire.Event> {
     private final FeatureSettings settings;
-    public FeatureWire(FeatureSettings settings) { this.settings = settings; }
+    private final com.recsys.common.constant.FeedbackPolicy policy;
+
+    public FeatureWire(FeatureSettings settings) {
+        this.settings = settings;
+        this.policy = com.recsys.common.constant.FeedbackPolicy.parse(settings.policy());
+    }
 
     /** Flink POJO，避免Map/record的Kryo反射在不同JDK下改变恢复格式。 */
     public static class Event {
@@ -74,8 +79,13 @@ public final class FeatureWire implements KafkaRecordDeserializationSchema<Featu
             if (!Double.isFinite(value) || accepted <= 0 || accepted > 253402300799999L
                     || event.ts > accepted + FeatureSettings.FUTURE_SKEW_MS)
                 throw new IllegalArgumentException();
-            event.positive = action != ActionType.IMPRESSION;
-            event.weight = action == ActionType.LIKE ? 2 : action == ActionType.RATING && value > 0 ? value : 1;
+            if (policy == com.recsys.common.constant.FeedbackPolicy.V2) {
+                event.weight = com.recsys.common.constant.FeedbackPolicy.interestWeight(action, value);
+                event.positive = event.weight > 0;
+            } else {
+                event.positive = action != ActionType.IMPRESSION;
+                event.weight = action == ActionType.LIKE ? 2 : action == ActionType.RATING && value > 0 ? value : 1;
+            }
             event.digest = FeatureSettings.digest(payload);
             return event;
         } catch (Exception invalid) { throw new IllegalArgumentException(FeatureSettings.INVALID); }

@@ -10,6 +10,8 @@ public interface EngineBehaviorMapper {
     List<Long> seenItems(@Param("userId") long userId);
     /** 冷启动计数排除系统曝光，避免仅请求推荐就脱冷。 */
     long positiveBehaviorCount(@Param("userId") long userId);
+    /** v2 冷启动只统计可用于种子召回的兴趣事件。 */
+    long interestCount(@Param("userId") long userId);
     /** 每个已返回页面一次语句写入，约束失败时全页不提交。 */
     int appendExposures(@Param("userId") long userId, @Param("scene") String scene,
                         @Param("bucket") String bucket, @Param("action") String action,

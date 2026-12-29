@@ -22,6 +22,16 @@ final class BehaviorQuery {
     private BehaviorQuery() {
     }
 
+    /** v2 使用固定的四分阈值，显式冲突时拒绝输入。 */
+    static com.recsys.offline.persistence.model.PositiveFeedbackFilter positive(
+            ApplicationArguments args, BehaviorSource table, double minimum, Long cutoff) {
+        var policy = com.recsys.common.constant.FeedbackPolicy.parse(JobArguments.text(args, "feedback-policy", "legacy"));
+        if (policy == com.recsys.common.constant.FeedbackPolicy.V2 && minimum != 4.0) {
+            throw new PublicErrorException(ErrorCode.JOB_INVALID_ARGUMENT);
+        }
+        return new com.recsys.offline.persistence.model.PositiveFeedbackFilter(table, minimum, cutoff, policy);
+    }
+
     /** 解析 {@code --max-ts}(epoch 秒);未传返回 null(= 全量,默认行为)。 */
     static Long maxTs(ApplicationArguments args) {
         return args.containsOption("max-ts") ? JobArguments.longInteger(args, "max-ts", 0) : null;

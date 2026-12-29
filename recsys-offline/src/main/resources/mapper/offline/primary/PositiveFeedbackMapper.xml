@@ -23,7 +23,15 @@
         </choose>
     </sql>
     <sql id="positive">
-        WHERE (action IN ('CLICK','LIKE','PLAY') OR (action='RATING' AND value &gt;= #{filter.minRating}))
+        <choose>
+            <when test="filter.v2">
+                WHERE user_id &gt; 0 AND item_id &gt; 0 AND ts IS NOT NULL
+                  AND (action IN ('CLICK','LIKE') OR (action='RATING' AND value BETWEEN 4 AND 5))
+            </when>
+            <otherwise>
+                WHERE (action IN ('CLICK','LIKE','PLAY') OR (action='RATING' AND value &gt;= #{filter.minRating}))
+            </otherwise>
+        </choose>
         <if test="filter.maxTs != null">AND extract(epoch from ts) &lt;= #{filter.maxTs}</if>
     </sql>
     <select id="scanPairs" resultMap="pair" useCache="false">

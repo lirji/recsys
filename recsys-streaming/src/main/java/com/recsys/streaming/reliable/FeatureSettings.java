@@ -14,7 +14,7 @@ public record FeatureSettings(String kafka, String topic, String group, String p
         String namespace, String sourceId, boolean live, String checkpointDir, String restore,
         String redisHost, int redisPort, String pgUrl, String pgUser, String pgPassword,
         long windowMs, long slideMs, long disorderMs, long freshnessMs, long checkpointMs,
-        int maxEvents, String sourceIdentity) implements Serializable {
+        int maxEvents, String sourceIdentity, String policy) implements Serializable {
     public static final long FUTURE_SKEW_MS = 30_000;
     public static final long LEASE_MS = 60_000;
     public static final int IO_TIMEOUT_MS = 2_000;
@@ -24,7 +24,17 @@ public record FeatureSettings(String kafka, String topic, String group, String p
     public static final String CONFLICT = com.recsys.common.error.ErrorCode.CONFLICT.displayMessage();
     public static final String CAPACITY = com.recsys.common.error.ErrorCode.SERVICE_UNAVAILABLE.displayMessage();
 
+    /** 旧构造保留原恢复摘要。新口径须另建消费组、命名空间和检查点。 */
+    public FeatureSettings(String kafka, String topic, String group, String projection,
+        String namespace, String sourceId, boolean live, String checkpointDir, String restore,
+        String redisHost, int redisPort, String pgUrl, String pgUser, String pgPassword,
+        long windowMs, long slideMs, long disorderMs, long freshnessMs, long checkpointMs,
+        int maxEvents, String sourceIdentity) {
+        this(kafka, topic, group, projection, namespace, sourceId, live, checkpointDir, restore, redisHost, redisPort, pgUrl, pgUser, pgPassword, windowMs, slideMs, disorderMs, freshnessMs, checkpointMs, maxEvents, sourceIdentity, "legacy");
+    }
+
     public FeatureSettings {
+        com.recsys.common.constant.FeedbackPolicy.parse(policy);
         if (kafka == null || kafka.isBlank() || topic == null || topic.isBlank()
                 || group == null || group.isBlank() || namespace == null || !namespace.matches("[a-zA-Z0-9:_-]{1,80}")
                 || projection == null || !UUID.fromString(projection).toString().equals(projection)
@@ -44,7 +54,8 @@ public record FeatureSettings(String kafka, String topic, String group, String p
     public String fingerprint() {
         return digest(String.join("|", topic, group, projection, namespace, String.valueOf(sourceId),
                 Boolean.toString(live), Long.toString(windowMs), Long.toString(slideMs), Long.toString(disorderMs),
-                Long.toString(freshnessMs), Integer.toString(maxEvents), sourceIdentity));
+                Long.toString(freshnessMs), Integer.toString(maxEvents), sourceIdentity)
+                + ("legacy".equals(policy) ? "" : "|feedback=" + policy));
     }
 
     public static String digest(String value) {

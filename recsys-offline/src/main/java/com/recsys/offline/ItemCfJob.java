@@ -67,7 +67,7 @@ public class ItemCfJob implements OfflineJob {
         // 1. 加载正反馈:user -> [items](--max-ts 时只用切分点前的行为,供严格 eval)
         Long maxTs = BehaviorQuery.maxTs(args);
         BehaviorSource bt = BehaviorQuery.source(args);   // #2:行为读来源表(默认 user_behavior)
-        Map<Long, List<Long>> userItems = loadPositiveFeedback(bt, minRating, maxUserItems, maxTs);
+        Map<Long, List<Long>> userItems = loadPositiveFeedback(BehaviorQuery.positive(args, bt, minRating, maxTs), maxUserItems);
         log.info("正反馈用户数 {};min-rating={}, topk={}, max-ts={}", userItems.size(), minRating, topK,
                 maxTs == null ? "全量" : maxTs);
         if (userItems.isEmpty()) {
@@ -101,9 +101,9 @@ public class ItemCfJob implements OfflineJob {
         log.info("item-cf 完成:写入 {} 个物品的 i2i 倒排到 Redis", written);
     }
 
-    private Map<Long, List<Long>> loadPositiveFeedback(BehaviorSource table, double minRating, int maxUserItems, Long maxTs) {
+    private Map<Long, List<Long>> loadPositiveFeedback(PositiveFeedbackFilter filter, int maxUserItems) {
         Map<Long, List<Long>> userItems = new HashMap<>();
-        feedback.scanPairs(new PositiveFeedbackFilter(table, minRating, maxTs), context -> {
+        feedback.scanPairs(filter, context -> {
             var row = context.getResultObject();
             userItems.computeIfAbsent(row.userId(), k -> new ArrayList<>()).add(row.itemId());
         });

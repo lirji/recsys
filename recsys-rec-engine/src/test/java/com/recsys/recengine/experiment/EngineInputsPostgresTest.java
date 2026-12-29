@@ -48,7 +48,7 @@ class EngineInputsPostgresTest {
         admin.execute("CREATE SCHEMA engine_primary"); admin.execute("CREATE SCHEMA engine_derived");
         primary=new JdbcTemplate(new DriverManagerDataSource(PG.getJdbcUrl()+"&currentSchema=engine_primary,public",PG.getUsername(),PG.getPassword()));
         derived=new JdbcTemplate(new DriverManagerDataSource(PG.getJdbcUrl()+"&currentSchema=engine_derived,public",PG.getUsername(),PG.getPassword()));
-        create(primary,"user_behavior","user_id bigint,item_id bigint CHECK(item_id>0),action text,value float8,scene text,bucket text,position int,exposure_id text");
+        create(primary,"user_behavior","user_id bigint,item_id bigint CHECK(item_id>0),action text,value float8,scene text,bucket text,position int,exposure_id text,ts timestamptz DEFAULT now()");
         create(primary,"user_embedding","user_id bigint PRIMARY KEY,embedding vector(3)");
         create(derived,"user_behavior","user_id bigint,item_id bigint,action text");
         create(derived,"user_embedding","user_id bigint PRIMARY KEY,embedding vector(3)");
@@ -88,6 +88,12 @@ class EngineInputsPostgresTest {
         derived.execute("INSERT INTO user_behavior VALUES(7,99,'CLICK')");
         assertThat(seen().seenItems(7)).containsExactlyInAnyOrder(1L,2L,3L,null);
         assertThat(seen().seenItems(99)).isEmpty();
+    }
+    @Test void v2InterestsExcludeLowRatingsWithoutClearingSeen() {
+        primary.execute("INSERT INTO user_behavior(user_id,item_id,action,value) VALUES "
+                + "(7,1,'RATING',3.9),(7,2,'RATING',4),(7,3,'PLAY',100),(7,4,'LIKE',1),(7,5,'IMPRESSION',1)");
+        assertThat(context.getBean(EngineBehaviorMapper.class).interestCount(7)).isEqualTo(2);
+        assertThat(seen().seenItems(7)).containsExactlyInAnyOrder(1L,2L,3L,4L);
     }
     @Test void coldUsesPrimaryBehaviorThresholdAndDerivedVectorExistence() {
         primary.execute("INSERT INTO user_embedding VALUES(7,'[1,0,0]')");

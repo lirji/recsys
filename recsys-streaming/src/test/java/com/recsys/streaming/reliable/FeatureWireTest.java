@@ -23,6 +23,27 @@ class FeatureWireTest {
         return new ConsumerRecord<>("topic", 0, offset, timestamp, TimestampType.CREATE_TIME, key.length, value.length, key, value,
                 new org.apache.kafka.common.header.internals.RecordHeaders(), Optional.empty());
     }
+    @Test void v2ChangesCheckpointIdentityAndIgnoresWeakSignals() {
+        var s = settings(false);
+        var v2 = new FeatureSettings(s.kafka(), s.topic(), s.group(), s.projection(), s.namespace(), null, false,
+                s.checkpointDir(), null, s.redisHost(), s.redisPort(), s.pgUrl(), s.pgUser(), s.pgPassword(),
+                s.windowMs(), s.slideMs(), s.disorderMs(), s.freshnessMs(), s.checkpointMs(), s.maxEvents(),
+                s.sourceIdentity(), "v2");
+        assertNotEquals(s.fingerprint(), v2.fingerprint());
+        var decoder = new FeatureWire(v2);
+        long now = System.currentTimeMillis();
+        for (double value : new double[]{-1, 3.9, 4, 5, 6}) {
+            var body = ("""
+                    {"userId":1,"itemId":2,"ts":%d,"action":"RATING","value":%s}
+                    """).formatted(now, value).getBytes(StandardCharsets.UTF_8);
+            var raw = record(new byte[0], body, 1, now);
+            assertTrue(new FeatureWire(s).decode(raw).positive);
+            var event = decoder.decode(raw);
+            assertEquals(value >= 4 && value <= 5, event.positive);
+            assertEquals(event.positive ? value : 0, event.weight);
+        }
+    }
+
     @Test void liveUsesStableEventIdentityWhileLegacyUsesFullCoordinate() {
         long now = System.currentTimeMillis(); var live = new FeatureWire(settings(true)); byte[] bytes = event(1, 2, now, ActionType.LIKE);
         assertEquals(live.decode(record("1".getBytes(), bytes, 1, now)).id, live.decode(record("1".getBytes(), bytes, 2, now)).id);

@@ -65,7 +65,19 @@ def main() -> int:
             failures.append(f"[sequence] items={c['items_oldest_first']}: "
                             f"expected {c['expected_seq']}/{c['expected_len']} got {seq}/{length}")
 
-    total = len(sp["cases"]) + len(sq["cases"])
+    contract = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "contracts", "feedback-v2.json")
+    with open(contract, encoding="utf-8") as stream:
+        feedback = json.load(stream)
+    if feedback["version"] != "v2" or feedback["playThreshold"] is not None or not feedback["cases"]:
+        failures.append("反馈版本或播放政策与当前约定不符")
+    for case in feedback["cases"]:
+        action, value = case["action"], case["value"]
+        weight = {"CLICK": 1, "LIKE": 2}.get(action, 0)
+        if action == "RATING" and value is not None and 4 <= value <= 5:
+            weight = value
+        if case["weight"] != weight or case["interacted"] != (action != "IMPRESSION"):
+            failures.append(f"[feedback] {case}")
+    total = len(sp["cases"]) + len(sq["cases"]) + len(feedback["cases"])
     if failures:
         print(f"CONTRACT MISMATCH ({len(failures)}/{total} cases): 在线(Java)/离线(Python) 编码已漂移!")
         for msg in failures:

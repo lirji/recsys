@@ -25,6 +25,13 @@ public class ColdStartDetector {
     private final EngineEmbeddingMapper embeddings;
     private final RecEngineProperties props;
 
+    private com.recsys.common.constant.FeedbackPolicy policy = com.recsys.common.constant.FeedbackPolicy.LEGACY;
+
+    @org.springframework.beans.factory.annotation.Value("${recsys.feedback.policy:legacy}")
+    void feedbackVersion(String version) {
+        policy = com.recsys.common.constant.FeedbackPolicy.parse(version);
+    }
+
     /** 两个Mapper由精确扫描绑定各自原数据源，不依赖Primary猜测。 */
     public ColdStartDetector(EngineBehaviorMapper behaviors, EngineEmbeddingMapper embeddings, RecEngineProperties props) {
         this.behaviors = behaviors;
@@ -38,7 +45,8 @@ public class ColdStartDetector {
             // 只数"真实互动"(CLICK/LIKE/PLAY/RATING),排除 IMPRESSION——
             // 曝光是系统每次推荐都会写的,把它计入会让用户请求几次后就"假性脱冷";
             // 且 i2i/u2u/swing 的种子也只认这些正反馈,口径一致。
-            long behaviorCount = behaviors.positiveBehaviorCount(userId);
+            long behaviorCount = policy == com.recsys.common.constant.FeedbackPolicy.V2
+                    ? behaviors.interestCount(userId) : behaviors.positiveBehaviorCount(userId);
             if (behaviorCount >= props.getColdStart().getMinBehaviors()) {
                 return false;
             }
