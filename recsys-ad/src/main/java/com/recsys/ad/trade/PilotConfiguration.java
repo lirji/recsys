@@ -1,0 +1,25 @@
+package com.recsys.ad.trade;
+
+import com.recsys.ad.billing.SandboxOwnerCondition;
+import org.mybatis.spring.SqlSessionTemplate;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.context.annotation.*;
+import javax.sql.DataSource;
+
+/** 仅在当前计费所有者装配隔离交易。远程引擎不直接连接或写入投放库。 */
+@Configuration(proxyBeanMethods=false)
+@Conditional(SandboxOwnerCondition.class)
+@ConditionalOnProperty(name="recsys.ad.pilot.enabled",havingValue="true")
+public class PilotConfiguration {
+    /** 激活前必须显式绑定隔离范围和投放库。 */
+    @Bean public PilotStore pilotStore(@Qualifier("adDbSqlSessionTemplate") SqlSessionTemplate sessions,
+            @Qualifier("adDbDataSource") DataSource db,@Value("${recsys.integration.scope:}") String scope) {
+        return new PilotStore(sessions,db,scope);
+    }
+
+    /** 受理独立分配的开关不启用旧版采样、模拟或增量出价。 */
+    @Bean @ConditionalOnProperty(name="recsys.ad.pilot.trials",havingValue="true")
+    public TrialAssignmentService trialAssignments(PilotStore store) { return new TrialAssignmentService(store); }
+}

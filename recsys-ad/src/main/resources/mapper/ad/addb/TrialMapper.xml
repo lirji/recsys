@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.recsys.ad.persistence.mapper.addb.TrialMapper">
+    <select id="now" resultType="long" useCache="false" flushCache="true">
+        SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint
+    </select>
+    <select id="policy" resultType="com.recsys.ad.persistence.model.TrialRows$Policy" useCache="false" flushCache="true">
+        SELECT scope,trial,source,advertiser_id AS "advertiserId",objective,outcome_source AS "outcomeSource",
+               salt,model_sha AS "modelSha",start_ms AS "startMs",end_ms AS "endMs",horizon_ms AS "horizonMs",
+               treatment_bps AS "treatmentBps",validation_bps AS "validationBps",tolerance_bps AS "toleranceBps",
+               minimum_arm AS "minimumArm",admission,observation,review
+          FROM ad_trial_v1.policy WHERE scope=#{scope} AND trial=#{trial} AND traffic='ISOLATED' FOR SHARE
+    </select>
+    <insert id="enroll">
+        INSERT INTO ad_trial_v1.participant(scope,trial,subject,treatment,validation,first_ms,mature_ms,score_ppm)
+        VALUES(#{scope},#{trial},#{subject},#{treatment},#{validation},#{firstMs},#{matureMs},#{scorePpm})
+        ON CONFLICT DO NOTHING
+    </insert>
+    <select id="participant" resultType="com.recsys.ad.persistence.model.TrialRows$Participant" useCache="false">
+        SELECT scope,trial,subject,treatment,validation,first_ms AS "firstMs",mature_ms AS "matureMs",score_ppm AS "scorePpm"
+          FROM ad_trial_v1.participant WHERE scope=#{scope} AND trial=#{trial} AND subject=#{subject}
+    </select>
+    <insert id="record">
+        INSERT INTO ad_trial_v1.opportunity(scope,operation_id,trial,source,advertiser_id,subject,ad_id,treatment,created_ms,intent)
+        VALUES(#{scope},#{operationId},#{trial},#{source},#{advertiserId},#{subject},#{adId},#{treatment},#{createdMs},#{intent})
+        ON CONFLICT DO NOTHING
+    </insert>
+    <select id="find" resultType="com.recsys.ad.persistence.model.TrialRows$Opportunity" useCache="false" flushCache="true">
+        SELECT scope,operation_id AS "operationId",trial,source,advertiser_id AS "advertiserId",subject,
+               ad_id AS "adId",treatment,created_ms AS "createdMs",intent
+          FROM ad_trial_v1.opportunity WHERE scope=#{scope} AND operation_id=#{id}
+    </select>
+    <insert id="accept">
+        INSERT INTO ad_trial_v1.outcome(scope,trial,subject,outcome_source,observation_id,result,occurred_ms,watermark_ms,evidence,accepted_ms)
+        VALUES(#{scope},#{trial},#{subject},#{outcomeSource},#{observationId},#{result},#{occurredMs},#{watermarkMs},#{evidence},#{acceptedMs})
+        ON CONFLICT DO NOTHING
+    </insert>
+    <select id="observation" resultType="com.recsys.ad.persistence.model.TrialRows$Outcome" useCache="false" flushCache="true">
+        SELECT scope,trial,subject,outcome_source AS "outcomeSource",observation_id AS "observationId",result,
+               occurred_ms AS "occurredMs",watermark_ms AS "watermarkMs",evidence,accepted_ms AS "acceptedMs"
+          FROM ad_trial_v1.outcome WHERE scope=#{scope} AND outcome_source=#{source} AND observation_id=#{id}
+    </select>
+    <insert id="activity">
+        INSERT INTO ad_trial_v1.activity(scope,operation_id,trial,source,advertiser_id,subject,ad_id,kind,amount_micros,at_ms)
+        VALUES(#{row.scope},#{row.operationId},#{row.trial},#{row.source},#{row.advertiserId},#{row.subject},#{row.adId},
+               #{kind},#{amount},#{at})
+    </insert>
+    <select id="units" resultType="com.recsys.ad.persistence.model.TrialRows$Unit" useCache="false">
+        WITH effects AS (
+            SELECT o.subject,o.operation_id,
+                count(*) FILTER(WHERE a.kind='RESERVE') AS reserved,
+                count(*) FILTER(WHERE a.kind='VISIBLE') AS visible,
+                count(*) FILTER(WHERE a.kind='CHARGE') AS charged,
+                count(*) FILTER(WHERE a.kind='RELEASE') AS released,
+                COALESCE(sum(a.amount_micros) FILTER(WHERE a.kind='CHARGE'),0)::bigint AS cost
+            FROM ad_trial_v1.opportunity o LEFT JOIN ad_trial_v1.activity a USING(scope,operation_id)
+            WHERE o.scope=#{scope} AND o.trial=#{trial} GROUP BY o.subject,o.operation_id
+        ), counts AS (
+            SELECT subject,count(*) AS n,sum(reserved)::bigint AS reserved,sum(visible)::bigint AS visible,
+                   sum(charged)::bigint AS charged,sum(released)::bigint AS released,sum(cost)::bigint AS cost,
+                   count(*) FILTER(WHERE reserved&lt;&gt;charged+released OR visible&gt;reserved OR charged&gt;visible) AS pending
+            FROM effects GROUP BY subject
+        )
+        SELECT u.treatment,u.validation,u.score_ppm AS "scorePpm",u.mature_ms AS "matureMs",y.result,
+               coalesce(c.n,0) AS opportunities,coalesce(c.reserved,0) AS reserved,coalesce(c.visible,0) AS visible,
+               coalesce(c.charged,0) AS charged,coalesce(c.released,0) AS released,
+               coalesce(c.cost,0) AS "costMicros",coalesce(c.pending,0) AS pending
+        FROM ad_trial_v1.participant u LEFT JOIN ad_trial_v1.outcome y USING(scope,trial,subject)
+        LEFT JOIN counts c USING(subject) WHERE u.scope=#{scope} AND u.trial=#{trial}
+        ORDER BY u.subject LIMIT 50001
+    </select>
+</mapper>
