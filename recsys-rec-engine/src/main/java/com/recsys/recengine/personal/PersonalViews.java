@@ -6,7 +6,7 @@ import java.util.List;
 public final class PersonalViews {
     private PersonalViews() {}
 
-    public record Item(String itemId,int position,String title,String category,String exposureId,String receiptRef,
+    public record Item(String itemId,int position,String title,String category,String description,String exposureId,String receiptRef,
                        String reasonRef) {}
     public record View(String operationId,String deliveryId,String state,String policyVersion,int minRatioBps,
                        int minDurationMs,Long issuedAt,Long expiresAt,boolean measurable,boolean degraded,

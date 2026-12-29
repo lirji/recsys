@@ -17,12 +17,14 @@ import {
 import { redirectToLogin } from '../api/nav';
 import { ClientError } from '../api/errors';
 import {
+  personalScope,
   exposureAuthScope,
   revokeExposureSession,
   onExposureRevoked,
   exposureEpoch,
 } from '../exposure/identity';
 
+import { closeSessionOnExit } from '../exposure/sessionExit';
 import { AuthContext, type AuthCtx } from './useAuth';
 
 export function AuthProvider({ children }: { children: ReactNode }) {
@@ -60,7 +62,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         let knownScope: string | null = null;
         let knownUser: string | undefined;
         const onLoaded = (u: { access_token?: string }) => {
-          const scope = exposureAuthScope(u.access_token ?? null);
+          const scope = personalScope(u.access_token ?? null) ?? exposureAuthScope(u.access_token ?? null);
           // 同主体续期保留队列；跨主体在通知 React 前撤销，阻止旧请求/迟到 ACK。
           const next = userFromCasdoorToken(u.access_token);
           const identity = JSON.stringify(next);
@@ -157,10 +159,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return;
     }
     // 立即卸载受保护页面，但保留 OIDC 管理器的登出凭据供重定向使用。
+    const closing = closeSessionOnExit();
     setUser(null);
     revokeExposureSession();
     void (async () => {
       try {
+        await closing;
         const um = await getUserManager();
         await um.signoutRedirect();
       } catch {

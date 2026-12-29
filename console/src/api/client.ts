@@ -5,7 +5,7 @@ import { redirectToLogin } from './nav';
 import { AUTH_MODE } from '../config/auth';
 import { purgeOidcSession, resolveToken, silentRenew } from '../auth/oidc';
 
-import { exposureAuthScope, exposureEpoch } from '../exposure/identity';
+import { exposureAuthScope, exposureEpoch, personalScope } from '../exposure/identity';
 import { beginObservation, endObservation } from './observations';
 import { formatError, toApiError } from './errors';
 import { errorCodes } from './generated/errorCodes';
@@ -17,6 +17,7 @@ declare module 'axios' {
     observation?: ReturnType<typeof beginObservation>;
     sessionEpoch?: number;
     expectedExposureScope?: string;
+    expectedPersonalScope?: string;
     expectedExposureEpoch?: number;
   }
 }
@@ -41,6 +42,8 @@ http.interceptors.request.use(async (config) => {
   ) {
     throw new CanceledError('身份已变化，原曝光任务停止发送');
   }
+  if (config.expectedPersonalScope !== undefined && config.expectedPersonalScope !== personalScope(token))
+    throw new CanceledError('登录会话已变化');
   if (token) config.headers.Authorization = `Bearer ${token}`;
   return config;
 });

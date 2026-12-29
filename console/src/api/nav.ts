@@ -1,3 +1,5 @@
+import { personalEnabled } from '../config/personal';
+
 // 轻量导航 holder(类比 notify.ts):让「非 React」模块(client.ts 的 401 拦截器)能触发跳转到登录页。
 // 顶层组件(App.tsx)在 Router 内用 useNavigate() 注册;未注册时兜底 window.location。
 type RedirectFn = () => void;
@@ -35,6 +37,10 @@ export interface NavDestination {
 // 按角色/领域重划的 5 大顶层域(group)。改 group 值即重划侧边菜单与命令面板分组,路由 path 不变。
 // 域顺序在 AppLayout 的 GROUP_ORDER 里定义,两处 group 名必须逐字一致。
 export const NAV_DESTINATIONS: NavDestination[] = [
+  ...(personalEnabled ? [
+    { path: '/me/feed', label: '为我推荐', group: '个人空间', keywords: '我的 个人 推荐 feed personal' },
+    { path: '/me/preferences', label: '我的偏好', group: '个人空间', keywords: '不感兴趣 屏蔽 偏好 preferences' },
+  ] : []),
   // —— 在线链路:推荐/搜索/广告/Feed 全链路在线调试 ——
   { path: '/recommend', label: '推荐', group: '在线链路', keywords: 'recommend rec tuijian' },
   { path: '/search', label: '搜索', group: '在线链路', keywords: 'search sousuo' },
@@ -81,7 +87,7 @@ const details: Array<[RegExp, string]> = [
   [/^\/reports\/[a-z0-9][a-z0-9-]{0,63}$/, '/reports/:category'],
 ];
 export function experienceTemplate(pathname:string) {
-  if(pathname==='/observability') return;
+  if(pathname==='/observability'||pathname.startsWith('/me/')) return;
   return NAV_DESTINATIONS.find(d=>d.path===pathname)?.path ?? details.find(([pattern])=>pattern.test(pathname))?.[1];
 }
 export function knownExperienceTemplate(template:string){

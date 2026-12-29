@@ -8,8 +8,11 @@ import { ChartSkeleton } from './components/Skeletons';
 import ErrorBoundary from './components/ErrorBoundary';
 import EmptyState from './components/EmptyState';
 import { hasAnyRole } from './api/access';
+import { personalEnabled } from './config/personal';
 import type { Role } from './api/auth';
 
+const PersonalFeed = lazyPage(() => import('./pages/me/PersonalFeed'));
+const Preferences = lazyPage(() => import('./pages/me/Preferences'));
 const ProjectOverview = lazyPage(() => import('./pages/project/ProjectOverview'));
 const User360 = lazyPage(() => import('./pages/project/User360'));
 const Observability = lazyPage(() => import('./pages/project/Observability'));
@@ -78,6 +81,8 @@ export default function AppRoutes() {
         <Routes>
         <Route path="/" element={<Navigate to="/overview" replace />} />
 
+        {personalEnabled && <Route path="/me/feed" element={<PersonalFeed />} />}
+        {personalEnabled && <Route path="/me/preferences" element={<Preferences />} />}
         <Route path="/overview" element={<ProjectOverview />} />
         <Route path="/user360" element={<User360 />} />
         <Route path="/observability" element={<RequireRole roles={['ADMIN']}><Observability /></RequireRole>} />

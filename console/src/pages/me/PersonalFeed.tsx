@@ -1,0 +1,294 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Alert, Button, Empty, Skeleton, Switch } from 'antd';
+import { ReloadOutlined, SettingOutlined } from '@ant-design/icons';
+import { Link } from 'react-router-dom';
+import PageHeader from '../../components/PageHeader';
+import {
+  delivery,
+  uncertain,
+  type CardItem,
+  type Delivery,
+  type DeliveryInput,
+} from '../../api/personal';
+import { toApiError } from '../../api/errors';
+import { usePersonalIdentity } from '../../hooks/usePersonalIdentity';
+import { useSessionSignals } from '../../hooks/useSessionSignals';
+import { PersonalReceipts } from '../../exposure/personalReceipts';
+import { original, remember } from '../../exposure/personalCommands';
+import ContentCard from './ContentCard';
+import { PersonalStatus } from './PersonalStatus';
+
+export default function PersonalFeed() {
+  const state = usePersonalIdentity();
+  const { pilot, rules, revoke, change } = state;
+  const signals = useSessionSignals(pilot, !!rules?.sessions, revoke);
+  const [view, setView] = useState<Delivery>();
+  const [expanded, setExpanded] = useState<string>();
+  const [busy, setBusy] = useState(false);
+  const [expired, setExpired] = useState(false);
+  const [paused, setPaused] = useState(false);
+  const [problem, setProblem] = useState('');
+  const [stats, setStats] = useState({ waiting: 0, failed: 0 });
+  const [retry, setRetry] = useState<{ id: string; input?: DeliveryInput }>();
+  const [activeSession, setActiveSession] = useState<string>();
+  const task = useRef<AbortController>();
+  const queue = useRef<PersonalReceipts>();
+  const nextPosition = useRef<number>();
+  const resultPanel = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    if (!pilot) return;
+    const q = new PersonalReceipts(
+      pilot,
+      (waiting, failed) => setStats({ waiting, failed }),
+      revoke,
+    );
+    queue.current = q;
+    setStats({ waiting: 0, failed: 0 });
+    return () => {
+      q.close();
+      queue.current = undefined;
+    };
+  }, [pilot, revoke]);
+
+  const load = useCallback(
+    async (id: string, input?: DeliveryInput) => {
+      if (!pilot) return;
+      task.current?.abort();
+      const c = (task.current = new AbortController());
+      setBusy(true);
+      setProblem('');
+      setExpanded(undefined);
+      setView(undefined);
+      setRetry(undefined);
+      setPaused(false);
+      if (input) {
+        remember(pilot, 'delivery', id);
+        setActiveSession(input.sessionRef);
+      }
+      try {
+        const page = await delivery(pilot, id, input, c.signal);
+        if (c.signal.aborted) return;
+        if (page.state !== 'COMPLETE') {
+          setRetry({ id, input });
+          setProblem(
+            page.state === 'PENDING'
+              ? '推荐仍在计算中，请稍后核对当前批次。'
+              : '本批推荐尚未完成，可继续原请求。',
+          );
+          return;
+        }
+        setView(page);
+        setExpired(!page.expiresAt || page.expiresAt <= Date.now());
+        remember(pilot, 'delivery', id, page.expiresAt!);
+      } catch (e) {
+        if (c.signal.aborted) return;
+        const info = toApiError(e);
+        if (info.status === 403 || info.status === 401) {
+          revoke();
+          return;
+        }
+        if (uncertain(e) || (info.status === 404 && !input)) {
+          setRetry({ id, input });
+          setProblem('尚未查到完整结果。可按原操作号核对本批推荐。');
+        } else {
+          remember(pilot, 'delivery', null);
+          setProblem(
+            info.status === 409 ? '登录会话或推荐策略已变化，请重新获取推荐。' : info.message,
+          );
+        }
+      } finally {
+        if (!c.signal.aborted) setBusy(false);
+      }
+    },
+    [pilot, revoke],
+  );
+  useEffect(() => {
+    if (!pilot || !change) {
+      setView(undefined);
+      return;
+    }
+    const id = original(pilot, 'delivery');
+    if (id) void load(id);
+    return () => task.current?.abort();
+  }, [pilot, load, change]);
+  useEffect(() => {
+    if (!view || !view.expiresAt) return;
+    const t = setTimeout(() => setExpired(true), Math.max(0, view.expiresAt - Date.now()));
+    const pos = nextPosition.current;
+    if (pos !== undefined) {
+      nextPosition.current = undefined;
+      const panel = resultPanel.current;
+      const target = Array.from(
+        panel?.querySelectorAll<HTMLElement>('article[data-position]') ?? [],
+      ).find((el) => Number(el.dataset.position) >= pos);
+      (target ?? panel)?.focus();
+    }
+    return () => clearTimeout(t);
+  }, [view]);
+
+  const issue = () =>
+    void load(crypto.randomUUID(), {
+      scene: 'FEED',
+      size: 10,
+      sessionRef: signals.session?.sessionRef,
+    });
+  const live = !!view && !!pilot && !expired && !state.unknown;
+  const bound = !!activeSession && signals.session?.sessionRef === activeSession;
+  const expand = (item: CardItem) => {
+    if (!view) return;
+    if (expanded === item.exposureId) {
+      setExpanded(undefined);
+      return;
+    }
+    setExpanded(item.exposureId);
+    const at = Date.now();
+    if (live && document.hasFocus() && !document.hidden)
+      queue.current?.enqueue(
+        view,
+        item,
+        'CLICK',
+        bound ? () => void signals.send(view, item, 'CLICK', at, 0) : undefined,
+      );
+  };
+  return (
+    <main className="obs-page me-page">
+      <PageHeader
+        title="为我推荐"
+        description="根据你的偏好挑选内容。可以逐条调整，也可以在偏好中撤销。"
+        extra={
+          <Link to="/me/preferences">
+            <SettingOutlined /> 管理偏好
+          </Link>
+        }
+      />
+      <PersonalStatus state={state} />
+      {pilot && rules && (
+        <>
+          <section className="obs-panel me-tools">
+            <div className="me-bar">
+              {signals.enabled ? (
+                <div className="me-session">
+                  <div className="obs-line">
+                    <h2>会话推荐</h2>
+                    <Switch
+                      aria-label="会话推荐"
+                      checked={!!signals.session}
+                      loading={signals.busy}
+                      disabled={!signals.ready || busy || signals.unknown}
+                      onChange={() => void signals.toggle()}
+                    />
+                  </div>
+                  <span className="me-caption">
+                    {signals.session
+                      ? '已开启，下一批将参考本次会话中的浏览。关闭后清除短期兴趣。'
+                      : '开启后，下一批会参考本次点击和前台停留。闲置 5 分钟或最多 30 分钟后结束。'}
+                  </span>
+                  {signals.info && (
+                    <span role="status" className="me-caption">
+                      {signals.info}
+                    </span>
+                  )}
+                  {signals.unknown && (
+                    <Button onClick={() => void signals.toggle()}>核对会话</Button>
+                  )}
+                </div>
+              ) : (
+                <div className="me-session">
+                  <h2>个人推荐</h2>
+                  <span className="me-caption">仅使用当前已授权的偏好。</span>
+                </div>
+              )}
+              <Button
+                type="primary"
+                icon={view ? <ReloadOutlined /> : undefined}
+                loading={busy}
+                disabled={state.busy || !signals.ready || signals.busy || !!state.unknown}
+                onClick={issue}
+              >
+                {view ? '换一批' : '获取推荐'}
+              </Button>
+            </div>
+          </section>
+          {problem && (
+            <Alert
+              type="warning"
+              showIcon
+              message={problem}
+              description={
+                retry && (
+                  <div className="me-notice">
+                    <code>{retry.id}</code>
+                    <div className="obs-line">
+                      <Button onClick={() => void load(retry.id)}>核对原批次</Button>
+                      {retry.input && (
+                        <Button onClick={() => void load(retry.id, retry.input)}>按原号继续</Button>
+                      )}
+                    </div>
+                  </div>
+                )
+              }
+            />
+          )}
+          {busy && (
+            <section className="obs-panel">
+              <Skeleton active />
+            </section>
+          )}
+          {view && !busy && (
+            <section className="obs-panel me-results" ref={resultPanel} tabIndex={-1}>
+              <div className="me-bar">
+                <h2>本批推荐</h2>
+                <span className="me-caption" role="status">
+                  {view.items.length} 条内容{view.degraded ? ' · 已使用备用排序' : ''}
+                </span>
+              </div>
+              {expired && (
+                <Alert message="本批反馈时间已结束，换一批即可继续调整。" type="info" showIcon />
+              )}
+              {!view.items.length ? (
+                <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无合适的内容">
+                  <Link to="/me/preferences">查看已屏蔽内容</Link>
+                </Empty>
+              ) : (
+                <div className="me-list">
+                  {view.items.map((item) => (
+                    <ContentCard
+                      key={item.exposureId}
+                      state={state}
+                      pilot={pilot}
+                      view={view}
+                      item={item}
+                      active={live}
+                      paused={paused}
+                      onBlock={setPaused}
+                      onSaved={() => {
+                        nextPosition.current = item.position;
+                        queue.current?.forget(item);
+                      }}
+                      expanded={expanded === item.exposureId}
+                      onExpand={() => expand(item)}
+                      onVisible={() => queue.current?.enqueue(view, item, 'VISIBLE')}
+                      onDwell={
+                        bound
+                          ? () => void signals.send(view, item, 'DWELL', Date.now(), 5000)
+                          : undefined
+                      }
+                    />
+                  ))}
+                </div>
+              )}
+              {view.measurable && !expired && !!view.items.length && (
+                <div className="me-caption" role="status">
+                  仅在页面位于前台且内容连续可见达标时记录展示。
+                  {stats.waiting > 0 && '有 ' + stats.waiting + ' 条回执待确认。'}
+                  {stats.failed > 0 && '有 ' + stats.failed + ' 条回执未能确认。'}
+                </div>
+              )}
+            </section>
+          )}
+        </>
+      )}
+    </main>
+  );
+}

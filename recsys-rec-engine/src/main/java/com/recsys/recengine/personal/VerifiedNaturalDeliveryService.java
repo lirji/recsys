@@ -193,7 +193,7 @@ public final class VerifiedNaturalDeliveryService {
         String state=done?"COMPLETE":"READY".equals(op.state()) || op.expired()?"PAUSED":"PENDING";
         boolean measurable=done && prefs.measure() && store.sql.now()<op.expiresMs();
         List<PersonalViews.Item> items=done?visible(p,op,prefs).stream().map(v->new PersonalViews.Item(
-                Long.toString(v.entry.itemId()),v.entry.position(),v.content.title(),v.entry.category(),v.entry.exposureId(),
+                Long.toString(v.entry.itemId()),v.entry.position(),v.content.title(),v.entry.category(),v.content.description(),v.entry.exposureId(),
                 measurable?v.entry.receiptRef():null,v.entry.reasonRef())).toList():List.of();
         store.audit(p,"READ",op.operationId());
         return new PersonalViews.View(op.operationId(),op.deliveryId(),state,op.policyVersion(),policy.ratio(),policy.durationMs(),

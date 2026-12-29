@@ -80,3 +80,21 @@ it('脱敏递归副本覆盖历史/原始 JSON 使用的票据字段，不修改
   expect(response.items[0].preparation.qualificationToken).toBe('secret');
   expect(redacted.items[0].preparation.amount).toBe('0.000001');
 });
+
+it('同一基础应用换租户受众或 sid，禁止旧个人请求发给新会话',async()=>{
+  const jwt=(patch:Record<string,unknown>)=>'header.'+btoa(JSON.stringify({
+    iss:'issuer',owner:'test',sub:'alice',azp:'base',aud:['base-org-test'],sid:'first',...patch,
+  }))+'.signature';
+  const { personalScope } = await import('../identity');
+  const original=personalScope(jwt({}))!;
+  expect(original).toBeTruthy();
+  expect(personalScope(jwt({sid:''}))).toBeNull();
+  expect(personalScope(jwt({aud:[]}))).toBeNull();
+  const adapter=vi.fn();
+  http.defaults.adapter=adapter;
+  for(const patch of [{aud:['another-org-test']},{azp:'different'},{sid:'second'}]){
+    auth.token=jwt(patch);
+    await expect(http.get('/api/me/preferences',{expectedPersonalScope:original})).rejects.toMatchObject({code:'ERR_CANCELED'});
+  }
+  expect(adapter).not.toHaveBeenCalled();
+});

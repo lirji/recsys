@@ -96,6 +96,8 @@ const SHELL_CSS = `
 // label 用纯文本(非 <Link>):导航走 Menu onClick→navigate(key),这样收起成图标栏时点图标也能跳转,
 // 且收起态的悬浮 tooltip 直接用 label 文本,干净。
 const NAV_ICON: Record<string, ReactNode> = {
+  '/me/feed': <HeartOutlined />,
+  '/me/preferences': <ControlOutlined />,
   '/overview': <DashboardOutlined />,
   '/user360': <UserOutlined />,
   '/observability': <ApiOutlined />,
@@ -117,9 +119,10 @@ const NAV_ICON: Record<string, ReactNode> = {
 };
 
 // 分组展示顺序(= 侧边菜单分区顺序)。必须与 nav.ts 的 group 值逐字一致。
-const GROUP_ORDER = ['在线链路', '实验与增长', '广告平台', '数据与模型', '平台运维'] as const;
+const GROUP_ORDER = ['个人空间', '在线链路', '实验与增长', '广告平台', '数据与模型', '平台运维'] as const;
 
 const GROUP_ICON: Record<(typeof GROUP_ORDER)[number], ReactNode> = {
+  个人空间: <UserOutlined />,
   在线链路: <ApiOutlined />,
   实验与增长: <ExperimentOutlined />,
   广告平台: <ShopOutlined />,

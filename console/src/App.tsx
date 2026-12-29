@@ -24,7 +24,7 @@ export default function App() {
     !switching &&
     !!user?.roles.includes('ADMIN') &&
     pathname !== '/login' &&
-    pathname !== '/callback';
+    pathname !== '/callback' && !pathname.startsWith('/me/');
   useLayoutEffect(() => {
     observeAsAdmin(allowed);
     if (!ready) return;

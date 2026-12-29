@@ -95,3 +95,14 @@ main.tsx / AuthProvider / GlobalUserProvider / BrowserRouter
 **命令。** 在已登记计划核对输入摘要，预检成功且本人具有运行权限才可申请执行。续办和取消显示原运行号和版本，单独确认。202 后最多主动查询四次，回执不明时仅允许原号查询。取消与执行独立编号。重进页面可在“我的回执”查询。身份变化清空临时历史。隔离前端测试使用脱敏构造响应，服务端用实际数据库和权限组件另测。
 
 **复验。** console 目录执行 npm run lint、npm run test:run、npm run build、npm run test:e2e、npm run test:e2e:extensions。四个新增场景在 Chromium、Firefox、WebKit 和六个宽度通过，覆盖失联、拒绝、质量过期、恢复焦点和原号查询。两个策略对比场景用 VITE_DEBUG_DECISIONS_ENABLED=true 独立构建后按文件补跑。
+
+<a id="personal-ui"></a>
+
+## 本人推荐与偏好 · 2026-12-30
+
+`VITE_AUTH_MODE=oidc` 和 `VITE_CONSOLE_FEATURES=personal` 同时开启后，在个人空间进入 `/me/feed` 和 `/me/preferences`。登录配置沿用 `VITE_CASDOOR_ISSUER`、`VITE_CASDOOR_CLIENT_ID`、`VITE_CASDOOR_ORGANIZATION`。仍由网关和服务端签发许可，旧版演示身份无入口。未批准的内容没有交付，删除、屏蔽或权限撤销后回查也不能恢复原内容。新路由排除在页面体验采集之外。
+
+- 获取推荐须主动操作。仅在本文档有焦点、前台且卡片连续达到服务端指定比例和时长时发送可见回执。详情点击与原曝光绑定。重复点击不新建事实，离线暂存有界，原号回查确认后再处理未知写入。回执队列仅驻留内存，离开页面或切换身份会取消，不能依此保证关页后的最终送达。
+- 仅展示允许公开的理由文本。调整推荐前二次确认，偏好以版本写入，冲突刷新。回到已保存的批次时仍查服务端。浏览器只持有个人操作号、身份范围摘要与期限，个人操作日志不存搜索词、内容或授权引用。
+- `personal-sessions` 还要求身份服务签发可核对的会话标识、后端单独许可和用户主动开启。退出时限时关闭，无法确认时依赖服务端到期。没有可验证设备标识时不显示会话开关。
+- 回归执行 `npm run test:e2e:personal -- --workers=2`。该套件使用独立构建、受控 OIDC 会话和隔离响应，覆盖屏蔽、撤销、断网、切换前后台、达标计时和会话清除。另见真实授权码联调。默认关闭新入口和下游写入即可停止试点，保留已受理数据与发送义务。
