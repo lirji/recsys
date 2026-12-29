@@ -66,7 +66,7 @@ public class GatewaySecurityConfig {
             // 本地演示关闭认证时也不能代理敏感扩展路由。
             http.authorizeExchange(ex -> ex
                     .pathMatchers(HttpMethod.GET, com.recsys.platform.security.ConsoleRoutes.publicReads()).permitAll()
-                    .pathMatchers("/api/console/**", "/api/experiment/versions/**", "/api/experiment/commands/**",
+                    .pathMatchers("/api/debug/**", "/api/console/**", "/api/experiment/versions/**", "/api/experiment/commands/**",
                             "/api/advertiser/catalog-capabilities", "/api/advertiser/search", "/api/advertiser/*/ad/search").denyAll()
                     .anyExchange().permitAll());
             return http.build();
@@ -82,7 +82,7 @@ public class GatewaySecurityConfig {
                                 "/api/recommend/**", "/api/search/**", "/api/feed/**",
                                 "/api/query/**").permitAll()
                         .pathMatchers(HttpMethod.GET, com.recsys.platform.security.ConsoleRoutes.publicReads()).permitAll()
-                        .pathMatchers("/api/console/**").hasRole("ADMIN")
+                        .pathMatchers("/api/debug/**", "/api/console/**").hasRole("ADMIN")
                         // 广告主写侧后台:需广告主或管理员
                         .pathMatchers("/api/advertiser/**").hasAnyRole("ADVERTISER", "ADMIN")
                         // sandbox 交付/回执涉及测试资金，只允许管理员且下游再次校验。

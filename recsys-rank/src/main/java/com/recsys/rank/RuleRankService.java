@@ -44,12 +44,18 @@ public class RuleRankService implements RankService {
         if (candidateItemIds == null || candidateItemIds.isEmpty()) {
             return List.of();
         }
-        var w = props.getWeights();
         Map<String, Double> userFeat = featureService.userFeatures(userId);
         // 批量预取候选特征(一次 pipeline),消除候选循环里逐个 HGETALL 的 N+1
         Map<Long, Map<String, Double>> itemFeats = featureService.itemFeatures(candidateItemIds);
         Map<Long, Item> items = contentService.findByIds(candidateItemIds);
 
+        return score(candidateItemIds, userFeat, itemFeats, items);
+    }
+
+    /** 规则打分只消费本批次输入，诊断时复用此处生成的特征快照。 */
+    List<RankedItem> score(List<Long> candidateItemIds, Map<String, Double> userFeat,
+                           Map<Long, Map<String, Double>> itemFeats, Map<Long, Item> items) {
+        var w = props.getWeights();
         // 特征下标(与 FeatureAssembler.FEATURE_ORDER 对齐)
         int idxPop = FeatureAssembler.FEATURE_ORDER.indexOf("item_pop_norm");
         int idxAff = FeatureAssembler.FEATURE_ORDER.indexOf("user_cat_affinity");

@@ -41,7 +41,7 @@ spring:
         - id: rec-engine
           uri: lb://recsys-rec-engine
           predicates:
-            - Path=/api/recommend/**,/api/search/**,/api/search-ads/**,/api/feed/**,/api/query/**,/api/user/**,/api/ad/**,/api/experiment/**,/api/sandbox/**
+            - Path=/api/recommend/**,/api/search/**,/api/search-ads/**,/api/feed/**,/api/query/**,/api/user/**,/api/ad/**,/api/experiment/**,/api/sandbox/**,/api/debug/decisions
         # 行为上报 → behavior
         - id: behavior
           uri: lb://recsys-behavior

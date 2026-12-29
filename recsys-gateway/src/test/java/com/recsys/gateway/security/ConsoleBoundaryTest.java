@@ -18,6 +18,15 @@ class ConsoleBoundaryTest {
     private final GatewayErrorResponses errors=new GatewayErrorResponses(new ObjectMapper());
     private final AuthProperties props=new AuthProperties();
 
+    @Test void diagnosticNeverOpensWhenAuthenticationIsDisabled() {
+        props.setEnabled(false);
+        var chain = new GatewaySecurityConfig().securityWebFilterChain(ServerHttpSecurity.http(), props,
+                new EdgeCasdoorProperties(), mock(ReactiveJwtDecoder.class), new GatewaySecurityErrorHandler(errors));
+        var client = WebTestClient.bindToWebHandler(x -> x.getResponse().setComplete())
+                .webFilter(new WebFilterChainProxy(chain)).build();
+        client.post().uri("/api/debug/decisions").exchange().expectStatus().is4xxClientError();
+    }
+
     @Test void publicReadsAreExact() {
         var chain=new GatewaySecurityConfig().securityWebFilterChain(ServerHttpSecurity.http(),props,
                 new EdgeCasdoorProperties(),mock(ReactiveJwtDecoder.class),new GatewaySecurityErrorHandler(errors));
@@ -32,6 +41,7 @@ class ConsoleBoundaryTest {
                 "report/experiment-context","items/extra","report/file/extra")) {
             client.get().uri("/api/console/"+path).exchange().expectStatus().isUnauthorized();
         }
+        client.post().uri("/api/debug/decisions").exchange().expectStatus().isUnauthorized();
         client.post().uri("/api/console/experience/batches").exchange().expectStatus().isUnauthorized();
     }
 

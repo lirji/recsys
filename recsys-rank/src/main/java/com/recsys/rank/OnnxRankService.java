@@ -148,6 +148,12 @@ public class OnnxRankService implements RankService {
         }
     }
 
+    /** 隔离诊断沿用同一推理实现，仅消费已冻结的五维特征，不重读在线特征。 */
+    float[] predictSnapshot(float[][] snapshot) throws Exception {
+        if (!ready) throw new IllegalStateException("模型尚未就绪");
+        return predict(snapshot);
+    }
+
     /** 批量推理,返回正类(点击)概率。 */
     private float[] predict(float[][] x) throws Exception {
         try (OnnxTensor in = OnnxTensor.createTensor(env, x);

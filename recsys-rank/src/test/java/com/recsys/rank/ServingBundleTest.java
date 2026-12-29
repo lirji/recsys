@@ -57,6 +57,34 @@ class ServingBundleTest {
                 "recsys.rank.onnx-bundle-sha256=" + digest(Files.readAllBytes(manifest)));
     }
 
+    @Test void diagnosticFreezesInputAndNeverFallsBackToAnotherDelivery() throws Exception {
+        var ids = List.of(2L, 1L);
+        var content = mock(ContentService.class);
+        var item = new com.recsys.content.Item(1L, "", "A", List.of(), "", 0);
+        when(content.findByIds(ids)).thenReturn(Map.of(1L, item, 2L, item));
+        when(features.userFeatures(7)).thenReturn(Map.of("user_act_norm", .4, "user_avg_rating", 4d));
+        when(features.itemFeatures(ids)).thenReturn(Map.of(
+                1L, Map.of("item_pop_norm", .5, "item_avg_rating", 4d),
+                2L, Map.of("item_pop_norm", .5, "item_avg_rating", 3d)));
+        var rule = new RuleRankService(features, content, new RankProperties());
+        bundle(model()).run(c -> {
+            var result = RankComparison.compare(7, ids, features, content, rule, c.getBean(OnnxRankService.class));
+            assertThat(result.comparable()).isTrue();
+            assertThat(result.rows()).extracting(RankComparison.Row::itemId).containsExactly(2L, 1L);
+            assertThat(result.rows()).extracting(RankComparison.Row::gained).containsOnly(0);
+            org.mockito.Mockito.verify(features).itemFeatures(ids);
+            org.mockito.Mockito.verify(features).userFeatures(7);
+            org.mockito.Mockito.verify(content).findByIds(ids);
+            var absent = RankComparison.compare(7, ids, features, content, rule, null);
+            assertThat(absent.comparable()).isFalse();
+            assertThat(absent.rows()).allMatch(row -> row.modelScore() == null && row.gained() == null);
+            assertThat(RankComparison.compare(8, ids, features, content, rule, null).reason()).isEqualTo("missing_inputs");
+            org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+                    RankComparison.compare(7, List.of(1L, 1L), features, content, rule, null))
+                    .isInstanceOf(com.recsys.common.error.PublicErrorException.class);
+        });
+    }
+
     @Test void servesExperimentWithoutEnablingCollection() throws Exception {
         var ids = List.of(1L, 2L);
         when(features.itemFeatures(ids)).thenReturn(Map.of(1L, Map.of("item_pop_norm", .25),
