@@ -32,6 +32,14 @@ public final class VerifiedNaturalDeliveryService {
     private SessionInterestClient sessions;
     private boolean gain;
     private ObjectivePilot objectives;
+    private PersonalSearchService search;
+
+    /** 本地检索独立开关，禁止用于正式测量来源。 */
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    void configureSearch(PersonalSearchService search) {
+        if(verified) throw new IllegalArgumentException("检索试验不能启用正式测量");
+        this.search=search;
+    }
 
     /** 多目标仅接入隔离测量试验，生产来源不得复用。 */
     @org.springframework.beans.factory.annotation.Autowired(required=false)
@@ -91,7 +99,8 @@ public final class VerifiedNaturalDeliveryService {
         var op=store.sql.operation(owner,id);
         if(op!=null && !op.intent().equals(request.intent())) throw conflict();
         if(op!=null && "COMPLETE".equals(op.state())) return show(p,op,prefs);
-        if(!admission) throw denied();
+        // 关闭本人搜索后仅允许已完成的历史回查。新原词不能穿透至通用问答或外部向量服务。
+        if(!admission || "SEARCH".equals(request.scene()) && search==null) throw denied();
         var context=request.sessionRef()==null?null:session(p,prefs,request.sessionRef());
         if(op==null) {
             var policy=policy(p,null);
@@ -131,8 +140,13 @@ public final class VerifiedNaturalDeliveryService {
             var signals=usage!=null && "ACTIVE".equals(usage.outcome())?context.snapshot():null;
             objective=objectives.target(p,signals,store.sql.now());
         }
-        var result=ranking.personalCandidates(req,op.experimentVersion(),
-                new PersonalRanking(prefs,ids->store.permitted(p,ids),interests,objective));
+        var personal=new PersonalRanking(prefs,ids->store.permitted(p,ids),interests,objective);
+        SearchPipeline.Decision decision=null;
+        if("SEARCH".equals(request.scene()) && search!=null) {
+            if(!policy.allowSearch()) throw denied();
+            decision=search.search(p,request.query(),request.size(),op.experimentVersion(),personal,null);
+        }
+        var result=decision==null?ranking.personalCandidates(req,op.experimentVersion(),personal):decision.result();
         if(result==null || !op.experimentVersion().equals(result.version()) || result.response()==null
                 || result.response().userId()!=prefs.userId() || !req.scene().equals(result.response().scene())
                 || result.bucket()==null || result.bucket().length()>2000) throw unavailable();
@@ -170,7 +184,8 @@ public final class VerifiedNaturalDeliveryService {
         if(result.objectives()!=null && (objective==null || !objective.pin().equals(result.objectives().manifest())
                 || !latest.measure())) throw conflict();
         if(!chosen.isEmpty() && objective!=null && result.objectives()==null) throw unavailable();
-        store.complete(p,finalResult,entries,usage,result.objectives());
+        if(decision!=null) search.confirm(p,decision);
+        store.complete(p,finalResult,entries,usage,result.objectives(),decision);
     }
 
     private PersonalSession.Context session(PersonalIdentity p,Snapshot access,UUID ref) {

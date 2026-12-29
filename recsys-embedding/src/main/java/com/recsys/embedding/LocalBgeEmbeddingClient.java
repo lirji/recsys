@@ -36,6 +36,10 @@ import java.util.Map;
 @ConditionalOnProperty(prefix = "recsys.embedding", name = "provider", havingValue = "local")
 public class LocalBgeEmbeddingClient implements EmbeddingClient {
 
+    /** 查询完全在本机执行，模型未就绪时不请求其他服务。 */
+    @Override public boolean localOnly() { return true; }
+
+
     private static final Logger log = LoggerFactory.getLogger(LocalBgeEmbeddingClient.class);
 
     private final EmbeddingProperties props;

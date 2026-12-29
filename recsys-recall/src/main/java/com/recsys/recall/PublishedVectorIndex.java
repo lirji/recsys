@@ -54,6 +54,22 @@ public final class PublishedVectorIndex {
                 .map(m -> m.toRecallItem(RecallChannel.SEMANTIC)).toList();
     }
 
+    /** 本人检索禁止将原文交给网络客户端。非本地、错代、零向量和索引失效均按通道故障处理。 */
+    public List<RecallItem> byLocalQuery(String text, int limit, String scope, String dataset, double minimum) {
+        if (text == null || text.isBlank() || text.length() > 128 || limit < 1 || limit > 512
+                || !Double.isFinite(minimum) || minimum < 0 || minimum > 1) {
+            throw new IllegalArgumentException("语义查询参数无效");
+        }
+        if (!client.localOnly() || !revision.dataset().equals(dataset) || !revision.scope().equals(scope)
+                || !mapper.ready(revision)) throw new IllegalStateException("本地检索未准入");
+        var rows = byQuery(text, limit);
+        if (rows.isEmpty() || rows.stream().anyMatch(r -> r.itemId() <= 0 || !Double.isFinite(r.recallScore())
+                || Math.abs(r.recallScore()) > 1.00001)) throw new IllegalStateException("当前语义检索不可用");
+        return rows.stream().filter(r -> r.recallScore() >= minimum)
+                .sorted(java.util.Comparator.comparingDouble(RecallItem::recallScore).reversed()
+                        .thenComparingLong(RecallItem::itemId)).toList();
+    }
+
     public int hasProfile(long user) { return mapper.hasProfile(revision, user); }
 
     public List<VectorMatch> affinity(long user, Collection<Long> ids) {

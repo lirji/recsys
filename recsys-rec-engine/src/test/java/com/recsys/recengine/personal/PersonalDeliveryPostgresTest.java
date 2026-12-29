@@ -60,6 +60,7 @@ class PersonalDeliveryPostgresTest {
     private JdbcTemplate db;
     private PreferenceService users;
     private PersonalDeliveryStore store;
+    private SqlSessionTemplate session;
     private VerifiedNaturalDeliveryService service;
     private MockMvc http;
 
@@ -73,7 +74,7 @@ class PersonalDeliveryPostgresTest {
         for(String path:List.of("db/preferences/V001__preference.sql","db/personal-delivery/V001__personal_delivery.sql")) {
             db.execute(new ClassPathResource(path).getContentAsString(StandardCharsets.UTF_8));
         }
-        var session=new SqlSessionTemplate(SpringSqlSessions.create(ds,"classpath*:mapper/*/primary/**/*.xml"));
+        session=new SqlSessionTemplate(SpringSqlSessions.create(ds,"classpath*:mapper/*/primary/**/*.xml"));
         users=new PreferenceService(session.getMapper(PreferenceMapper.class),ds,"test",true);
         store=new PersonalDeliveryStore(session);
         for(var p:List.of(PERSON,OTHER)) db.update("""
@@ -127,6 +128,89 @@ class PersonalDeliveryPostgresTest {
     }
     private static PersonalProof.Request proof(PersonalViews.Item item) {
         return new PersonalProof.Request(PERSON,UUID.fromString(item.exposureId()),UUID.fromString(item.receiptRef()));
+    }
+
+    private void dictionary() throws Exception {
+        db.execute("DROP SCHEMA IF EXISTS search_v2 CASCADE; DROP TABLE IF EXISTS item,search_alias");
+        db.execute("""
+                CREATE TABLE item (item_id bigint PRIMARY KEY,title text NOT NULL,category text);
+                COMMENT ON TABLE item IS '隔离内容';
+                COMMENT ON COLUMN item.item_id IS '物品';
+                COMMENT ON COLUMN item.title IS '目录原名';
+                COMMENT ON COLUMN item.category IS '类别';
+                INSERT INTO item VALUES (10,'Title 10','Comedy'),(11,'Title 11','Comedy');
+                """);
+        for(var path:List.of("db/search/V001__aliases.sql","db/search/V002__title_dictionary.sql",
+                "db/personal-delivery/V004__search_decision.sql")) {
+            db.execute(new ClassPathResource(path).getContentAsString(StandardCharsets.UTF_8));
+        }
+        db.update("""
+                INSERT INTO search_v2.dictionary(scope,generation,dataset,approval,tokenizer,digest,valid_until)
+                VALUES('test','g1',?,'lab','title-grams-v1',?,now()+interval '1 day')
+                ""","d".repeat(64),"0".repeat(64));
+        var key=new com.recsys.content.TitleDictionary.Key("test","g1");
+        var writer=new com.recsys.content.TitleDictionary(session,
+                com.recsys.content.persistence.model.CatalogTable.OWNED,key,"d".repeat(64));
+        var a=new com.recsys.content.TitleDictionary.Word("zh","translation","海上灯塔","lab",true);
+        var b=new com.recsys.content.TitleDictionary.Word("zh","alias","海上旅行","lab",true);
+        var c=new com.recsys.content.TitleDictionary.Word("zh","alias","海岛私词","lab",false);
+        var doc1=new com.recsys.content.TitleDictionary.Document(10,false,List.of(a));
+        var doc2=new com.recsys.content.TitleDictionary.Document(11,false,List.of(b,c));
+        writer.synchronize(new com.recsys.content.TitleDictionary.Change(key,"d".repeat(64),"lab",1,"0".repeat(64),
+                List.of(doc1,doc2)),"1".repeat(64));
+        db.update("UPDATE search_v2.dictionary SET active=true");
+    }
+
+    @Test void personalSearchOnlyApprovedTermsRateAndAtomicRanks() throws Exception {
+        dictionary();
+        var meters=new io.micrometer.core.instrument.simple.SimpleMeterRegistry();
+        try(var redis=new org.testcontainers.containers.GenericContainer<>("redis:7-alpine").withExposedPorts(6379)) {
+            redis.start();
+            var connection=new org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory(redis.getHost(),redis.getMappedPort(6379));
+            connection.afterPropertiesSet();
+            var template=new org.springframework.data.redis.core.StringRedisTemplate(connection);
+            try(var pilot=new PersonalSearchService(session,store,users,content,template,meters,null,"test","g1",
+                    "d".repeat(64),"db",false,true,true,false,.7,false,"","")) {
+                service.configureSearch(pilot);
+                var props=new AuthProperties();
+                props.setInternalSecret(UUID.randomUUID().toString());
+                var access=new PersonalAccess(props,"test");
+                http=MockMvcBuilders.standaloneSetup(new PersonalSearchController(access,pilot),
+                        new PersonalDeliveryController(access,service,users)).setControllerAdvice(new GlobalExceptionHandler()).build();
+                String payload="{\"prefix\":\"海上\",\"locale\":\"zh\",\"limit\":5}";
+                var response=http.perform(post(PATH+"suggestions").contentType("application/json").content(payload))
+                        .andExpect(status().isOk()).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
+                assertThat(response).contains("海上灯塔","海上旅行","g1/1").doesNotContain("海岛私词","itemId","subject","Title");
+                http.perform(post(PATH+"suggestions?prefix=a").contentType("application/json").content(payload))
+                        .andExpect(status().isBadRequest());
+                http.perform(post(PATH+"suggestions").contentType("application/json").content("{\"userId\":1,"+payload.substring(1)))
+                        .andExpect(status().isBadRequest());
+                assertThat(db.queryForObject("SELECT count(*) FROM personal_delivery_v1.delivery",Long.class)).isZero();
+                var query=new VerifiedNaturalDeliveryService.Request(id,"SEARCH",3,"海上");
+                var v=service.issue(PERSON,query);
+                assertThat(v.items()).extracting(PersonalViews.Item::itemId).containsExactly("10","11");
+                assertThat(v.degraded()).isFalse();
+                assertThat(service.issue(PERSON,query)).isEqualTo(v);
+                assertThat(db.queryForObject("SELECT count(*) FROM personal_delivery_v1.search_rank",Long.class)).isEqualTo(2);
+                assertThat(db.queryForObject("SELECT semantic FROM personal_delivery_v1.search_attempt",String.class)).isEqualTo("OFF");
+                assertThatThrownBy(()->service.issue(PERSON,new VerifiedNaturalDeliveryService.Request(id,"SEARCH",3,"海岛")))
+                        .isInstanceOf(PublicHttpException.class);
+                db.update("UPDATE personal_delivery_v1.content_grant SET enabled=false WHERE item_id=11");
+                assertThat(service.read(PERSON,id).items()).hasSize(1);
+                assertThat(pilot.suggest(PERSON,"海","zh",10).suggestions()).extracting("text").containsExactly("海上灯塔");
+                var empty=service.issue(PERSON,new VerifiedNaturalDeliveryService.Request(UUID.randomUUID(),"SEARCH",3,"无对应片名"));
+                assertThat(empty.items()).isEmpty();
+                assertThat(empty.emptyReason()).isNotBlank();
+                var key="me:search:"+PersonalIdentity.reference("search-limit","test",PERSON.source(),PERSON.subject(),"suggest");
+                template.opsForValue().set(key,"8",java.time.Duration.ofSeconds(3));
+                http.perform(post(PATH+"suggestions").contentType("application/json").content(payload))
+                        .andExpect(status().isTooManyRequests());
+                assertThat(pilot.suggest(OTHER,"海","zh",10).suggestions()).hasSize(1);
+                db.update("UPDATE personal_delivery_v1.policy SET active=false");
+                http.perform(post(PATH+"suggestions").contentType("application/json").content(payload)).andExpect(status().isForbidden());
+                verify(rank,never()).personalCandidates(any(),anyString(),any());
+            } finally { connection.destroy(); }
+        } finally { meters.close(); }
     }
 
     @Test void objectiveScopeFenceAndContributionAreAtomic() throws Exception {

@@ -1,6 +1,19 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.recsys.recengine.persistence.mapper.primary.PersonalDeliveryMapper">
+    <insert id="search">
+        INSERT INTO personal_delivery_v1.search_attempt
+            (delivery_id,lexical,semantic,image,rerank,dictionary_revision,dictionary_digest,vector_version,image_version,model_version)
+        SELECT d.delivery_id,#{lexical},#{semantic},#{image},#{rerank},#{revision},#{digest},#{vectorVersion},#{imageVersion},#{modelVersion}
+          FROM personal_delivery_v1.delivery d
+          JOIN personal_delivery_v1.policy p ON p.scope=d.scope AND p.source=d.source AND p.version=d.policy_version
+         WHERE d.delivery_id=#{delivery}::uuid AND d.scene='SEARCH' AND d.state='COMPLETE'
+           AND p.traffic='ISOLATED' AND p.active AND NOT p.revoked AND p.allow_search
+    </insert>
+    <insert id="searchRank">
+        INSERT INTO personal_delivery_v1.search_rank(scope,delivery_id,item_id,lexical_rank,semantic_rank,visual_rank,rrf)
+        VALUES(#{scope},#{id}::uuid,#{row.itemId},#{row.lexicalRank},#{row.semanticRank},#{row.visualRank},#{row.score})
+    </insert>
     <select id="policy" resultType="com.recsys.recengine.persistence.mapper.primary.PersonalDeliveryMapper$Policy" useCache="false">
         SELECT version,traffic,ratio,duration_ms,ttl_ms,allow_search,revoked
           FROM personal_delivery_v1.policy WHERE scope=#{p.scope} AND source=#{p.source}

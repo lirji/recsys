@@ -54,6 +54,12 @@ final class PersonalDeliveryStore {
 
     /** 目标证据和最终槽位在同一事务提交，回退不伪造五头输出。 */
     boolean complete(PersonalIdentity person,Result result,List<Entry> items,SessionUsage usage,ObjectivePilot.Decision objective) {
+        return complete(person,result,items,usage,objective,null);
+    }
+
+    /** 检索证据与交付、槽位同成同败，仅保留真实签发物品的来源。 */
+    boolean complete(PersonalIdentity person,Result result,List<Entry> items,SessionUsage usage,
+                     ObjectivePilot.Decision objective,SearchPipeline.Decision search) {
         return Boolean.TRUE.equals(tx.execute(t->{
             if(result.slots()!=items.size()) throw unavailable();
             if(sql.freeze(result)!=1) return false;
@@ -61,6 +67,16 @@ final class PersonalDeliveryStore {
                 if(sql.slot(person.scope(),result.deliveryId(),item)!=1) throw unavailable();
             }
             if(usage!=null && sql.usage(usage)!=1) throw unavailable();
+            if(search!=null) {
+                var head=search.head();
+                if(objective!=null || sql.search(new SearchAttempt(result.deliveryId(),search.lexical(),search.semantic(),
+                        search.image(),search.rerank(),head==null?null:head.revision(),head==null?null:head.digest(),
+                        search.vectorVersion(),search.imageVersion(),search.modelVersion()))!=1) throw conflict();
+                for(var slot:items) {
+                    var rank=search.ranks().get(slot.itemId());
+                    if(rank==null || sql.searchRank(person.scope(),result.deliveryId(),rank)!=1) throw unavailable();
+                }
+            }
             if(objective!=null) {
                 if(sql.recordObjective(result.deliveryId(),objective.manifest(),objective.outcome())!=1) throw conflict();
                 if(objective.applied()) for(var item:items) {

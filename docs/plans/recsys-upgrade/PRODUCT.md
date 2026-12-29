@@ -147,3 +147,49 @@ mvn -B -pl recsys-rec-engine,recsys-offline -am test -Dsurefire.failIfNoSpecifie
 ```
 
 本地同一批 2,400 个隔离样本分为 1,200 训练、600 校准、600 留出。7 日留存演算 212/600，只验证计数。五头在真实 JVM 与 Python 三个固定向量上核对。留出点击、条件播放、完播和收藏 AUC 约为 0.685、0.709、0.686、0.660。观看比例采用均方误差，约 0.060。完播校准误差从 0.038 升至 0.109。分母、长短内容、冷暖用户、校准前后误差逐项写入 evaluation.json。该结果不可作为正式校准改善、收益或上线证据。
+
+<a id="search-lab"></a>
+
+## 38～40　词典、联想和独立检索试验
+
+**开启与撤销。** 在隔离内容投影上顺序装入 [V001](../../../recsys-content/src/main/resources/db/search/V001__aliases.sql) 和 [V002](../../../recsys-content/src/main/resources/db/search/V002__title_dictionary.sql)。每个范围和词典代先由所有者登记冻结数据摘要、批准引用、分词版本 title-grams-v1、初始摘要为 64 个 0、有效期，默认不允许读取。新代与旧别名写入任务分开。内容所有者独占写权限，检索方只读。输入使用 [TitleDictionary.Change](../../../recsys-content/src/main/java/com/recsys/content/TitleDictionary.java) 定义的 JSON 文档，完整替换每件物品，删除必须传空词条数组。单批最多 500 件，每件最多 32 个词。只有标为可联想的词条可向用户展示。不得从私有检索历史补词或自动生成拼音。
+
+[title-dictionary](../../../recsys-offline/src/main/java/com/recsys/offline/TitleDictionaryJob.java) 使用独立 PostgreSQL 的 DATASET_JDBC_URL、DATASET_DB_USER、DATASET_DB_PASSWORD 和固定的 DICTIONARY_SCOPE、DICTIONARY_APPROVAL。初次完整导入传 `--chain-dir` 与 `--chain-sha256`。清单和各批文件均以自身 SHA256 加 .json 命名，清单含 schema=1 和按顺序列出的 batches 摘要数组。先验证连续性和全部文件，逐批锁定进度再写，重跑核对同一前缀。后续单批传 `--change` 绝对路径与 `--change-sha256`，每批包含上一批摘要及下一个 revision。两种模式均传 `--dataset-id` 和 `--generation`。同号异文、缺批、乱序、错代、错授权、写入失败均不能跨过进度。大批初建在未激活的新代完成，核对最后摘要、覆盖和合法性后再批准读取。停止读取时撤销 active，停止全部写读时同时终止有效期和写账号权限。
+
+**开关与故障。** 本人域及 admission 已开、ISOLATED 政策明确允许搜索、当前内容和用户均获授权时，使用 `recsys.personal.search.enabled`，同前缀设置 generation、dataset。引擎库需先应用 [搜索证据迁移](../../../recsys-rec-engine/src/main/resources/db/personal-delivery/V004__search_decision.sql)。停用后只回查已交付的历史，不将新查询交给通用问答。所有搜索能力初始关闭。suggestions 打开后每主体每秒至多 8 次联想，交付每秒 4 次，Redis 故障停止签发。联想只传 POST JSON，先查前缀，无可展示结果才查纠错，不自动替换查询，不产生曝光。读取时复核内容、屏蔽、许可、偏好与词典水位。未纳入未经批准的聚合热词。
+
+**候选与证据。** 词法使用统一规范化、连续片段逆文档频率与编辑距离，纠错需本人再次确认。semantic 只允许版本相符的本机编码器和已发布向量，默认相似度门槛 0.64。每路最多 100，按词法 1、语义 0.8、图像 1 与 k=60 计算加权倒数排名融合。权益过滤先于模型，明确年份必须得到同一词条确认。rerank 另传 directory、sha256，读取 [离线合成交叉注意力模型](../../../recsys-offline/train/train_search_pairs.py)。按码点编码，每侧 32 位，超长取头 24、尾 8，最多处理前 32 个合法候选。命中别名使用相应获准文字，头部精确匹配优先。输入输出、动态批次、探针和摘要不符均回到融合序。单路失败记实际回退，双路不可用与合法零命中分开。新查询不补首页热门。查询原文、候选全集不进证据，只有实际交付的物品才有库内通道名次。
+
+### 可复现的词族回放
+
+仅供本机独立训练库，必须已有上述 MovieLens 批次与[已发布的向量](SERVING.md#published-indexes)。先用 [lab.sql](../../../recsys-rec-engine/src/test/resources/search/lab.sql) 建立全新的 search_lab，再在相同 search_path 应用上述两版 search 迁移。词典按范围 local48、代 searchlab1、批准引用 synthetic-lab 和下列批次摘要登记为未启用。JDBC 地址附加 currentSchema=search_lab,public，凭据在进程环境提供。下列目录全部使用绝对路径。审核后开启读取的步骤与批次写入分离。
+
+```sh
+export PROBE_DATA_ID=30475b0983e793953d9cc179b3d1898509f5d43bea59a42acb01e19963810bf8
+export DICTIONARY_SCOPE=local48 DICTIONARY_APPROVAL=synthetic-lab
+export PROBE_VECTOR_SHA256=d85e8601e92e3d6dbe83922b4f79dde1f89f31bad98488d440cec2e6690218ff
+python3 scripts/check_local_search.py prepare "$MOVIES_CSV" "$PROBE_DICTIONARY"
+# 将 chain、final、queries 核对并分别导出为 PROBE_SEARCH_CHAIN、PROBE_SEARCH_FINAL、PROBE_SEARCH_LABELS
+java -jar "$OFFLINE_JAR" --job=title-dictionary --dataset-id="$PROBE_DATA_ID" --generation=searchlab1 \
+  --chain-dir="$PROBE_DICTIONARY" --chain-sha256="$PROBE_SEARCH_CHAIN"
+# 核对进度、最终摘要及来源后，在独立库激活该代
+"$TRAIN_PYTHON" recsys-offline/train/train_search_pairs.py --scope local48 --dataset "$PROBE_DATA_ID" --bundle "$PROBE_PAIR_DIR"
+# 将该次清单的独立摘要固定为 PROBE_PAIR_SHA 后运行
+mvn -B -DuseFilter=true -pl recsys-rec-engine -am test -Dsurefire.failIfNoSpecifiedTests=false \
+  -Dtest=LocalSearchReplayIT,PublishedSearchTest,SearchPipelineTest,SearchFusionTest,PersonalDeliveryPostgresTest,TitleDictionaryPostgresTest,SearchRelevanceScorerTest,SearchExecutionTest
+python3 scripts/check_local_search.py summary recsys-rec-engine/target/local-search-replay.json
+```
+
+- PROBE_SEARCH_CHAIN 为 `c431bccd71a28bcb91fdae0ac686becf8b1fc8e2d439e868f76b92f7973bc67a`，PROBE_SEARCH_FINAL 为 `9554bbf636c31d7814c99dc9b84027e497623a2198169b5e0a759a8dd30a85af`，PROBE_SEARCH_LABELS 为 `102c8b7856cdb1c4b5d1c99a0e6b24ce8a46f0c24380b23df1e9000f4993ad43`。9,742 件中 9,740 件进入词典，标题超长的 95165、95965 明确排除。78 批、9,772 个词条、466,746 条文档片段。实际离线 JAR 用时 76.132 s，整链重跑 0.799 s。原英文全文与向量仍含全部 9,742 件。
+- PROBE_PAIR_SHA 本轮为 `ae0baa6429bd69e2cc6b8f4777888dc05f2c438a0dbb08d6aa608dd2bb1256e9`。合成词族训练 500、独立保留 100，校验同一 ONNX 的 1、4、64 条动态输入，Java 复核探针和错误摘要、错范围拒绝。对照源均为本地。两条拼错的查询保持零命中，纠错须再确认。首轮中一条中文精确译名在外文标题精排中被挤掉，另一条无对应年份被语义误召。改为以实际词条精排、保护头部精确命中，并校验年份后，对相同 79 条重跑。
+- 34 条英文全名、4 条英文片段、中文合成标题、繁简或别名、全拼、缩写各 8 条，另有歧义、数字、长尾、拼错、无匹配共 9 条。正例 76 条计算相关性，所有 79 条计算零结果率和延时。英文全名在旧英文与新词法路径均首位正确。三个预期空结果在词法、融合、精排下均为空。原英文和语义单路是裸查询，其余包含本地硬过滤和词典复核。回放使用内存只读内容与固定授权，检索预算放宽以测完整路径，延迟受并发构建影响，不能外推生产。
+
+|路径|NDCG@10|MRR@10|Recall@10|零结果率|P95 / P99 毫秒|
+|---|---:|---:|---:|---:|---:|
+|原英文|0.5083|0.5066|0.5132|48.10%|19.1 / 43.2|
+|新词法|0.9737|0.9737|0.9737|6.33%|183.0 / 448.0|
+|本地英文 BGE|0.4820|0.4803|0.4868|48.10%|114.5 / 208.8|
+|融合|0.9737|0.9737|0.9737|6.33%|201.3 / 250.5|
+|加精排|0.9737|0.9737|0.9737|6.33%|166.3 / 206.7|
+
+按词族配对有放回重采样 2,000 次。相对新词法，语义单路 NDCG 低 50.50%，绝对差的 95% 区间为 −0.6096 至 −0.2969。融合对词法、精排对融合的实测差均为 0，区间也均为 0。样本小、中文词为合成且已用于回归修复，不能据此宣布有业务收益或模型等价。保留显式选择，待经授权的独立盲评和预先确定的英文容忍范围。

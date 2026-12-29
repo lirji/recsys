@@ -66,7 +66,11 @@ public final class RecallArtifacts {
     }
 
     private byte[] checked(String name, String hash, int cap) throws IOException {
-        Path file = directory.resolve(name);
+        return verifiedBytes(directory.resolve(name), hash, cap);
+    }
+
+    /** 同一目录下的其他本地模型共用文件上限和读取后摘要检查。 */
+    static byte[] verifiedBytes(Path file, String hash, int cap) throws IOException {
         require(Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS));
         long length = Files.size(file);
         require(length > 0 && length <= cap);

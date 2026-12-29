@@ -16,6 +16,13 @@ public interface PersonalDeliveryMapper {
                      Long issuedMs,Long expiresMs,Integer slots) {}
     record Result(String deliveryId,long fence,String bucket,String requested,String served,String reason,String artifact,
                   long preferenceVersion,long issuedMs,long expiresMs,int slots) {}
+    record SearchAttempt(String delivery,String lexical,String semantic,String image,String rerank,
+                         Long revision,String digest,String vectorVersion,String imageVersion,String modelVersion) {}
+    /** 与最终交付同时写入真实搜索分支，禁止未准入来源。 */
+    int search(SearchAttempt search);
+    /** 只记录最终交付中包含的物品。 */
+    int searchRank(@Param("scope") String scope,@Param("id") String id,
+                   @Param("row") com.recsys.recall.SearchFusion.Candidate row);
     record SessionUsage(String deliveryId,String policy,long generation,String outcome) {}
     /** 与交付槽位一起冻结本次会话增益口径。 */
     int usage(SessionUsage usage);
