@@ -1,0 +1,100 @@
+package com.recsys.recengine;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.recsys.common.dto.RecommendItem;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import org.junit.jupiter.api.*;
+import org.springframework.data.redis.connection.RedisStandaloneConfiguration;
+import org.springframework.data.redis.connection.lettuce.LettuceClientConfiguration;
+import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.testcontainers.containers.GenericContainer;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+
+import java.time.Duration;
+import java.util.List;
+import java.util.concurrent.*;
+import java.util.stream.LongStream;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/** 使用独立 Redis 验证旧请求迟到、失效与故障恢复，不触碰共享数据。 */
+@Testcontainers(disabledWithoutDocker = true)
+class RecCacheRedisTest {
+    @Container static final GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
+    static LettuceConnectionFactory factory;
+    static StringRedisTemplate template;
+    final RecEngineProperties props = new RecEngineProperties();
+    final SimpleMeterRegistry metrics = new SimpleMeterRegistry();
+
+    @BeforeAll static void open() {
+        var config = new RedisStandaloneConfiguration(redis.getHost(), redis.getMappedPort(6379));
+        var client = LettuceClientConfiguration.builder().commandTimeout(Duration.ofSeconds(1)).build();
+        factory = new LettuceConnectionFactory(config, client);
+        factory.afterPropertiesSet();
+        factory.start();
+        template = new StringRedisTemplate(factory);
+    }
+
+    @AfterAll static void close() {
+        if (factory != null) factory.destroy();
+    }
+
+    private static List<RecommendItem> items(int n) {
+        return LongStream.rangeClosed(1,n).mapToObj(id ->
+                new RecommendItem(id, .5, List.of("HOT"), "ok", "one-use")).toList();
+    }
+
+    @Test void delayedWritesStayScoped() throws Exception {
+        var cache = new RecCache(template, new ObjectMapper(), props, metrics);
+        var small = new RecCache.Scope(7,"场:景",3,"v:1");
+        var large = new RecCache.Scope(7,"场:景",10,"v:1");
+        var current = new RecCache.Scope(7,"场:景",3,"v:2");
+        var ready = new CountDownLatch(1);
+        var resume = new CountDownLatch(1);
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            var old = pool.submit(() -> {
+                ready.countDown();
+                assertTrue(resume.await(10, TimeUnit.SECONDS));
+                cache.put(small,items(3),"old");
+                return true;
+            });
+            assertTrue(ready.await(10,TimeUnit.SECONDS));
+            cache.put(current,items(3),"new");
+            cache.put(large,items(10),"large");
+            resume.countDown();
+            old.get(10,TimeUnit.SECONDS);
+        }
+        assertEquals("new",cache.get(current).bucketTag());
+        assertEquals("old",cache.get(small).bucketTag());
+        assertEquals(10,cache.get(large).items().size());
+        assertNull(cache.get(small).items().getFirst().exposureId());
+        template.opsForValue().set(small.key(),template.opsForValue().get(large.key()));
+        assertNull(cache.get(small));
+        template.opsForValue().set(small.key(),"{");
+        assertNull(cache.get(small));
+        assertEquals(2,metrics.counter("recsys.recommend.result.cache.events","reason","invalid").count());
+    }
+
+    @Test void expiryAndUnavailableRedisDoNotBreakDelivery() throws Exception {
+        var cache = new RecCache(template, new ObjectMapper(), props, metrics);
+        var scope = new RecCache.Scope(9,"feed",3,null);
+        cache.put(scope,items(2),"short");
+        assertNull(cache.get(scope));
+        props.getCache().setRecTtlSeconds(1);
+        cache.put(scope,items(3),"old");
+        assertNotNull(cache.get(scope));
+        Thread.sleep(1200);
+        assertNull(cache.get(scope));
+        assertEquals(0,redis.execInContainer("redis-cli","CLIENT","PAUSE","2700","ALL").getExitCode());
+        assertNull(cache.get(scope));
+        assertDoesNotThrow(() -> cache.put(scope,items(3),"timeout"));
+        assertEquals(1,metrics.counter("recsys.recommend.result.cache.events","reason","read_error").count());
+        assertEquals(1,metrics.counter("recsys.recommend.result.cache.events","reason","write_error").count());
+        Thread.sleep(1100);
+        props.getCache().setRecTtlSeconds(300);
+        cache.put(scope,items(3),"restored");
+        assertEquals("restored",cache.get(scope).bucketTag());
+    }
+}
