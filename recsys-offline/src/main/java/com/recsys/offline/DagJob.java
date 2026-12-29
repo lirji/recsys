@@ -11,9 +11,10 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Component;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
 
 import java.time.Duration;
-import java.time.LocalDateTime;
+import java.util.UUID;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -41,6 +42,21 @@ public class DagJob implements OfflineJob {
     private static final String LOCK_KEY = "job:dag:lock";
     private static final Duration LOCK_TTL = Duration.ofHours(6);
     private static final Duration STATUS_TTL = Duration.ofDays(7);
+    // 单机 Redis 上比较持有者与写入必须原子完成，不能先 GET 再 DEL/SET。
+    private static final DefaultRedisScript<Long> RELEASE = new DefaultRedisScript<>("""
+            if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
+            return redis.call('DEL', KEYS[1])
+            """, Long.class);
+    private static final DefaultRedisScript<Long> PUBLISH = new DefaultRedisScript<>("""
+            if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
+            redis.call('SET', KEYS[2], ARGV[2], 'PX', ARGV[3])
+            return 1
+            """, Long.class);
+    private static final DefaultRedisScript<Long> RENEW = new DefaultRedisScript<>("""
+            if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
+            return redis.call('PEXPIRE', KEYS[1], ARGV[2])
+            """, Long.class);
+
 
     /** 作业 → 直接依赖(缺项=无依赖)。口径参照 CLAUDE.md 的引导顺序。 */
     private static final Map<String, List<String>> DEPS = Map.ofEntries(
@@ -100,17 +116,20 @@ public class DagJob implements OfflineJob {
             return;
         }
         StringRedisTemplate redis = redisProvider.getIfAvailable();
-        acquireLock(redis);
+        String owner = UUID.randomUUID().toString();
+        acquireLock(redis, owner);
         try {
-            execute(order, byName, redis, args);
+            execute(order, byName, redis, args, owner);
         } finally {
-            releaseLock(redis);
+            releaseLock(redis, owner);
         }
     }
 
     private void execute(List<String> order, Map<String, OfflineJob> byName,
-                         StringRedisTemplate redis, ApplicationArguments args) {
+                         StringRedisTemplate redis, ApplicationArguments args, String owner) {
         for (int i = 0; i < order.size(); i++) {
+            // 每步执行前重新核验，租约丢失后不得继续启动下游。
+            renew(redis, owner);
             String name = order.get(i);
             log.info("──[{}/{}] 执行作业 {} ─────────────", i + 1, order.size(), name);
             long t0 = System.currentTimeMillis();
@@ -118,14 +137,14 @@ public class DagJob implements OfflineJob {
                 byName.get(name).run(args);
             } catch (Exception failure) {
                 var safe = JobFailures.publicFailure(failure);
-                recordStatus(redis, name, JobState.FAIL, safe.errorCode());
-                recordSkipped(order.subList(i + 1, order.size()), redis);
+                recordStatus(redis, owner, name, JobState.FAIL, safe.errorCode());
+                recordSkipped(order.subList(i + 1, order.size()), redis, owner);
                 log.error("{} job={}", safe.errorCode().displayMessage(), name);
                 throw safe;
             }
             // 状态和业务效果并非一个事务；写状态失败只能停止后续，不能声称业务未执行。
-            if (!recordStatus(redis, name, JobState.OK, null)) {
-                recordSkipped(order.subList(i + 1, order.size()), redis);
+            if (!recordStatus(redis, owner, name, JobState.OK, null)) {
+                recordSkipped(order.subList(i + 1, order.size()), redis, owner);
                 throw new PublicErrorException(ErrorCode.JOB_STATUS_WRITE_FAILED);
             }
             log.info("{} 完成({} ms)", name, System.currentTimeMillis() - t0);
@@ -133,8 +152,8 @@ public class DagJob implements OfflineJob {
         log.info("run-dag 全部完成:{}", order);
     }
 
-    private void recordSkipped(List<String> skipped, StringRedisTemplate redis) {
-        for (String name : skipped) recordStatus(redis, name, JobState.SKIPPED, ErrorCode.JOB_DEPENDENCY_FAILED);
+    private void recordSkipped(List<String> skipped, StringRedisTemplate redis, String owner) {
+        for (String name : skipped) recordStatus(redis, owner, name, JobState.SKIPPED, ErrorCode.JOB_DEPENDENCY_FAILED);
     }
 
     private List<String> resolveTargets(ApplicationArguments args) {
@@ -167,11 +186,11 @@ public class DagJob implements OfflineJob {
     }
 
     // 锁与状态均需可确认；缺少Redis时在执行前拒绝，不无锁运行后报成功。
-    private void acquireLock(StringRedisTemplate redis) {
+    private void acquireLock(StringRedisTemplate redis, String owner) {
         if (redis == null) throw new PublicErrorException(ErrorCode.JOB_LOCK_UNAVAILABLE);
         Boolean acquired;
         try {
-            acquired = redis.opsForValue().setIfAbsent(LOCK_KEY, LocalDateTime.now().toString(), LOCK_TTL);
+            acquired = redis.opsForValue().setIfAbsent(LOCK_KEY, owner, LOCK_TTL);
         } catch (RuntimeException failure) {
             throw new PublicErrorException(ErrorCode.JOB_LOCK_UNAVAILABLE, failure);
         }
@@ -179,19 +198,29 @@ public class DagJob implements OfflineJob {
         if (!acquired) throw new PublicErrorException(ErrorCode.JOB_ALREADY_RUNNING);
     }
 
-    private void releaseLock(StringRedisTemplate redis) {
+    private void renew(StringRedisTemplate redis, String owner) {
+        Long renewed;
         try {
-            redis.delete(LOCK_KEY);
+            renewed = redis.execute(RENEW, List.of(LOCK_KEY), owner, Long.toString(LOCK_TTL.toMillis()));
+        } catch (RuntimeException failure) {
+            throw new PublicErrorException(ErrorCode.JOB_LOCK_UNAVAILABLE, failure);
+        }
+        if (!Long.valueOf(1).equals(renewed)) throw new PublicErrorException(ErrorCode.JOB_LOCK_UNAVAILABLE);
+    }
+
+    private void releaseLock(StringRedisTemplate redis, String owner) {
+        try {
+            redis.execute(RELEASE, List.of(LOCK_KEY), owner);
         } catch (RuntimeException failure) {
             // 释放失败仅说明锁可能保留到原TTL，不能撤销已经发生的业务效果。
             log.warn("{} failureType={}", ErrorCode.JOB_LOCK_RELEASE_FAILED.displayMessage(), failure.getClass().getSimpleName());
         }
     }
 
-    private boolean recordStatus(StringRedisTemplate redis, String job, JobState state, ErrorCode code) {
+    private boolean recordStatus(StringRedisTemplate redis, String owner, String job, JobState state, ErrorCode code) {
         try {
-            redis.opsForValue().set(RedisKeys.jobStatus(job), JobStatusRecord.now(state, code).encoded(), STATUS_TTL);
-            return true;
+            return Long.valueOf(1).equals(redis.execute(PUBLISH, List.of(LOCK_KEY, RedisKeys.jobStatus(job)),
+                    owner, JobStatusRecord.now(state, code).encoded(), Long.toString(STATUS_TTL.toMillis())));
         } catch (RuntimeException failure) {
             log.warn("{} job={} failureType={}", ErrorCode.JOB_STATUS_WRITE_FAILED.displayMessage(), job, failure.getClass().getSimpleName());
             return false;

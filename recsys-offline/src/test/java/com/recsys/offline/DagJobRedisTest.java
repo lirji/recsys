@@ -82,6 +82,23 @@ class DagJobRedisTest {
             assertEquals(0, calls.get());
         } finally { awaitRedis(); }
     }
+    @Test void lateOwnerCannotPublishSkipDownstreamOrDeleteSuccessorLock() {
+        var later = new AtomicInteger();
+        var work = dag(redis, job("first", () -> {
+            // 在业务步骤内模拟租约到期并由新运行接手，旧运行随后才完成。
+            redis.delete("job:dag:lock");
+            assertTrue(redis.opsForValue().setIfAbsent("job:dag:lock", "successor", Duration.ofMinutes(1)));
+            redis.opsForValue().set(RedisKeys.jobStatus("first"), "new-first");
+            redis.opsForValue().set(RedisKeys.jobStatus("later"), "new-later");
+        }), job("later", later::incrementAndGet));
+        assertEquals(ErrorCode.JOB_STATUS_WRITE_FAILED, assertThrows(PublicErrorException.class,
+                () -> work.run(args("--targets=first,later"))).errorCode());
+        assertEquals(0, later.get());
+        assertEquals("successor", redis.opsForValue().get("job:dag:lock"));
+        assertEquals("new-first", redis.opsForValue().get(RedisKeys.jobStatus("first")));
+        assertEquals("new-later", redis.opsForValue().get(RedisKeys.jobStatus("later")));
+    }
+
     @Test void statusTimeoutDoesNotUndoEffectsOrRunDownstream() throws Exception {
         var executed = new AtomicInteger(); var later = new AtomicInteger();
         var work = dag(redis, job("first", () -> { executed.incrementAndGet(); pause(); }), job("later", later::incrementAndGet));
