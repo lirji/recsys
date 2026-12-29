@@ -32,10 +32,11 @@ public class InternalTokenAuthFilter extends OncePerRequestFilter {
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
         String token = request.getHeader(props.getInternalHeader());
-        if (token != null && SecurityContextHolder.getContext().getAuthentication() == null) {
+        if (token != null && java.util.Collections.list(request.getHeaders(props.getInternalHeader())).size() == 1
+                && SecurityContextHolder.getContext().getAuthentication() == null) {
             InternalToken.Claims claims =
                     InternalToken.verify(token, Instant.now().getEpochSecond(), props.getInternalSecret());
-            if (claims != null) {
+            if (claims != null && !claims.subject().isBlank()) {
                 var auth = new UsernamePasswordAuthenticationToken(
                         claims.subject(), null, toAuthorities(claims.roles()));
                 auth.setDetails(claims.scene());

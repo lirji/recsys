@@ -165,7 +165,7 @@
             </dependency>
             <!-- 统一权限平台(auth-platform)消费方 SDK:细粒度 ReBAC 归属判权(SpiceDB 经判权服务)。
                  grpc-free(纯 HTTP/JSON),与本仓库 grpc 1.64/protobuf 3.25 零冲突;传递的 Spring 依赖
-                 由上方 spring-boot-dependencies BOM 统一钉到 3.2.5。当前仅 recsys-advertiser 引入。 -->
+                 由上方 spring-boot-dependencies BOM 统一钉到 3.2.5。控制台、实验和广告服务复用。 -->
             <dependency>
                 <groupId>com.lrj.authz</groupId>
                 <artifactId>auth-platform-sdk</artifactId>

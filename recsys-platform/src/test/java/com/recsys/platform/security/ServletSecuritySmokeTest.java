@@ -32,9 +32,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * 无需 Docker/DB,进 CI 永久守护。
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK, properties = {
+        "spring.application.name=recsys-console",
         "recsys.security.enabled=true",
         "recsys.security.internal-secret=slice-test-secret-0123456789abcd",
-        "recsys.security.permit-paths=/actuator/health/**,/api/open/**"
+        "recsys.security.permit-paths=/actuator/health/**,/api/open/**,/api/console/**"
 })
 @AutoConfigureMockMvc
 class ServletSecuritySmokeTest {
@@ -114,6 +115,20 @@ class ServletSecuritySmokeTest {
                 .andExpect(jsonPath("$.fields.userId").exists());
     }
 
+    @Test
+    void staleWildcardDoesNotOpenNewReadsOrWrites() throws Exception {
+        mvc.perform(get("/api/console/items/7")).andExpect(status().isOk());
+        mvc.perform(post("/api/console/items/7")).andExpect(status().isUnauthorized());
+        var path="/api/console/system/series";
+        mvc.perform(get(path)).andExpect(status().isUnauthorized());
+        mvc.perform(get(path).header("X-Internal-Auth",header("bob","USER"))).andExpect(status().isForbidden());
+        String token=header("alice","ADMIN");
+        mvc.perform(get(path).header("X-Internal-Auth",token,token)).andExpect(status().isUnauthorized());
+        mvc.perform(get(path).header("X-Internal-Auth",token)).andExpect(status().isOk())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header()
+                        .string("Cache-Control",org.hamcrest.Matchers.containsString("no-store")));
+    }
+
     @SpringBootConfiguration
     @EnableAutoConfiguration
     @Import({InternalSecurityConfig.class, MethodSecurityConfig.class,
@@ -123,7 +138,7 @@ class ServletSecuritySmokeTest {
         @RestController
         static class ProbeController {
 
-            @GetMapping("/api/open/ping")
+            @GetMapping({"/api/open/ping","/api/console/system/series","/api/console/items/7"})
             String open() {
                 return "ok";
             }

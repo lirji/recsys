@@ -35,7 +35,7 @@ public class InternalSecurityConfig {
 
     @Bean
     public SecurityFilterChain recsysSecurityFilterChain(HttpSecurity http, AuthProperties props,
-                                                        ObjectMapper objectMapper) throws Exception {
+                                                        ObjectMapper objectMapper, org.springframework.core.env.Environment env) throws Exception {
         http.csrf(csrf -> csrf.disable())
                 .cors(cors -> {
                 })
@@ -48,9 +48,16 @@ public class InternalSecurityConfig {
         }
 
         String[] permit = props.getPermitPaths().toArray(new String[0]);
-        http.authorizeHttpRequests(reg -> reg
+        http.authorizeHttpRequests(reg -> {
+                    if ("recsys-console".equals(env.getProperty("spring.application.name"))) {
+                        reg.requestMatchers(org.springframework.http.HttpMethod.GET, ConsoleRoutes.publicReads()).permitAll();
+                    }
+                    reg
+                        // 优先于外部配置，避免旧 Nacos 的通配路径重新公开敏感数据。
+                        .requestMatchers("/api/console/**").hasRole("ADMIN")
                         .requestMatchers(permit).permitAll()
-                        .anyRequest().authenticated())
+                        .anyRequest().authenticated();
+                })
                 .addFilterBefore(new InternalTokenAuthFilter(props), UsernamePasswordAuthenticationFilter.class)
                 .exceptionHandling(ex -> ex
                         .authenticationEntryPoint((req, res, e) ->

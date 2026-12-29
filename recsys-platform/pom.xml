@@ -19,6 +19,11 @@
     </description>
 
     <dependencies>
+        <dependency>
+            <groupId>com.lrj.authz</groupId>
+            <artifactId>auth-platform-sdk</artifactId>
+            <optional>true</optional>
+        </dependency>
         <!-- 仅共享稳定错误契约；common不依赖Web，响应式网关仍不会被引入MVC。 -->
         <dependency>
             <groupId>com.recsys</groupId>
