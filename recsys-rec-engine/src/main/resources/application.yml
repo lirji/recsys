@@ -278,6 +278,9 @@ recsys:
     seen-enabled: true
   cache:
     rec-ttl-seconds: 300
+    result-enabled: true
+    result-sizes: [3, 5, 10, 12]
+    result-scenes: [feed, search, detail-related]
   embedding:
     dimension: 768
     provider: ${EMBEDDING_PROVIDER:gemini}     # gemini(默认)/ local(本地 BGE ONNX)

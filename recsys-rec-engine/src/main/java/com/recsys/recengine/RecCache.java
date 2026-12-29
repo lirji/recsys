@@ -2,82 +2,79 @@ package com.recsys.recengine;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.recsys.common.constant.RedisKeys;
-import com.recsys.common.dto.RecommendResponse;
 import com.recsys.common.dto.RecommendItem;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Component;
 
 import java.time.Duration;
+import java.util.List;
 
-/**
- * 推荐结果缓存(cache:rec:{userId},按 scene 区分)。短 TTL,失败不影响主流程。
- */
+/** 推荐结果缓存只保存满额候选和原分桶。交付身份必须由每次请求独立生成。 */
 @Component
 public class RecCache {
-
-    private static final Logger log = LoggerFactory.getLogger(RecCache.class);
-
     private final StringRedisTemplate redis;
     private final ObjectMapper mapper;
     private final RecEngineProperties props;
+    private final MeterRegistry metrics;
 
-    public RecCache(StringRedisTemplate redis, ObjectMapper mapper, RecEngineProperties props) {
+    public RecCache(StringRedisTemplate redis, ObjectMapper mapper, RecEngineProperties props, MeterRegistry metrics) {
         this.redis = redis;
         this.mapper = mapper;
         this.props = props;
+        this.metrics = metrics;
     }
 
-    private String key(long userId, String scene,String version) {
-        // 独立命名空间隔绝任意旧 scene 路径，响应本身保留原场景。
-        if (version!=null) return "cache:rec-version:"+version+":"+userId+":"+scene;
-        return RedisKeys.recCache(userId) + ":" + scene;
+    /** 冻结的请求维度同时用于 Redis 定位和载荷复核。 */
+    public record Scope(long userId, String scene, int size, String version) {
+        String key() {
+            return RedisKeys.recommendResult(userId, scene, size, version);
+        }
     }
 
-    public CacheEntry get(long userId, String scene) { return get(userId,scene,null); }
+    /** 空字符串表示未参与分桶，与缺失的分桶字段区分。 */
+    public record CacheEntry(List<RecommendItem> items, String bucketTag) {}
+    private record Envelope(int schema, Scope scope, CacheEntry entry) {}
 
-    /** 仅按本次冻结版本取候选。 */
-    public CacheEntry get(long userId, String scene,String version) {
+    private static boolean valid(Scope scope, CacheEntry entry) {
+        return entry != null && entry.bucketTag() != null && entry.items() != null
+                && entry.items().size() == scope.size()
+                && entry.items().stream().allMatch(i -> i != null && i.exposureId() == null
+                    && i.itemId() > 0 && Double.isFinite(i.score()) && i.recallFrom() != null)
+                && entry.items().stream().map(RecommendItem::itemId).distinct().count() == scope.size();
+    }
+
+    /** 不接受旧格式、截短、串键或带交付身份的载荷。异常不阻断回源。 */
+    public CacheEntry get(Scope scope) {
         try {
-            String json = redis.opsForValue().get(key(userId, scene,version));
-            if (json == null) {
-                return null;
+            String json = redis.opsForValue().get(scope.key());
+            if (json == null) return null;
+            Envelope value = mapper.readValue(json, Envelope.class);
+            if (value != null && value.schema() == 2 && scope.equals(value.scope()) && valid(scope, value.entry())) {
+                return value.entry();
             }
-            if(version==null) return mapper.readValue(json,CacheEntry.class);
-            var bound=mapper.readValue(json,VersionEntry.class);
-            return version.equals(bound.version())?bound.entry():null;
-        } catch (Exception e) {
-            log.debug("读结果缓存失败(忽略): {}", e.getMessage());
-            return null;
+            event("invalid");
+        } catch (com.fasterxml.jackson.core.JsonProcessingException invalid) {
+            event("invalid");
+        } catch (RuntimeException unavailable) {
+            event("read_error");
         }
+        return null;
     }
 
-    public void put(long userId, String scene, RecommendResponse resp, String bucketTag) {
-        put(userId,scene,resp,bucketTag,null);
-    }
-
-    /** 版本切换期间老请求仍只写原版本。 */
-    public void put(long userId,String scene,RecommendResponse resp,String bucketTag,String version) {
+    /** 单次写入并设置过期，不续期，不在失败时删除并发请求的结果。 */
+    public void put(Scope scope, List<RecommendItem> items, String bucketTag) {
         try {
-            // 缓存只保存候选内容，不保存一次性交付身份；每次命中必须重新生成 exposureId 并记曝光。
-            var cachedItems = resp.items().stream()
-                    .map(i -> new RecommendItem(i.itemId(), i.score(), i.recallFrom(), i.reason()))
-                    .toList();
-            RecommendResponse cached = new RecommendResponse(
-                    resp.userId(), resp.scene(), cachedItems, "cached", resp.explain());
-            var entry=new CacheEntry(cached,bucketTag);
-            String json = mapper.writeValueAsString(version==null?entry:new VersionEntry(version,entry));
-            redis.opsForValue().set(key(userId, scene,version), json,
+            var entry = new CacheEntry(items.stream().map(i -> i.withExposureId(null)).toList(), bucketTag);
+            if (!valid(scope, entry)) return;
+            redis.opsForValue().set(scope.key(), mapper.writeValueAsString(new Envelope(2, scope, entry)),
                     Duration.ofSeconds(props.getCache().getRecTtlSeconds()));
-        } catch (Exception e) {
-            log.debug("写结果缓存失败(忽略): {}", e.getMessage());
+        } catch (Exception unavailable) {
+            event("write_error");
         }
     }
 
-    private record VersionEntry(String version,CacheEntry entry) {}
-
-    /** 缓存内部契约；bucketTag 不暴露到外部 RecommendResponse。 */
-    public record CacheEntry(RecommendResponse response, String bucketTag) {
+    private void event(String reason) {
+        metrics.counter("recsys.recommend.result.cache.events", "reason", reason).increment();
     }
 }

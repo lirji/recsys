@@ -62,7 +62,19 @@ public final class RedisKeys {
         return "i2i:" + itemId;
     }
 
-    /** 推荐结果缓存 String(短 TTL):cache:rec:{userId} */
+    /** 结果缓存按有效条数和冻结版本隔离，可变段独立编码避免分隔符冲突。 */
+    public static String recommendResult(long userId, String scene, int size, String version) {
+        String mode = version == null ? "legacy" : "version:" + segment(version);
+        return "cache:recommend:v2:" + mode + ":" + userId + ":" + size + ":" + segment(scene);
+    }
+
+    private static String segment(String value) {
+        return java.util.Base64.getUrlEncoder().withoutPadding()
+                .encodeToString(value.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+
+    /** 仅保留旧键前缀兼容性，不能据此查询用户是否已缓存。 */
+    @Deprecated
     public static String recCache(long userId) {
         return "cache:rec:" + userId;
     }

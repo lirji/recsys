@@ -90,6 +90,13 @@ class RecommendIntegrationTest {
     @Autowired
     JdbcTemplate jdbc;
 
+    // 查询回归只访问本地测试数据，禁止请求真实向量服务。
+    @org.springframework.boot.test.mock.mockito.MockBean
+    com.recsys.common.embedding.EmbeddingClient embedding;
+
+    @Autowired io.micrometer.core.instrument.MeterRegistry metrics;
+    @Autowired org.springframework.data.redis.core.StringRedisTemplate redis;
+
     private static final int SEEDED = 12;
 
     @BeforeEach
@@ -130,8 +137,14 @@ class RecommendIntegrationTest {
     @Test
     void cacheHitCreatesFreshDeliveryExposureIds() throws Exception {
         RecommendResponse first = recommend(999_998L, 5);
+        assertThat(first.items()).hasSize(5);
+        String key = com.recsys.common.constant.RedisKeys.recommendResult(999_998L,"feed",5,null);
+        assertThat(redis.getExpire(key)).isBetween(1L,300L);
+        var hits = metrics.counter("recsys.recommend.cache","result","hit");
+        double before = hits.count();
         RecommendResponse cached = recommend(999_998L, 5);
 
+        assertThat(hits.count()).isEqualTo(before+1);
         assertThat(cached.items()).extracting(RecommendItem::itemId)
                 .containsExactlyElementsOf(first.items().stream().map(RecommendItem::itemId).toList());
         assertThat(cached.items()).extracting(RecommendItem::exposureId)
@@ -145,6 +158,27 @@ class RecommendIntegrationTest {
         RecommendResponse resp = recommend(999_999L, 5);
         assertThat(resp.items()).as("HOT 兜底保证冷用户也非空").isNotEmpty();
         assertThat(resp.items().size()).isLessThanOrEqualTo(5);
+    }
+
+    @Test
+    void distinctResultSizesDoNotReuseEachOther() throws Exception {
+        for (int n : new int[]{10,3,10,3}) assertThat(recommend(880001L,n).items()).hasSize(n);
+        for (int n : new int[]{3,10,3}) assertThat(recommend(880002L,n).items()).hasSize(n);
+    }
+
+    @Test void defaultAndUnsupportedSizes() throws Exception {
+        assertThat(recommend(880003L,0).items()).hasSize(10);
+        assertThat(recommend(880003L,-1).items()).hasSize(10);
+        assertThat(recommend(880003L,4).items()).hasSize(4);
+        assertThat(redis.hasKey(com.recsys.common.constant.RedisKeys.recommendResult(880003L,"feed",4,null))).isFalse();
+    }
+
+    @Test void queryCannotPopulateOrdinaryKey() throws Exception {
+        for (String route : List.of("/api/search","/api/recommend","/api/feed")) {
+            mockMvc.perform(get(route).param("userId","887766").param("q","Movie").param("scene","search")
+                    .param("size","3")).andExpect(status().isOk());
+            assertThat(redis.hasKey(com.recsys.common.constant.RedisKeys.recommendResult(887766,"search",3,null))).isFalse();
+        }
     }
 
     private RecommendResponse recommend(long userId, int size) throws Exception {

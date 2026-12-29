@@ -1,7 +1,7 @@
 package com.recsys.recengine.experiment;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.recsys.common.dto.RecommendResponse;
+import com.recsys.common.dto.RecommendItem;
 import com.recsys.platform.web.PublicHttpException;
 import com.recsys.recengine.RecCache;
 import com.recsys.recengine.RecEngineProperties;
@@ -24,14 +24,21 @@ class ExperimentVersionCacheTest {
         @SuppressWarnings("unchecked")
         ValueOperations<String,String> values=mock(ValueOperations.class);
         when(redis.opsForValue()).thenReturn(values);
-        var cache=new RecCache(redis,new ObjectMapper(),new RecEngineProperties());
-        var result=new RecommendResponse(1,"home",List.of(),"trace",null);
-        cache.put(1,"home",result,"original","v1");
+        var cache=new RecCache(redis,new ObjectMapper(),new RecEngineProperties(),
+                new io.micrometer.core.instrument.simple.SimpleMeterRegistry());
+        var first=new RecCache.Scope(1,"home",1,"v1");
+        cache.put(first,List.of(new RecommendItem(1,.5,List.of("HOT"),null,"old")),"original");
         var saved=ArgumentCaptor.forClass(String.class);
-        verify(values).set(eq("cache:rec-version:v1:1:home"),saved.capture(),any(Duration.class));
+        verify(values).set(eq("cache:recommend:v2:version:djE:1:1:aG9tZQ"),saved.capture(),eq(Duration.ofSeconds(300)));
         when(values.get(anyString())).thenReturn(saved.getValue());
-        assertThat(cache.get(1,"home","v1").bucketTag()).isEqualTo("original");
-        assertThat(cache.get(1,"home","v2")).isNull();
+        assertThat(cache.get(first).bucketTag()).isEqualTo("original");
+        assertThat(cache.get(first).items().getFirst().exposureId()).isNull();
+        assertThat(cache.get(new RecCache.Scope(1,"home",1,"v2"))).isNull();
+        assertThat(cache.get(new RecCache.Scope(1,"home",3,"v1"))).isNull();
+        assertThat(cache.get(new RecCache.Scope(2,"home",1,"v1"))).isNull();
+        when(values.get(anyString())).thenReturn("{").thenThrow(new IllegalStateException());
+        assertThat(cache.get(first)).isNull();
+        assertThat(cache.get(first)).isNull();
     }
 
     @Test void pinsOneDecision() {

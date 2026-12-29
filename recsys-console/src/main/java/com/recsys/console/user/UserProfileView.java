@@ -59,7 +59,7 @@ public record UserProfileView(
      * @param available       Redis 是否可达(否则以下字段为降级空值)
      * @param rtCategoryPrefs 实时类目偏好(rt:user Hash,category → 近窗计数)
      * @param recentSeqItems  实时行为序列近端 item(rt:user:seq ZSet 逆序)
-     * @param recCached       是否有推荐结果缓存(cache:rec)
+     * @param recCached       推荐缓存命中状态，缺少请求维度时为未知
      * @param seenCount       已正反馈物品数(seen Set 大小)
      */
     public record Realtime(

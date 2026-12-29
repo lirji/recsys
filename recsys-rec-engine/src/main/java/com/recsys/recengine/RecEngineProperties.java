@@ -226,12 +226,37 @@ public class RecEngineProperties {
 
     public static class Cache {
         private long recTtlSeconds = 300;
+        private boolean resultEnabled = true;
+        private List<Integer> resultSizes = List.of(3, 5, 10, 12);
+        private List<String> resultScenes = List.of("feed", "search", "detail-related");
+
+        /** 试点范围外仍正常计算，空集合相当于旁路。 */
+        public boolean accepts(int size, String scene) {
+            return resultEnabled && resultSizes.contains(size) && resultScenes.contains(scene);
+        }
+
+        public boolean isResultEnabled() { return resultEnabled; }
+        public void setResultEnabled(boolean value) { resultEnabled = value; }
+        public List<Integer> getResultSizes() { return resultSizes; }
+        public void setResultSizes(List<Integer> sizes) {
+            resultSizes = sizes.stream().distinct().toList();
+            if (resultSizes.size() > 16 || resultSizes.stream().anyMatch(n -> n == null || n <= 0 || n > 1000))
+                throw new IllegalArgumentException("缓存条数最多16档，每档应为1到1000");
+        }
+
+        public List<String> getResultScenes() { return resultScenes; }
+        public void setResultScenes(List<String> scenes) {
+            resultScenes = scenes.stream().distinct().toList();
+            if (resultScenes.size() > 32 || resultScenes.stream().anyMatch(v -> v == null || v.isBlank() || v.length() > 128))
+                throw new IllegalArgumentException("缓存场景最多32项，每项应为1到128个字符");
+        }
 
         public long getRecTtlSeconds() {
             return recTtlSeconds;
         }
 
         public void setRecTtlSeconds(long recTtlSeconds) {
+            if (recTtlSeconds <= 0) throw new IllegalArgumentException("缓存有效期必须为正数");
             this.recTtlSeconds = recTtlSeconds;
         }
     }

@@ -48,17 +48,16 @@ class UserRealtimeRedisTest {
     @Test void missingKeysAndValidValuesAreRealDataNotErrors() {
         var empty = service.get(7);
         assertTrue(empty.realtime().available());
-        assertEquals(0L, empty.realtime().seenCount()); assertEquals(Boolean.FALSE, empty.realtime().recCached());
+        assertEquals(0L, empty.realtime().seenCount()); assertNull(empty.realtime().recCached());
         assertTrue(empty.errors().isEmpty());
         redis.opsForHash().put(RedisKeys.rtUser(7), "Drama", "3.75");
         redis.opsForZSet().add(RedisKeys.userSeq(7), "42", 1);
         redis.opsForSet().add(RedisKeys.seenItems(7), "a", "b");
-        redis.opsForValue().set(RedisKeys.recCache(7), "cached");
         var view = service.get(7);
         assertTrue(view.realtime().available());
         assertEquals(3L, view.realtime().rtCategoryPrefs().get("Drama"));
         assertEquals(List.of(42L), view.realtime().recentSeqItems());
-        assertEquals(2L, view.realtime().seenCount()); assertEquals(Boolean.TRUE, view.realtime().recCached());
+        assertEquals(2L, view.realtime().seenCount()); assertNull(view.realtime().recCached());
     }
 
     @Test void explicitNamespaceReadsReliableProjectionAndDefaultStillReadsLegacy() {

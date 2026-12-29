@@ -29,7 +29,7 @@ class NaturalCandidatesTest {
     ExperimentService experiments=mock(ExperimentService.class);
     RerankRouter reranks=mock(RerankRouter.class);
     RecommendOrchestrator orchestrator;
-    RecommendRequest request=new RecommendRequest(1,2,"feed");
+    RecommendRequest request=new RecommendRequest(1,3,"feed");
     @BeforeEach void setup() {
         var trace=mock(TraceIds.class);when(trace.current()).thenReturn("trace");
         orchestrator=new RecommendOrchestrator(recall,ranks,pre,mock(ShadowRankRunner.class),mock(ContentGateway.class),cache,new RecEngineProperties(),
@@ -38,10 +38,10 @@ class NaturalCandidatesTest {
     }
     @Test void cachedCandidatesDropOldExposureIdentityWithoutLegacySideEffects() {
         var response=new RecommendResponse(1,"feed",List.of(new RecommendItem(1,.5,List.of("HOT"),"reason","old")),"old-trace");
-        when(cache.get(1,"feed")).thenReturn(new RecCache.CacheEntry(response,"rank:original"));
+        when(cache.get(new RecCache.Scope(1,"feed",3,null))).thenReturn(new RecCache.CacheEntry(response.items(),"rank:original"));
         var candidates=orchestrator.naturalCandidates(request);
         assertNull(candidates.response().items().getFirst().exposureId());assertEquals("rank:original",candidates.bucket());
-        verifyNoInteractions(exposures,recall);verify(cache,never()).put(anyLong(),anyString(),any(),anyString());
+        verifyNoInteractions(exposures,recall);verify(cache,never()).put(any(),anyList(),anyString());
         var legacy=orchestrator.recommend(request);assertNotEquals("old",legacy.items().getFirst().exposureId());
         verify(exposures).log(eq(1L),eq("feed"),eq("rank:original"),eq(legacy.items()));
     }
@@ -52,10 +52,33 @@ class NaturalCandidatesTest {
         when(ranks.rank(anyLong(),anyList(),anyString(),isNull())).thenReturn(List.of(new RankedItem(1,.5,Map.of())));
         when(reranks.rerank(anyString(),anyList(),any())).thenReturn(List.of(new RecommendItem(1,.5,List.of("HOT"),"reason")));
         var result=orchestrator.naturalCandidates(request);assertEquals(1,result.response().items().size());assertEquals("rank:test",result.bucket());
-        assertNull(result.response().items().getFirst().exposureId());verifyNoInteractions(exposures);verify(cache,never()).put(anyLong(),anyString(),any(),anyString());
+        assertNull(result.response().items().getFirst().exposureId());verifyNoInteractions(exposures);verify(cache,never()).put(any(),anyList(),anyString());
         var legacy=orchestrator.recommend(request);assertNotNull(legacy.items().getFirst().exposureId());
-        verify(exposures).log(eq(1L),eq("feed"),eq("rank:test"),eq(legacy.items()));verify(cache).put(eq(1L),eq("feed"),eq(legacy),eq("rank:test"));
+        verify(exposures).log(eq(1L),eq("feed"),eq("rank:test"),eq(legacy.items()));verify(cache,never()).put(any(),anyList(),anyString());
     }
+    @Test void explainAndOverridesBypassBothDirections() {
+        when(experiments.assign(1,"feed")).thenReturn(new ExperimentDecision());
+        when(recall.recall(any())).thenReturn(List.of(new RecallItem(1,1,RecallChannel.HOT)));
+        when(pre.preRank(anyLong(),anyList(),anyMap(),anyString())).thenReturn(List.of(1L));
+        when(ranks.rank(anyLong(),anyList(),anyString(),nullable(String.class))).thenReturn(List.of(new RankedItem(1,.5,Map.of())));
+        var items=List.of(1L,2L,3L).stream().map(id -> new RecommendItem(id,.5,List.of("HOT"),"reason")).toList();
+        when(reranks.rerank(anyString(),anyList(),any())).thenReturn(items);
+        for (var override : List.of(new StrategyOverride("v1",null,null),new StrategyOverride(null,"diversity",null),
+                new StrategyOverride(null,null,"HOT"))) {
+            assertEquals(3, orchestrator.recommend(request,false,override).items().size());
+        }
+        assertEquals(3, orchestrator.recommend(request,true).items().size());
+        verifyNoInteractions(cache);
+
+        var excess = new ArrayList<>(items);
+        excess.add(new RecommendItem(4,.5,List.of("HOT"),"extra"));
+        when(reranks.rerank(anyString(),anyList(),any())).thenReturn(excess);
+        var limited = orchestrator.recommend(request);
+        assertEquals(3,limited.items().size());
+        verify(exposures).log(eq(1L),eq("feed"),anyString(),eq(limited.items()));
+        verify(cache,never()).put(any(),anyList(),anyString());
+    }
+
     @Test void dependencyExceptionPropagatesForDurablePathAndLegacyFallbackStaysCompatible() {
         when(experiments.assign(1,"feed")).thenThrow(new IllegalStateException("test outage"));
         assertThrows(IllegalStateException.class,()->orchestrator.naturalCandidates(request));

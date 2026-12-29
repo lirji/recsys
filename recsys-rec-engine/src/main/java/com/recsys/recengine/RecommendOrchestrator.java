@@ -180,15 +180,18 @@ public class RecommendOrchestrator {
             // 结构化日志:把业务上下文放 MDC(traceId/spanId 由 micrometer-tracing 自动注入);finally 清理
             org.slf4j.MDC.put("userId", String.valueOf(req.userId()));
             org.slf4j.MDC.put("scene", req.scene() == null ? "" : req.scene());
-            // 1. 结果缓存(搜索请求按 userId+scene 缓存会让不同 query 串味,故 query 驱动时跳过缓存;
-            //    explain 请求也旁路缓存 —— 既不命中普通缓存、也不把 explain 载荷写回污染普通请求)
-            if (!req.hasQuery() && !explain) {
-                RecCache.CacheEntry cached = cacheVersion==null ? recCache.get(req.userId(), req.scene())
-                        : recCache.get(req.userId(),req.scene(),cacheVersion);
-                if (cached != null && cached.response() != null) {
-                    List<RecommendItem> delivered = deliveryItems(cached.response().items(), legacyExposure);
+            // 查询、策略对比和解释既不能借用普通结果，也不能回写。版本只取本次冻结值。
+            RecCache.Scope scope = !req.hasQuery() && !explain && override == null
+                    && props.getCache().accepts(req.size(), req.scene())
+                    ? new RecCache.Scope(req.userId(), req.scene(), req.size(), cacheVersion) : null;
+            if (scope == null) {
+                cacheEvent("bypass");
+            } else {
+                RecCache.CacheEntry cached = recCache.get(scope);
+                if (cached != null) {
+                    List<RecommendItem> delivered = deliveryItems(cached.items(), legacyExposure);
                     RecommendResponse response = new RecommendResponse(
-                            req.userId(), req.scene(), delivered, traceId, cached.response().explain());
+                            req.userId(), req.scene(), delivered, traceId, null);
                     if (legacyExposure) exposureLogger.log(req.userId(), req.scene(), cached.bucketTag(), delivered);
                     meterRegistry.counter("recsys.recommend.cache", "result", "hit").increment();
                     outcome = "cache";
@@ -364,8 +367,14 @@ public class RecommendOrchestrator {
             }
             List<Long> fusedIds = fused.stream().map(RerankCandidate::itemId).toList();
             Map<Long, Item> itemMap = contentGateway.findByIds(fusedIds);
-            List<RecommendItem> items = deliveryItems(rerankRouter.rerank(
-                    rerankStrategy, fused, new RerankInput(req.size(), recallChannel, itemMap, rerankParams)), legacyExposure);
+            // 先限制交付集合，避免解释、曝光和实际返回条数不一致。
+            List<RecommendItem> rankedItems = rerankRouter.rerank(
+                    rerankStrategy, fused, new RerankInput(req.size(), recallChannel, itemMap, rerankParams));
+            if (rankedItems == null) rankedItems = List.of();
+            boolean full = rankedItems.size() == req.size();
+            if (!full) cacheEvent(rankedItems.size() > req.size() ? "overflow" : "short");
+            List<RecommendItem> items = deliveryItems(
+                    rankedItems.subList(0, Math.min(req.size(), rankedItems.size())), legacyExposure);
 
             // explain:用上面本已算出的真实局部量组装逐阶段计数 / 去重前每路原始召回 / 去重后每路贡献 / 打分分解。
             RecommendExplain explainObj = explain
@@ -377,10 +386,7 @@ public class RecommendOrchestrator {
 
             // 7. 曝光埋点(异步,带分桶)+ 结果缓存(explain 请求旁路缓存写,避免污染普通请求)
             if (legacyExposure) exposureLogger.log(req.userId(), req.scene(), bucketTag, items);
-            if (legacyExposure && !explain) {
-                if(cacheVersion==null) recCache.put(req.userId(), req.scene(), resp, bucketTag);
-                else recCache.put(req.userId(),req.scene(),resp,bucketTag,cacheVersion);
-            }
+            if (legacyExposure && scope != null && full) recCache.put(scope, items, bucketTag);
             log.debug("推荐完成 user={} cold={} bucket=[{}] trace={} items={}",
                     req.userId(), cold, bucketTag, traceId, items.size());
             return new NaturalCandidates(resp, bucketTag);
@@ -401,6 +407,10 @@ public class RecommendOrchestrator {
             org.slf4j.MDC.remove("userId");
             org.slf4j.MDC.remove("scene");
         }
+    }
+
+    private void cacheEvent(String reason) {
+        meterRegistry.counter("recsys.recommend.result.cache.events", "reason", reason).increment();
     }
 
     /** 旧路径每次交付重新生成 ID；新候选清除缓存 ID，资格由持久化交付另行签发。 */

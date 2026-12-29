@@ -120,7 +120,8 @@ public class UserProfileService {
                 List<Long> sequence = new ArrayList<>();
                 var members = Objects.requireNonNull(redis.opsForZSet().reverseRange(RedisKeys.userSeq(userId), 0, SEQ_LIMIT - 1));
                 for (String member : members) sequence.add(Long.parseLong(member));
-                Boolean cached = Objects.requireNonNull(redis.hasKey(RedisKeys.recCache(userId)));
+                // 未指定场景、条数与冻结版本，无法判断本次请求是否能命中。
+                Boolean cached = null;
                 Long seen = Objects.requireNonNull(redis.opsForSet().size(RedisKeys.seenItems(userId)));
                 return new UserProfileView.Realtime(true, preferences, sequence, cached, seen);
             } catch (RuntimeException failure) {
