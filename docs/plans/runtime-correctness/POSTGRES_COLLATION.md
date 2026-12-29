@@ -18,11 +18,24 @@
 |`spicedb`|0 / 0|0 / 0|有显式数据库 ACL。即使无业务表也保留并核对用途|
 |`postgres`、`template1`|各 0 / 0|各 0 / 0|检查自定义角色设置、库属性、授权和对象。新集群要验证这两个库及从模板新建的库|
 
-71 个业务索引均标记为 valid、ready、live，未见表达式索引。另有一个部分唯一索引 `uq_behavior_click_exposure`，谓词含 `action='CLICK' AND exposure_id IS NOT NULL`，应独立检查谓词，不能只扫索引键列。当前未见物化视图、分区、订阅、自定义表空间、复制槽或未决两阶段事务。结论只适用于本次快照。索引可用标志无法证明物理顺序仍正确。
+71 个业务索引均标记为 valid、ready、live，未见表达式索引。当前未见物化视图、分区、订阅、自定义表空间、复制槽或未决两阶段事务。结论只适用于本次快照。索引可用标志无法证明物理顺序仍正确。
+
+### 优先验证的 8 个唯一索引
+
+均在主库，已用 `pg_get_indexdef` 逐个核对。先验证旧数据能按目标规则完整建索引，再在演练副本验证相同键被拒绝、不同键被接受。表为空时需要专门的测试数据。
+
+|对象|唯一键及特殊条件|
+|---|---|
+|`ad_conversion_fact`|`event_id`|
+|`ad_uplift_assignment`|两个约束，分别按 `assignment_id` 和 `(request_id, ad_id)`|
+|`eval_report`|`name`，核对名称排序、查重及分页|
+|`graph_item_embedding`、`multi_interest_item_embedding`|各按 `(model_version, item_id)`|
+|`graph_user_embedding`|`(model_version, user_id)`|
+|`user_behavior`|部分索引 `uq_behavior_click_exposure` 已包含在 8 个中。键为 `exposure_id`，谓词为 `action='CLICK' AND exposure_id IS NOT NULL`。用点击、其他行为及空值分别覆盖谓词内外|
 
 ## P1 只读预检和备份清单
 
-以下三条只读查询已在本机验证。第一条只需在实例上跑一次，后两条逐个连接允许连接的库。实施工具还应枚举全部非系统 schema 的对象定义及依赖，不能只把此处 public 汇总作为范围。
+以下只读查询已在本机验证。第一条只需在实例上跑一次，后续查询逐个连接允许连接的库。实施工具还应枚举全部非系统 schema 的对象定义及依赖，不能只把此处 public 汇总作为范围。
 
 ```sql
 SELECT datname, datallowconn, datistemplate, datlocprovider, datcollate, datctype,
@@ -34,6 +47,15 @@ SELECT current_database(), count(*) AS default_indexes,
 FROM pg_index i JOIN pg_class t ON t.oid = i.indrelid
 WHERE t.relnamespace = 'public'::regnamespace
   AND 'pg_catalog."default"'::regcollation::oid = ANY(i.indcollation);
+
+SELECT t.relname, x.relname, am.amname, i.indisunique,
+       pg_get_expr(i.indpred, i.indrelid) AS predicate
+FROM pg_index i JOIN pg_class t ON t.oid = i.indrelid
+JOIN pg_class x ON x.oid = i.indexrelid JOIN pg_am am ON x.relam = am.oid
+WHERE t.relnamespace = 'public'::regnamespace
+  AND ('pg_catalog."default"'::regcollation::oid = ANY(i.indcollation)
+       OR i.indpred IS NOT NULL)
+ORDER BY t.relname, x.relname;
 
 WITH mismatch AS (
   SELECT oid, collnamespace, collprovider FROM pg_collation

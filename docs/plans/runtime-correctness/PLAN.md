@@ -83,6 +83,8 @@ C1、C2 先在隔离环境完成，C3 再验证本机部署。P1 先复核实时
 
 保留 `recsys.recommend.cache{result=hit|miss}` 和 `recsys.recommend.duration`。只有通过校验才算 hit。读失败或无效载荷计一次 miss，另记原因。建议旁路、无效条目、读写异常、候选不足、超额保护分别用有限枚举统计，旁路不进命中率分母。不得用用户、原始场景、版本字符串、请求 ID 或查询词作标签。必须能区分召回为空、真实不足、主动旁路及 Redis 异常。
 
+本机 Prometheus 已加载[推荐与缓存告警](../../../docker/monitoring/alert-rules.yml#L63)。P99 超过 200 ms 持续 5 分钟、结果缓存查询超过每秒 1 次且命中率低于 10% 持续 10 分钟时分别告警。计划中的额外原因需单独计数，现有规则会把 `recsys_recommend_cache_total` 下所有序列都算入分母。灰度对比相同请求分布下的命中率和可缓存请求占比，观察窗口要覆盖预热、TTL 过期及告警持续时间。低流量未触发告警不能证明通过。这些是本机告警配置，生产目标另行核实。
+
 ### 保住既有测试的实际覆盖
 
 - [RecommendIntegrationTest](../../../recsys-rec-engine/src/test/java/com/recsys/recengine/RecommendIntegrationTest.java#L131) 使用隔离的 PostgreSQL、Redis 和 MockMvc。保留 `size=5`，断言第一次确有 5 条、结果键 TTL 正常、第二次命中指标增量为 1 且不再调用召回。仅比较列表相同和曝光 ID 不同，无法排除两次重新计算。新增跨条数 HTTP 用例，使用独立用户避免串键。
