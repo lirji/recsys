@@ -1,0 +1,149 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.recsys.ad.persistence.mapper.addb.FinanceMapper">
+    <sql id="key">scope=#{k.scope} AND advertiser_id=#{k.advertiserId}</sql>
+    <sql id="account">
+        SELECT scope,advertiser_id AS "advertiserId",first_day AS "firstDay",closed_day AS "closedDay",version,posted,held,refunding,incoming,creating,dispatching,delivering
+          FROM finance_v1.account WHERE scope=#{scope} AND advertiser_id=#{advertiserId} AND traffic='ISOLATED' AND currency='CNY'
+    </sql>
+    <select id="now" resultType="long" useCache="false" flushCache="true">
+        SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint
+    </select>
+    <select id="lock" resultType="com.recsys.ad.persistence.model.FinanceRows$Account" useCache="false" flushCache="true"><include refid="account"/> FOR UPDATE</select>
+    <select id="balance" resultType="com.recsys.ad.persistence.model.FinanceRows$Account" useCache="false" flushCache="true"><include refid="account"/></select>
+    <update id="move">
+        UPDATE finance_v1.account SET posted=posted+#{posted}, held=held+#{held},
+               incoming=incoming+#{incoming}, refunding=refunding+#{refunding},version=#{version}
+         WHERE scope=#{scope} AND advertiser_id=#{advertiserId} AND version=#{version}-1
+           AND #{dayId}>=first_day AND (closed_day IS NULL OR closed_day&lt;#{dayId})
+           AND held+#{held}>=0 AND refunding+#{refunding}>=0 AND incoming+#{incoming}>=0
+           AND posted+#{posted}>=held+#{held}+refunding+#{refunding}
+           AND posted+#{posted}+incoming+#{incoming}&lt;=9000000000000000
+    </update>
+    <insert id="record">
+        INSERT INTO finance_v1.movement(scope,advertiser_id,version,ref,kind,posted,held,refunding,incoming,day_id,at_ms)
+        VALUES(#{scope},#{advertiserId},#{version},#{ref},#{kind},#{posted},#{held},#{refunding},#{incoming},#{dayId},#{atMs})
+    </insert>
+    <select id="command" resultType="com.recsys.ad.persistence.model.FinanceRows$Command" useCache="false" flushCache="true">
+        SELECT scope,advertiser_id AS "advertiserId",command_id AS "commandId",intent,actor,action,amount,original,reason,expected_version AS "expectedVersion",condition_sha AS "conditionSha",target,state,submitted_ms AS "submittedMs",updated_ms AS "updatedMs"
+          FROM finance_v1.command WHERE <include refid="key"/> AND command_id=#{id}
+    </select>
+    <insert id="insert">
+        INSERT INTO finance_v1.command(scope,advertiser_id,command_id,intent,actor,action,amount,original,reason,expected_version,condition_sha,target,state,submitted_ms,updated_ms)
+        VALUES(#{scope},#{advertiserId},#{commandId},#{intent},#{actor},#{action},#{amount},#{original},#{reason},#{expectedVersion},#{conditionSha},#{target},#{state},#{submittedMs},#{updatedMs})
+    </insert>
+    <update id="transition">
+        UPDATE finance_v1.command SET state=#{state},updated_ms=#{now}
+         WHERE scope=#{c.scope} AND advertiser_id=#{c.advertiserId} AND command_id=#{c.commandId}
+           AND state=#{c.state} AND condition_sha=#{c.conditionSha}
+    </update>
+    <select id="allocated" resultType="long" useCache="false" flushCache="true">
+        SELECT coalesce(sum(amount),0)::bigint FROM finance_v1.command WHERE <include refid="key"/>
+          AND original=#{original} AND target IS NULL AND state IN ('REVIEW','QUEUED','UNKNOWN','POSTED')
+    </select>
+    <insert id="enqueue">
+        INSERT INTO finance_v1.dispatch(scope,advertiser_id,command_id,next_ms)
+        VALUES(#{scope},#{advertiserId},#{commandId},0)
+    </insert>
+    <select id="pending" resultType="com.recsys.ad.persistence.model.FinanceRows$Pending" useCache="false" flushCache="true">
+        SELECT d.advertiser_id AS "advertiserId", d.command_id AS "commandId"
+          FROM finance_v1.dispatch d JOIN finance_v1.account a USING(scope,advertiser_id)
+          JOIN finance_v1.command c USING(scope,advertiser_id,command_id)
+         WHERE d.scope=#{scope} AND d.next_ms&lt;=#{now} AND NOT d.done
+           AND (a.dispatching OR c.state='UNKNOWN')
+         ORDER BY d.next_ms,d.advertiser_id,d.command_id LIMIT #{limit}
+    </select>
+    <update id="attempt">
+        UPDATE finance_v1.dispatch SET attempts=attempts+1,next_ms=#{now}+least(60000,1000*(1+attempts))
+         WHERE scope=#{c.scope} AND advertiser_id=#{c.advertiserId} AND command_id=#{c.commandId} AND NOT done
+    </update>
+    <update id="finish">
+        UPDATE finance_v1.dispatch SET done=true WHERE scope=#{scope} AND advertiser_id=#{advertiserId}
+          AND command_id=#{commandId} AND NOT done
+    </update>
+    <insert id="post">
+        INSERT INTO finance_v1.journal(scope,advertiser_id,entry_id,kind,amount,debit,credit,original,proof,day_id,at_ms,version)
+        VALUES(#{scope},#{advertiserId},#{entryId},#{kind},#{amount},#{debit},#{credit},#{original},#{proof},#{dayId},#{atMs},#{version})
+    </insert>
+    <select id="entry" resultType="com.recsys.ad.persistence.model.FinanceRows$Posting" useCache="false" flushCache="true">
+        SELECT scope,advertiser_id AS "advertiserId",entry_id AS "entryId",kind,amount,debit,credit,original,proof,day_id AS "dayId",at_ms AS "atMs",version FROM finance_v1.journal
+         WHERE <include refid="key"/> AND entry_id=#{id}
+    </select>
+    <select id="entries" resultType="com.recsys.ad.persistence.model.FinanceRows$Posting" useCache="false" flushCache="true">
+        SELECT scope,advertiser_id AS "advertiserId",entry_id AS "entryId",kind,amount,debit,credit,original,proof,day_id AS "dayId",at_ms AS "atMs",version FROM finance_v1.journal
+         WHERE <include refid="key"/> AND version&lt;#{cursor} ORDER BY version DESC LIMIT #{limit}
+    </select>
+    <select id="commands" resultType="com.recsys.ad.persistence.model.FinanceRows$Command" useCache="false" flushCache="true">
+        SELECT scope,advertiser_id AS "advertiserId",command_id AS "commandId",intent,actor,action,amount,original,reason,expected_version AS "expectedVersion",condition_sha AS "conditionSha",target,state,submitted_ms AS "submittedMs",updated_ms AS "updatedMs" FROM finance_v1.command
+         WHERE <include refid="key"/> AND target IS NULL AND command_id&gt;#{cursor} ORDER BY command_id LIMIT #{limit}
+    </select>
+    <select id="periods" resultType="com.recsys.ad.persistence.model.FinanceRows$Period" useCache="false" flushCache="true">
+        SELECT scope,advertiser_id AS "advertiserId",day_id AS "dayId",opening,inflow,outflow,closing,difference,unmatched,state,proof,checked_ms AS "checkedMs" FROM finance_v1.statement
+         WHERE <include refid="key"/> AND day_id&lt;#{cursor} ORDER BY day_id DESC LIMIT #{limit}
+    </select>
+    <select id="period" resultType="com.recsys.ad.persistence.model.FinanceRows$Period" useCache="false" flushCache="true">
+        SELECT scope,advertiser_id AS "advertiserId",day_id AS "dayId",opening,inflow,outflow,closing,difference,unmatched,state,proof,checked_ms AS "checkedMs" FROM finance_v1.statement WHERE <include refid="key"/> AND day_id=#{day}
+    </select>
+    <insert id="statement">
+        INSERT INTO finance_v1.statement(scope,advertiser_id,day_id,opening,inflow,outflow,closing,difference,unmatched,state,proof,checked_ms)
+        VALUES(#{scope},#{advertiserId},#{dayId},#{opening},#{inflow},#{outflow},#{closing},#{difference},#{unmatched},#{state},#{proof},#{checkedMs})
+        ON CONFLICT(scope,advertiser_id,day_id) DO UPDATE SET opening=excluded.opening,inflow=excluded.inflow,
+           outflow=excluded.outflow,closing=excluded.closing,difference=excluded.difference,unmatched=excluded.unmatched,
+           state=excluded.state,proof=excluded.proof,checked_ms=excluded.checked_ms
+        WHERE finance_v1.statement.state='OPEN'
+    </insert>
+    <update id="close">
+        UPDATE finance_v1.account SET closed_day=#{dayId} WHERE scope=#{scope} AND advertiser_id=#{advertiserId}
+           AND coalesce(closed_day+1,first_day)=#{dayId} AND #{state}='CLOSED'
+    </update>
+    <select id="result" resultType="com.recsys.ad.persistence.model.FinanceRows$Channel" useCache="false" flushCache="true">
+        SELECT scope,advertiser_id AS "advertiserId",command_id AS "commandId",action,amount,condition_sha AS "conditionSha",success,proof,at_ms AS "atMs" FROM isolated_channel_v1.result WHERE <include refid="key"/> AND command_id=#{id}
+    </select>
+    <insert id="send">
+        INSERT INTO isolated_channel_v1.result(scope,advertiser_id,command_id,action,amount,condition_sha,success,proof,at_ms)
+        VALUES(#{scope},#{advertiserId},#{commandId},#{action},#{amount},#{conditionSha},#{success},#{proof},#{atMs}) ON CONFLICT DO NOTHING
+    </insert>
+    <insert id="report">
+        INSERT INTO isolated_channel_v1.report(scope,advertiser_id,command_id,day_id,action,amount,proof)
+        SELECT scope,advertiser_id,command_id,#{day},action,amount,proof
+          FROM isolated_channel_v1.result WHERE <include refid="key"/> AND command_id=#{id} AND success
+        ON CONFLICT DO NOTHING
+    </insert>
+    <!-- 账期按内部记账日，渠道文件按渠道成功日。跨日到账也必须按原号匹配。 -->
+    <select id="totals" resultType="com.recsys.ad.persistence.model.FinanceRows$Totals" useCache="false" flushCache="true">
+        WITH movements AS (
+            SELECT coalesce(sum(posted) FILTER (WHERE day_id=#{day}),0) AS movement,count(*) AS n,
+                   coalesce(sum(posted),0) AS posted,coalesce(sum(held),0) AS held,
+                   coalesce(sum(refunding),0) AS refunding,coalesce(sum(incoming),0) AS incoming
+              FROM finance_v1.movement WHERE <include refid="key"/>
+        ), books AS (
+            SELECT coalesce(sum(amount) FILTER (WHERE credit='LIABILITY'),0) AS inflow,
+                   coalesce(sum(amount) FILTER (WHERE debit='LIABILITY'),0) AS outflow
+              FROM finance_v1.journal WHERE <include refid="key"/> AND day_id=#{day}
+        ), gaps AS (
+            SELECT c.command_id FROM finance_v1.command c
+              LEFT JOIN finance_v1.journal j ON (j.scope,j.advertiser_id,j.entry_id)=(c.scope,c.advertiser_id,c.command_id)
+              LEFT JOIN isolated_channel_v1.result r ON (r.scope,r.advertiser_id,r.command_id)=(c.scope,c.advertiser_id,c.command_id)
+              LEFT JOIN isolated_channel_v1.report s ON (s.scope,s.advertiser_id,s.command_id)=(c.scope,c.advertiser_id,c.command_id)
+             WHERE c.scope=#{k.scope} AND c.advertiser_id=#{k.advertiserId} AND c.target IS NULL
+               AND c.submitted_ms&lt;#{endMs} AND (
+                  c.state IN ('QUEUED','UNKNOWN')
+                  OR (c.state='POSTED' AND (j.entry_id IS NULL OR j.kind&lt;&gt;c.action OR j.amount&lt;&gt;c.amount
+                      OR (c.action&lt;&gt;'REVERSE' AND (r.success IS NOT TRUE OR s.proof IS DISTINCT FROM j.proof
+                          OR s.amount&lt;&gt;j.amount OR s.action&lt;&gt;j.kind OR r.proof IS DISTINCT FROM j.proof))))
+                  OR (c.state&lt;&gt;'POSTED' AND (j.entry_id IS NOT NULL OR r.success IS TRUE))
+                  OR (c.state='DECLINED' AND r.success IS NOT FALSE))
+            UNION ALL
+            SELECT s.command_id FROM isolated_channel_v1.report s
+              LEFT JOIN finance_v1.command c USING(scope,advertiser_id,command_id)
+             WHERE s.scope=#{k.scope} AND s.advertiser_id=#{k.advertiserId} AND s.day_id=#{day}
+               AND (c.state IS DISTINCT FROM 'POSTED' OR s.action&lt;&gt;c.action OR s.amount&lt;&gt;c.amount)
+        )
+        SELECT b.inflow::bigint AS inflow,b.outflow::bigint AS outflow,m.movement::bigint AS movement,
+               (abs(m.posted-a.posted)+abs(m.refunding-a.refunding)+abs(m.incoming-a.incoming)
+                  +abs(m.held-a.held)+abs(m.n-a.version))::bigint AS "balanceGap",
+               (SELECT count(*) FROM gaps) AS unmatched FROM finance_v1.account a
+          CROSS JOIN books b CROSS JOIN movements m
+         WHERE a.scope=#{k.scope} AND a.advertiser_id=#{k.advertiserId}
+    </select>
+</mapper>

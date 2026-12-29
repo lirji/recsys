@@ -105,3 +105,14 @@ java -Dloader.main=com.recsys.ad.SimulationJob -cp recsys-rec-engine/target/recs
 控制台构建时把 `traces,trace-assistant` 加入 `VITE_CONSOLE_FEATURES`，默认关闭。打开完整追踪后主动点击“重新核验并分析”，复用原追踪接口重新鉴权、审计和读取。撤权或读取失败时清除旧分析。移除第二个开关即恢复原入口。无新增写接口和模型请求。
 
 `inspectTrace.ts` 只在完整树上给出根段、观测时间、最早开始的错误段和直接子调用未覆盖的时长。用区间并集处理并行段，未知状态不证明成功，错误顺序不证明因果。服务、实验与版本联合分析、跨数据源冲突和真实撤权联调仍待验收。执行 `npm run test:run` 和 `npm run test:e2e:extensions -- e2e-extensions/observability.spec.ts` 可复验规则及模拟撤权。
+
+<a id="isolated-finance"></a>
+
+## 第 45 项的隔离资金账本
+
+投放库安装 `db/finance/V001__journal.sql`。由当前计费所有者设置 `recsys.integration.scope`、`recsys.ad.pilot.enabled=true` 和 `recsys.ad.pilot.finance=true`，仅接独立提交的 `IsolatedChannel`。演练账户按范围和广告主建档，固定 ISOLATED、CNY、零期初、上海自然日。开户依据、首日及 creating、dispatching、delivering 三个开关均由受控环境设置。关闭前两项仍允许拒绝未决申请、回查和已成功交易的入账。
+
+- `FinanceCommandService` 按账户行串行。每次申请冻结条件、原凭证、发起人、版本和金额。经办、复核、只读分别授权。审批要求原条件摘要和同一账户版本，拒绝自审和换额。账户版本变化后可拒绝并重新申请。退款申请同时检查原充值剩余和账户可用额。广告冻结、退款中资金均不可重复花费，在途充值不能消费。
+- 通过复核与 dispatch 待办同事务写入。推进先记 UNKNOWN，事务外按原号查独立渠道，获准下发才可用同号补发。明确失败只释放本申请，结果不明保留原额。已确认回执按业务号、金额、方向和审批摘要核实。命令、不可变双边凭证、逐版资金事件、余额和待办终态同事务写入。内部以微元计，外部传十进制字符串，最多六位小数。
+- 只允许对原 CHARGE 进行一笔全额冲正，当前期开反向凭证，保留原期广告事实。按日复算借贷、逐版变动、分区余额与渠道明细。缺对账行或未知下发阻止结账。以 `exportLine` 从独立渠道结果补交原行才能复查。已关闭日期禁止改写或跳过。
+- `FinanceCommandPostgresTest` 在 PostgreSQL 16 验证同号不同语义、本人复核、过期审批、关停、最后一笔退款竞争、渠道成功丢回执后七次并发恢复、资金事件故障整笔回滚、缺文件与跨日补账、冲正和分权读数。这里的账户与渠道均用于流程验证，正式期初、外部签名、支付通道、税费和真实日终文件仍待 Q6。

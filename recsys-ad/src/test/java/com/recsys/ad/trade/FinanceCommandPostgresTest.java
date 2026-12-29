@@ -1,0 +1,184 @@
+package com.recsys.ad.trade;
+
+import com.recsys.common.ad.pilot.PilotFinance.*;
+import com.recsys.common.error.PublicErrorException;
+import org.junit.jupiter.api.*;
+import org.springframework.dao.DataAccessException;
+import org.testcontainers.containers.PostgreSQLContainer;
+import org.testcontainers.junit.jupiter.*;
+
+import java.util.*;
+import java.util.concurrent.*;
+
+import static com.recsys.ad.trade.FinanceLedger.*;
+import static com.recsys.ad.trade.IsolatedChannel.Simulation.*;
+import static com.recsys.ad.trade.PilotStore.digest;
+import static org.junit.jupiter.api.Assertions.*;
+
+/** 仅使用隔离账户、内部替身和可推进时钟。核对数据库最终事实而不是响应次数。 */
+@Testcontainers
+class FinanceCommandPostgresTest {
+    @Container static final PostgreSQLContainer<?> DB=new PostgreSQLContainer<>("postgres:16-alpine");
+    PilotFixture f;
+    FinanceCommandService service;
+    long id;
+
+    @BeforeAll static void install() throws Exception {PilotFixture.install(DB);}
+    @BeforeEach void start() throws Exception {
+        f=new PilotFixture(DB);
+        service=f.funds;
+        id=f.advertiser;
+    }
+
+    @Test void authorizationConditionBodyAndActorAreBoundEvenOnRetry() {
+        var cmd=UUID.randomUUID();
+        var body=f.make(Action.TOP_UP,"90",null);
+        assertThrows(PublicErrorException.class,()->service.submit(id,f.reader,cmd,body));
+        assertThrows(PublicErrorException.class,()->service.submit(id+1,f.maker,cmd,body));
+        for(var bad:List.of("-1","1e2","1.1000001","01.1","0","1.","9000000000.1")) {
+            assertThrows(PublicErrorException.class,()->f.apply(Action.TOP_UP,bad,null));
+        }
+        var r=service.submit(id,f.maker,cmd,body);
+        assertEquals(r,service.submit(id,f.maker,cmd,body));
+        assertEquals("90.000000",f.balance().incoming());
+        assertEquals("0.000000",f.balance().available());
+        assertThrows(PublicErrorException.class,()->service.submit(id,f.maker,cmd,f.make(Action.TOP_UP,"9",null)));
+        var self=new Operator(f.maker.principalHash(),Role.REVIEWER);
+        var approval=f.review(r,true);
+        assertThrows(PublicErrorException.class,()->service.submit(id,self,UUID.randomUUID(),approval));
+        var changed=new Request(Action.APPROVE,id,r.amount(),"CNY",null,1,"OK",cmd,digest("other"));
+        assertThrows(PublicErrorException.class,()->service.submit(id,f.reviewer,UUID.randomUUID(),changed));
+        var changedAmount=new Request(Action.APPROVE,id,"91","CNY",null,1,"OK",cmd,r.conditionSha());
+        assertThrows(PublicErrorException.class,()->service.submit(id,f.reviewer,UUID.randomUUID(),changedAmount));
+        var more=f.apply(Action.TOP_UP,"1",null);
+        assertThrows(PublicErrorException.class,()->f.approve(r));
+        assertThrows(PublicErrorException.class,()->service.submit(id,f.reviewer,UUID.randomUUID(),approval));
+        f.jdbc.update("UPDATE finance_v1.account SET creating=false WHERE scope=?",f.scope);
+        assertThrows(PublicErrorException.class,()->f.approve(more));
+        for(var x:List.of(more,r)) service.submit(id,f.reviewer,UUID.randomUUID(),f.review(x,false));
+        assertEquals("0.000000",f.balance().incoming());
+        assertEquals(State.REJECTED,service.get(id,f.reader,cmd).state());
+        assertEquals(0,service.drain(10));
+        assertThrows(PublicErrorException.class,()->service.get(id+1,f.reader,cmd));
+        assertThrows(PublicErrorException.class,()->service.balance(id+1,f.reader));
+    }
+
+    @Test void lostSuccessRecoveredByOriginalReferenceEvenAfterStopAndMultipleWorkers() throws Exception {
+        var r=f.apply(Action.TOP_UP,"1200.000001",null);
+        f.approve(r);
+        var key=r.commandId();
+        assertEquals(State.UNKNOWN,service.dispatch(id,key,LOSE_ACK).state());
+        assertEquals("0.000000",f.balance().available());
+        f.jdbc.update("UPDATE finance_v1.account SET dispatching=false WHERE scope=?",f.scope);
+        try(var pool=Executors.newFixedThreadPool(5)) {
+            var attempts=new ArrayList<Future<Receipt>>();
+            for(int i=0;i<7;i++) attempts.add(pool.submit(()->service.dispatch(id,key,DECLINE)));
+            for(var t:attempts) assertEquals(State.POSTED,t.get(20,TimeUnit.SECONDS).state());
+        }
+        assertEquals("1200.000001",f.balance().available());
+        assertEquals(1,service.entries(id,f.reader,null,5).items().size());
+        assertEquals(1,f.jdbc.queryForObject("SELECT count(*) FROM isolated_channel_v1.result WHERE scope=?",Integer.class,f.scope));
+        assertEquals(1,f.jdbc.queryForObject("SELECT count(*) FROM finance_v1.dispatch WHERE scope=? AND done",Integer.class,f.scope));
+        assertTrue(service.get(id,f.maker,key).mine());
+        assertFalse(service.get(id,f.reviewer,key).mine());
+        assertThrows(DataAccessException.class,()->f.jdbc.update("DELETE FROM finance_v1.journal WHERE scope=?",f.scope));
+        assertThrows(DataAccessException.class,()->f.jdbc.update("UPDATE finance_v1.movement SET posted=0 WHERE scope=?",f.scope));
+    }
+
+    @Test void lastRefundConcurrentLimitAndDefinitiveFailureReleaseOnlyOwnHold() throws Exception {
+        var top=f.topUp("100").commandId().toString();
+        String hold=UUID.randomUUID().toString();
+        f.store.tx.executeWithoutResult(t->f.ledger.reserve(f.ledger.lock(id),hold,30000000,f.time.get()));
+        assertThrows(PublicErrorException.class,()->f.apply(Action.REFUND,"100",top));
+        var limited=f.apply(Action.REFUND,"70",top);
+        assertEquals("0.000000",f.balance().available());
+        f.approve(limited);
+        assertEquals(State.DECLINED,service.dispatch(id,limited.commandId(),DECLINE).state());
+        assertEquals("30.000000",f.balance().held());
+        assertEquals("70.000000",f.balance().available());
+        f.store.tx.executeWithoutResult(t->f.ledger.settle(f.ledger.lock(id),hold,30000000,false,digest("release"),f.time.get()));
+        f.topUp("100");
+        try(var pool=Executors.newFixedThreadPool(2)) {
+            var start=new CountDownLatch(1);
+            Callable<Receipt> full=()->{
+                start.await();
+                try {return f.apply(Action.REFUND,"100",top);}
+                catch(PublicErrorException conflict) {return null;}
+            };
+            var one=pool.submit(full);
+            var two=pool.submit(full);
+            start.countDown();
+            var accepted=Arrays.asList(one.get(10,TimeUnit.SECONDS),two.get(10,TimeUnit.SECONDS));
+            assertEquals(1,accepted.stream().filter(Objects::nonNull).count());
+            assertThrows(PublicErrorException.class,()->f.apply(Action.REFUND,"0.000001",top));
+            assertEquals("100.000000",f.balance().refunding());
+            f.approve(accepted.stream().filter(Objects::nonNull).findFirst().orElseThrow());
+            assertEquals(1,service.drain(10));
+            assertEquals("100.000000",f.balance().available());
+            assertEquals("0.000000",f.balance().refunding());
+            assertThrows(PublicErrorException.class,()->f.apply(Action.REFUND,"50",top));
+        }
+    }
+
+    @Test void journalAndMovementRollbackTogetherAndOldUnknownCanStillBeSettled() {
+        var approval=f.apply(Action.TOP_UP,"7",null);
+        f.approve(approval);
+        var key=approval.commandId();
+        f.jdbc.execute("ALTER TABLE finance_v1.movement ADD CONSTRAINT reject_post CHECK(ref<>'"+key+"' OR kind<>'TOP_UP') NOT VALID");
+        try {
+            assertThrows(DataAccessException.class,()->service.dispatch(id,key));
+            assertTrue(service.entries(id,f.reader,null,5).items().isEmpty());
+            assertEquals(State.UNKNOWN,service.get(id,f.reader,key).state());
+            assertEquals("0.000000",f.balance().available());
+            assertEquals("7.000000",f.balance().incoming());
+        } finally {f.jdbc.execute("ALTER TABLE finance_v1.movement DROP CONSTRAINT reject_post");}
+        int d=day(f.time.get());
+        f.time.set(end(d));
+        assertEquals("OPEN",service.closeDay(id,d).state());
+        f.jdbc.update("UPDATE finance_v1.account SET creating=false,dispatching=false WHERE scope=?",f.scope);
+        assertEquals(1,service.drain(10));
+        assertEquals("CLOSED",service.closeDay(id,d).state());
+        assertEquals("0.000000",service.closeDay(id,d).closing());
+        f.time.set(end(d+1));
+        assertEquals("7.000000",service.closeDay(id,d+1).closing());
+        assertEquals(1,service.entries(id,f.reader,null,5).items().size());
+        assertEquals(0,service.drain(10));
+    }
+
+    @Test void lateReportBlocksDayAndLaterReversalLeavesOldPeriodImmutable() {
+        int d=day(f.time.get());
+        var top=f.apply(Action.TOP_UP,"15",null);
+        f.approve(top);
+        assertEquals(State.POSTED,service.dispatch(id,top.commandId(),MISSING_REPORT).state());
+        String hold=UUID.randomUUID().toString();
+        f.store.tx.executeWithoutResult(t->f.ledger.reserve(f.ledger.lock(id),hold,2000000,f.time.get()));
+        f.store.tx.executeWithoutResult(t->f.ledger.settle(f.ledger.lock(id),hold,2000000,true,digest("impression"),f.time.get()));
+        assertThrows(PublicErrorException.class,()->service.closeDay(id,d));
+        f.time.set(end(d));
+        Statement missing=service.closeDay(id,d);
+        assertEquals("OPEN",missing.state());
+        assertEquals(1,missing.unmatched());
+        assertNull(f.balance().closedThrough());
+        f.channel.exportLine(id,top.commandId().toString());
+        Statement closed=service.closeDay(id,d);
+        assertEquals("CLOSED",closed.state());
+        assertEquals("13.000000",closed.closing());
+        assertEquals("0.000000",closed.difference());
+        assertThrows(DataAccessException.class,()->f.jdbc.update("UPDATE finance_v1.statement SET closing=13 WHERE scope=?",f.scope));
+        assertThrows(PublicErrorException.class,()->f.apply(Action.REVERSE,"1","ad:"+hold));
+        var credit=f.apply(Action.REVERSE,"2","ad:"+hold);
+        f.approve(credit);
+        assertEquals("15.000000",f.balance().posted());
+        assertThrows(PublicErrorException.class,()->f.apply(Action.REVERSE,"2","ad:"+hold));
+        assertEquals(closed,service.closeDay(id,d));
+        f.time.set(end(d+1));
+        var next=service.closeDay(id,d+1);
+        assertEquals("13.000000",next.opening());
+        assertEquals("15.000000",next.closing());
+        var first=service.entries(id,f.reader,null,1);
+        assertEquals("ad:"+hold,first.items().getFirst().originalRef());
+        assertEquals(2,service.entries(id,f.reader,first.nextCursor(),10).items().size());
+        assertEquals(2,service.statements(id,f.reader,null,5).items().size());
+        assertEquals(2,service.commands(id,f.reviewer,null,5).items().size());
+    }
+}

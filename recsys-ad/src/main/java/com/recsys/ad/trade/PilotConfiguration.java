@@ -19,6 +19,16 @@ public class PilotConfiguration {
         return new PilotStore(sessions,db,scope);
     }
 
+    /** 仅演练渠道具有装配入口，关创建后仍能回查已受理交易。 */
+    @Bean @ConditionalOnProperty(name="recsys.ad.pilot.finance",havingValue="true")
+    public IsolatedChannel isolatedChannel(PilotStore store) {return new IsolatedChannel(store);}
+
+    /** 隔离账本与签发共用投放库，不接受浏览器提供的渠道配置。 */
+    @Bean @ConditionalOnProperty(name="recsys.ad.pilot.finance",havingValue="true")
+    public FinanceCommandService pilotFinance(PilotStore store,IsolatedChannel channel) {
+        return new FinanceCommandService(store,channel);
+    }
+
     /** 受理独立分配的开关不启用旧版采样、模拟或增量出价。 */
     @Bean @ConditionalOnProperty(name="recsys.ad.pilot.trials",havingValue="true")
     public TrialAssignmentService trialAssignments(PilotStore store) { return new TrialAssignmentService(store); }
