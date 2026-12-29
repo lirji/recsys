@@ -76,6 +76,53 @@ public final class SimulationJob {
                 s.budgetMicros - remaining, remaining, expectedClicks, expectedConversions);
     }
 
+    /** 受限回放的经验分位数，不代表真实人群的置信区间。 */
+    public record Range(long p025, long median, long p975) {}
+    public record Distribution(String method, int units, int repetitions, Range wins, Range reach,
+                               Range clicks, Range conversions, Range spendMicros) {}
+
+    /** 按匿名单元有放回抽样，单元内的多次机会一同入样。每轮重置模拟预算并独立抽取行为。 */
+    public static Distribution distribution(Scenario scenario) {
+        require(scenario != null && scenario.rows != null && scenario.rows.size() <= 5000);
+        replay(scenario);
+        var units = new LinkedHashMap<Long, List<Long>>();
+        for (var row : scenario.rows) units.computeIfAbsent(row.anonymousUnit, key -> new ArrayList<>());
+        require(units.size() >= 2);
+        var groups = new ArrayList<>(units.values());
+        int trials = 400;
+        var reports = new ArrayList<Report>(trials);
+        var seeds = new SplittableRandom(scenario.seed);
+        for (int trial = 0; trial < trials; trial++) {
+            groups.forEach(List::clear);
+            var sampling = seeds.split();
+            for (long id = 1; id <= groups.size(); id++) {
+                // 同一原始单元被抽到两次，应按两个独立单元进行频控与去重。
+                groups.get(sampling.nextInt(groups.size())).add(id);
+            }
+            var sample = new ArrayList<Opportunity>();
+            for (var row : scenario.rows) {
+                for (var id : units.get(row.anonymousUnit)) {
+                    require(sample.size() < 100_000);
+                    sample.add(new Opportunity(row.time, id, row.eligible, row.clickProbability,
+                            row.conversionGivenClick, row.rivalBidMicros, row.rivalClickProbability));
+                }
+            }
+            reports.add(replay(new Scenario(scenario.planVersion, scenario.audienceVersion,
+                    scenario.modelVersion, scenario.from, scenario.until, scenario.budgetMicros,
+                    scenario.bidMicros, scenario.frequencyCap, seeds.nextLong(), sample)));
+        }
+        return new Distribution("RESTRICTED_UNIT_BOOTSTRAP_WITH_BEHAVIOR", groups.size(), trials,
+                range(reports, Report::wins), range(reports, Report::reach), range(reports, Report::clicks),
+                range(reports, Report::conversions), range(reports, Report::simulatedSpendMicros));
+    }
+
+    private static Range range(List<Report> samples, java.util.function.ToLongFunction<Report> metric) {
+        long[] values = samples.stream().mapToLong(metric).sorted().toArray();
+        // 以向上取整后的秩选取第 2.5、50、97.5 百分位，金额不做小数插值。
+        int n = values.length;
+        return new Range(values[(n - 1) / 40], values[(n - 1) / 2], values[(39 * n - 1) / 40]);
+    }
+
     private static boolean version(String value) {
         return value != null && value.matches("[a-zA-Z0-9._-]{1,64}");
     }
@@ -88,7 +135,7 @@ public final class SimulationJob {
 
     /** 命令行输入仅允许常规 JSON 文件和独立核对的 SHA256。输出只有汇总。 */
     public static void main(String[] args) throws Exception {
-        require(args.length == 2);
+        require(args.length == 2 || (args.length == 3 && "--distribution".equals(args[2])));
         Path source = Path.of(args[0]);
         require(Files.isRegularFile(source, LinkOption.NOFOLLOW_LINKS));
         byte[] bytes;
@@ -107,6 +154,10 @@ public final class SimulationJob {
         } catch (java.io.IOException invalid) {
             throw new PublicErrorException(ErrorCode.JOB_INVALID_ARGUMENT);
         }
-        System.out.println(json.writeValueAsString(Map.of("inputSha256", args[1], "result", replay(input))));
+        Map<String, Object> output = new LinkedHashMap<>();
+        output.put("inputSha256", args[1]);
+        output.put("result", replay(input));
+        if (args.length == 3) output.put("distribution", distribution(input));
+        System.out.println(json.writeValueAsString(output));
     }
 }
