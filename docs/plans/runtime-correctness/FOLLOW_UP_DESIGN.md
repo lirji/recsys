@@ -1,8 +1,8 @@
 # 运行正确性后续详细设计
 
-2026-12-29 · 设计稿 · [改造方案与顺序](FOLLOW_UP_PLAN.md) · [待办来源](FOLLOW_UPS.md)
+2026-12-29 · 设计与实施校正 · [改造方案与顺序](FOLLOW_UP_PLAN.md) · [待办来源](FOLLOW_UPS.md)
 
-下文以 `f4552303` 可追溯的实现为基线。现有路径标出核对位置，拟新增的脚本、数据结构和指标均待实施。配置来源、数据库迁移、实际权限和流量需到目标环境复核。本文不改变[已发布的可靠性契约](../../design/enterprise-reliability/CONTRACTS.md)。
+下文以 `f4552303` 可追溯的实现为基线。现有路径标出核对位置，实施结果、外部依赖和未通过项见[验收记录](FOLLOW_UP_RESULT.md)。配置来源、数据库迁移、实际权限和流量需到目标环境复核。本文不改变[已发布的可靠性契约](../../design/enterprise-reliability/CONTRACTS.md)。
 
 ## R1 部署可复现
 
@@ -70,7 +70,7 @@
 [共享旧 GET 清单](../../../recsys-platform/src/main/java/com/recsys/platform/security/ConsoleRoutes.java)、[网关规则](../../../recsys-gateway/src/main/java/com/recsys/gateway/security/GatewaySecurityConfig.java)和[资源判权](../../../recsys-platform/src/main/java/com/recsys/platform/security/ResourceAccess.java)为核对入口。复用 [B1～B5 接入说明](../console-renewal/BACKEND_RESULT.md)及[接口清单](../console-renewal/INTERFACES.md)。以实际映射与测试核准历史草案中的“缺口”。
 
 1. 由环境负责人核对权限服务实际数据源、实例标识、数据库、schema、有效迁移版本及关系来源。历史 9 表与另一个实例 0 表仅提示可能连错。关系来源无法证明时暂停真实接入，不初始化或回填权限。
-2. 每套部署一个可信组织和环境。启用 `RECSYS_SECURITY_ENABLED`、`RECSYS_EDGE_CASDOOR`，在网关与服务注入匹配的非默认内部凭据。核对 issuer、JWKS、audience、组织、组映射、SDK 地址与有界超时。`recsys.integration.scope` 限 1～48 位字母、数字、下划线或连字符。控制台和实验按 edge 场景、ADMIN 及 `<scope>:<资源>` 强一致判权。广告服务按独立域及原资源 ID 执行 `RECSYS_AUTHZ_MODE=enforce`，不能把 ADMIN 自动当成每个资源的 owner。
+2. 每套部署一个可信组织和环境。启用 `RECSYS_SECURITY_ENABLED`、`RECSYS_EDGE_CASDOOR`，在网关与服务注入匹配的非默认内部凭据。核对 issuer、JWKS、audience、组织、组映射、SDK 地址与有界超时。`recsys.integration.scope` 限 1～48 位字母、数字、下划线或连字符。控制台和实验按 edge 场景、ADMIN 及 `v1/<scope>/<资源 UTF-8 的无填充 Base64URL>` 强一致判权。广告服务按独立域及原资源 ID 执行 `RECSYS_AUTHZ_MODE=enforce`，不能把 ADMIN 自动当成每个资源的 owner。
 3. 准备已有授权、同组织无权、另一组织及已撤权主体。覆盖登录、过期、身份切换、撤权后旧页面重读、非 edge、绕过网关、授权超时和内部凭据不匹配。成功、拒绝及依赖失败分别核对浏览器、网关、服务、审计及零副作用。401/403 清受限数据，按契约隐藏的对象返回 404，依赖故障不放行。保留 14 个兼容 GET 的回归。
 4. 迁移前逐域核对目标库、角色、版本、脚本摘要、已有对象和回退兼容。按对应模块手册安装单项缺失迁移，冲突即停。业务账号不持有迁移权限。默认读写开关关闭，禁止把一次登录成功当成资源授权通过。
 

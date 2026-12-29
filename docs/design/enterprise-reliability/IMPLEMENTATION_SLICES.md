@@ -70,7 +70,9 @@
 | ER-S19 | ER-S15 | 原 F18；C19_DESIGN 的显式可靠模式、持久checkpoint、事件时间与完整窗口投影 | C19-01～08真实恢复及兼容/读取/产物39项PASS；ER-S19_RESULT | no | DONE |
 | ER-S20 | ER-D0 | 原 F19；C20_DESIGN统一deadline、有界执行/准入与缓存回源预算 | C20-01～07 PASS；45项验证，见[ER-S20_RESULT](ER-S20_RESULT.md) | no | DONE |
 | ER-S21 | ER-S20 | 原 F19；C21_DESIGN影子线程/队列/输入/期限有界，关键事件保留原可靠路径 | C21-01～04 PASS；52项验证，见[ER-S21_RESULT](ER-S21_RESULT.md)；同进程物理资源仍共享 | no | DONE |
-| ER-S22～ER-S25 | 依赖见 PLAN | 不在本轮恢复范围 | 保持原范围，等待后续用户授权 | no | TODO |
+| ER-S22、ER-S23 | 依赖见 PLAN | 冻结时序样本、训练与在线评分来源 | [本地验收](../../plans/runtime-correctness/CVR_RESULT.md)，待批准数据和目标实例 | no | PARTIAL |
+| ER-S24 | 依赖见 PLAN | 排序证据、实验及质量核对 | [合成验收](../../plans/runtime-correctness/S24_S25_RESULT.md)，待真实分母与审批 | no | PARTIAL |
+| ER-S25 | 依赖见 PLAN | 共存、恢复与对账 | [局部恢复演练](../../plans/runtime-correctness/S24_S25_RESULT.md)，待批准恢复目标与联合演练 | no | PARTIAL |
 
 首片 UI 延续既有样式，仅修金额/单位和待确认状态。涉及 `/advertiser` 列表、`/advertiser/:id`、`/search-ads` 及其图/重放/对比；测试核对未知与正常数据、窄屏及桌面展示。暂无 Runtime 新组件，git 交付与部署权限分开。
 

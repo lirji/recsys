@@ -6,7 +6,7 @@
 
 公开错误统一使用版本化错误目录，页面显示错误码和安全提示；HTTP、gRPC、离线作业及未知结果的处理约定见[错误码与故障处理](docs/14-错误码与故障处理.md)。
 
-本机 Docker 部署后发现的推荐缓存条数和 PostgreSQL 排序规则版本问题，见[修复方案与实施计划](docs/plans/runtime-correctness/PLAN.md)及[后续联调与优化清单](docs/plans/runtime-correctness/FOLLOW_UPS.md)。两项修复已在本机完成，见[部署和验收记录](docs/plans/runtime-correctness/RESULT.md)、[后续改造方案](docs/plans/runtime-correctness/FOLLOW_UP_PLAN.md)和[详细设计](docs/plans/runtime-correctness/FOLLOW_UP_DESIGN.md)。
+本机 Docker 部署后发现的推荐缓存条数和 PostgreSQL 排序规则版本问题，见[修复方案与实施计划](docs/plans/runtime-correctness/PLAN.md)及[后续联调与优化清单](docs/plans/runtime-correctness/FOLLOW_UPS.md)。两项修复已在本机完成，见[部署和验收记录](docs/plans/runtime-correctness/RESULT.md)、[后续改造方案](docs/plans/runtime-correctness/FOLLOW_UP_PLAN.md)、[详细设计](docs/plans/runtime-correctness/FOLLOW_UP_DESIGN.md)和[后续分项验收](docs/plans/runtime-correctness/FOLLOW_UP_RESULT.md)。
 
 > 设计文档见 `docs/`(项目总览 / 技术栈 / 架构设计 / 关键技术点 / 系统能力 / 本地运行 / 权限接入,及 `docs/skills/` 19 篇技术拆解);`PLAN.md` 为初始搭建计划(历史存档),现状以 `docs/00-项目总览.md` 为准。
 
