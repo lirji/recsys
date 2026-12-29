@@ -122,13 +122,15 @@ public final class CatalogRealAuthzAcceptance {
     /** 使用部署范围前缀和真实资源格式，核对逐权限强一致读、跨主体、跨范围与撤权。 */
     private static void verifyConsoleResources() throws Exception {
         var resources=Map.of("observation","traces","metric","recommendation-p95","report","ab-report-day.csv",
-                "trace_resource","engine/r1","incident","service:gateway","experiment","current","experience","build.1");
+                "trace_resource","engine/r1","incident","service:gateway","experiment","current","experience","build.1",
+                "pipeline","RELEASE_AUDIT");
         for (var entry:resources.entrySet()) {
             String type=entry.getKey(), id=ResourceAccess.objectId("test",entry.getValue());
             var permissions=switch(type) {
                 case "incident" -> List.of("view","logs","log_trace","claim","transfer","resolve");
                 case "experience" -> List.of("view","send");
                 case "experiment" -> List.of("view","apply","clear","rollback");
+                case "pipeline" -> List.of("view","validate","run","resume","cancel");
                 default -> List.of("view");
             };
             for (String permission:permissions) {

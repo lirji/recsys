@@ -45,3 +45,15 @@ definition experiment {
     relation grant_rollback: user
     permission rollback = grant_rollback
 }
+definition pipeline {
+    relation grant_view: user
+    permission view = grant_view
+    relation grant_validate: user
+    permission validate = grant_validate
+    relation grant_run: user
+    permission run = grant_run
+    relation grant_resume: user
+    permission resume = grant_resume
+    relation grant_cancel: user
+    permission cancel = grant_cancel
+}

@@ -37,7 +37,15 @@ public final class ReleaseAuditJob implements OfflineJob {
     /** 默认只展开依赖，不连库，不产生运行。 */
     @Override public void run(ApplicationArguments args) throws Exception {
         require(args.getNonOptionArgs().isEmpty() && OPTIONS.containsAll(args.getOptionNames()));
-        var receipt = execute(JobArguments.text(args,"action","VALIDATE"),JobArguments.text(args,"plan-sha256",""),
+        String action=JobArguments.text(args,"action","VALIDATE");
+        if (Set.of("DRAIN","CONTROL").contains(action)) {
+            require(!args.containsOption("plan-sha256") && !args.containsOption("expected-version"));
+            String state=drain("CONTROL".equals(action));
+            LoggerFactory.getLogger(ReleaseAuditJob.class).info("命令处理结束 state={}",state);
+            if ("REJECTED".equals(state) || "PAUSED".equals(state)) throw new PublicErrorException(ErrorCode.JOB_EXECUTION_FAILED);
+            return;
+        }
+        var receipt = execute(action,JobArguments.text(args,"plan-sha256",""),
                 JobArguments.longInteger(args,"expected-version",0),"cli");
         if (Boolean.FALSE.equals(receipt.baseReady())) throw new PublicErrorException(ErrorCode.JOB_DATA_QUALITY_INCOMPLETE);
     }
@@ -45,6 +53,10 @@ public final class ReleaseAuditJob implements OfflineJob {
     JobDatabase database() throws Exception {
         return JobDatabase.connect(env.getProperty("JOBS_JDBC_URL"),env.getProperty("JOBS_DB_USER"),
                 env.getProperty("JOBS_DB_PASSWORD"));
+    }
+
+    String drain(boolean control) throws Exception {
+        return new JobCommandQueue(database(),scope,this).drain(control);
     }
 
     int expireAlerts() throws Exception {

@@ -148,3 +148,32 @@
 - `ab-evidence` 可以使用 `--observations=<绝对路径> --observations-sha256=<外部固定摘要>`，不能同时传旧 snapshot、sha256。模式 SANDBOX 始终为诊断。正式来源 VERIFIED_VISIBLE 另须由受控作业环境通过 RECSYS_VERIFIED_OBSERVATIONS_SHA256 固定同一摘要。该检查不能替代来源审核和采集授权。报表保留原五列及分臂统计，追加 basis、window_state、unique_visible、unique_clicked、visible_ctr、排除和重放计数，未授予业务收益结论。
 - `dataset-features --indexes=cf-idf` 可选用相同的两个 observations 参数一起发布 Bandit。v4 清单追加观测数、来源快照及模型摘要。只用交付时已有的五维快照，要求曝光与特征一一对应、水位在训练截点内、同时存在正负例。核验时传入相同文件与摘要，读端核对实际载荷摘要和顺序。v2、v3 不混入其他日期的旧 Bandit 键。
 - [固定真值](../../../recsys-offline/src/test/java/com/recsys/offline/FrozenFeedbackTest.java) 中 4 个可见曝光、1 次有效点击及重投、LIKE、PLAY、错误主体和窗口右边界点击得到 1/4。模型累计 4 次观测、仅 1 次奖励。无水位、空分母、晚到特征、异义回执和未批准的正式来源均不能进入训练。经独占 PostgreSQL 与 Redis 验证发布、只读审计及损坏拒绝。未从 MovieLens 评分虚构曝光，也未开通真实采集。
+
+<a id="jobs-audit"></a>
+
+## 发布巡检的调度与质量账 · 2026-12-30
+
+[运行账](../../../recsys-offline/src/main/resources/db/jobs/V001__job_run.sql)在独立的 PostgreSQL 库中按 jobs 目录的 V001、V002、V003 顺序安装。只在新库执行一次。执行器持有 jobs_v1 和 jobs_api_v1，按 JOBS_SCOPE 隔离。控制台另设账号，仅授 jobs_api_v1 的 USAGE，plans、runs、steps、attempts、metrics、job_command 的 SELECT，job_command 的八列和 job_access 的四列 INSERT。列名和负向权限用例见 [JobConsolePostgresTest](../../../recsys-console/src/test/java/com/recsys/console/jobs/JobConsolePostgresTest.java)。不授 UPDATE、DELETE 或底表权限。数据库角色和网络边界由环境提供。生产环境禁止不同租户共用有全域视图读取权的连接。
+
+**生成和执行。** 固定 DATASET_JDBC_URL、DATASET_DB_USER、DATASET_DB_PASSWORD 和 DATASET_REDIS_HOST、DATASET_REDIS_PORT，对应受权的只读数据源。执行器另设 JOBS_JDBC_URL、JOBS_DB_USER、JOBS_DB_PASSWORD、JOBS_SCOPE、JOBS_PLAN_DIR。计划目录仅供登记人写入，执行器只读。登记不等于本人预检。只传文件引用和摘要，禁止将凭据放入参数、日志或计划。
+
+```sh
+pin=$(python3 -B scripts/prepare_release_audit.py --target "$TARGET" --scope "$JOBS_SCOPE" \
+  --window "$CUTOFF_SECONDS" --feature-release "$FEATURE_RELEASE" --feature-manifest "$FEATURE_MANIFEST" \
+  --rank-sha256 "$RANK_SHA" --vector-version "$VECTOR_VERSION" --recall-version "$RECALL_VERSION" \
+  --runtime "$SNAPSHOT" --output "$JOBS_PLAN_DIR")
+java -jar "$OFFLINE_JAR" --job=release-audit --action=VALIDATE --plan-sha256="$pin"
+java -jar "$OFFLINE_JAR" --job=release-audit --action=REGISTER --plan-sha256="$pin"
+java -jar "$OFFLINE_JAR" --job=release-audit --action=DRAIN
+java -jar "$OFFLINE_JAR" --job=release-audit --action=CONTROL
+```
+
+由可信运维人员通过 CLI 指定 RUN，或由控制台申请后执行 DRAIN。RESUME 和 CANCEL 必须指定原计划及运行当前的 expected-version。重放只认原计划、步骤和检查点。接管提高 fence，旧持有者不能修改进度或发布结果。触发中断时先查原号和运行尝试。命令租约超时后优先对账已发生的尝试，不自动重算。取消在独立的 CONTROL 通道执行，不承诺撤销已提交分区。
+
+**调度。** 仅独立的 release-worker 进程加载 XXL-JOB。配置 XXL_JOB_ADMIN、XXL_JOB_ACCESS_TOKEN、XXL_JOB_APP、XXL_JOB_IP、XXL_JOB_PORT、XXL_JOB_LOG_DIR，限制调度网络到可信管理端。recsysReleaseAudit 只接收计划摘要。recsysJobCommands、recsysJobControl、recsysQualityExpiry 都使用空参数，每次分别处理至多一条命令、一条取消或执行过期检查。回滚先停新命令，再处理存量和到期回收，核对租约后停执行器，保留只读查询和审计记录。
+
+**控制台接口。** 显式打开 RECSYS_CONSOLE_JOBS_ENABLED，配置 CONSOLE_JOBS_JDBC_URL、CONSOLE_JOBS_DB_USER、CONSOLE_JOBS_DB_PASSWORD。写另开 RECSYS_CONSOLE_JOBS_COMMANDS。管理员须在同一组织拥有 pipeline / RELEASE_AUDIT 的 view 和相应动作权。GET /api/console 下的 job-plans、jobs、job-commands 按创建截止时间和当前状态查询。随机游标在 Redis 绑定操作者、范围和条件，五分钟过期后须重新取首批。jobs/{id} 返回检查点、最近 100 次尝试和质量明细。job-access 返回获准动作。PUT job-commands/{id} 按原号和意图去重，运行前核对本人同一计划预检成功。编号冲突或版本过期返回 409。受理或执行中返回 202，GET 同路径回查，列表只含本人命令。PAUSED 需要核实原因和续办条件。操作成功和质量通过分开判断。
+
+**质量口径。** release-v1 明确记录来源、分子、分母、阈值、方向、观测时间和有效期。基础项 ALL 与分路准入分别计算，零分母、缺证据、过期均不能通过。当前门槛随数据库时间变化，最迟 900 秒失效，历史判定保留。告警按来源、策略和指标去重，恢复单独记账。GET /api/console/readiness 的 execution 来自应答实例最近五个自然分钟的实际请求，剔除探针，不能推断全批次流量。历史查询不返回实时计数。
+
+**隔离复验。** 本地同一组 MovieLens、Redis、ONNX 和向量版本，首次巡检 49 项中 18 项通过、31 项无样本。两实例加载相同版本，固定候选对 20 次实际请求均采用 ONNX，U2U 和 HOT 各 20 次按预算返回，分别累计 1,000 个候选、572 个独有候选。加入窗口后 25 项通过，恢复 7 项，24 项仍无样本。真实离线包用原命令排空一次产生一次运行，再次排空返回 EMPTY。仅回环网络验证 XXL-JOB 注册、错误回调与注销。独立 SpiceDB 验证跨域拒绝和撤权。现有旧 DAG 继续使用原租约保护，尚未全部迁入新账。以上不能证明生产注册、真实流量或正式告警外送。

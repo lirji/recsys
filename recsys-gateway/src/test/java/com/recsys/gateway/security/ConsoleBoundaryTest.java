@@ -38,11 +38,33 @@ class ConsoleBoundaryTest {
             client.post().uri("/api/console/"+path).exchange().expectStatus().isUnauthorized();
         }
         for(String path:List.of("incidents","traces/id","experience/summary","system/series",
-                "report/experiment-context","items/extra","report/file/extra")) {
+                "report/experiment-context","items/extra","report/file/extra","jobs","job-plans","job-commands","readiness")) {
             client.get().uri("/api/console/"+path).exchange().expectStatus().isUnauthorized();
         }
         client.post().uri("/api/debug/decisions").exchange().expectStatus().isUnauthorized();
         client.post().uri("/api/console/experience/batches").exchange().expectStatus().isUnauthorized();
+    }
+
+    @Test void discoveryAndStaticProfilesKeepIdenticalRouteOwnership() throws Exception {
+        var loader=new org.springframework.boot.env.YamlPropertySourceLoader();
+        var normal=loader.load("discovery",new org.springframework.core.io.ClassPathResource("application.yml")).getFirst();
+        var local=loader.load("static",new org.springframework.core.io.ClassPathResource("application-static.yml")).getFirst();
+        var matcher=new org.springframework.util.AntPathMatcher();
+        var routes=new java.util.LinkedHashMap<String,String>();
+        for (int i=0;i<40;i++) {
+            var base="spring.cloud.gateway.routes["+i+"].";
+            Object id=normal.getProperty(base+"id");
+            org.junit.jupiter.api.Assertions.assertEquals(id,local.getProperty(base+"id"));
+            if (id==null) break;
+            String pattern=(String)normal.getProperty(base+"predicates[0]");
+            org.junit.jupiter.api.Assertions.assertEquals(pattern,local.getProperty(base+"predicates[0]"));
+            for (String route:pattern.substring("Path=".length()).split(",")) routes.put(route,id.toString());
+        }
+        for (String key:List.of("readiness","jobs","job-commands/id")) {
+            String owner=routes.entrySet().stream().filter(e->matcher.match(e.getKey(),"/api/console/"+key))
+                    .findFirst().orElseThrow().getValue();
+            org.junit.jupiter.api.Assertions.assertEquals("readiness".equals(key)?"rec-engine":"console",owner);
+        }
     }
 
     private WebTestClient catalog(boolean strict, boolean admission) {

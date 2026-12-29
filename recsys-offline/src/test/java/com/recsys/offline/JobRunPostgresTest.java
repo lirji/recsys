@@ -34,8 +34,10 @@ class JobRunPostgresTest {
     @BeforeEach void setup() throws Exception {
         var source = new DriverManagerDataSource(PG.getJdbcUrl(),PG.getUsername(),PG.getPassword());
         jdbc = new JdbcTemplate(source);
-        jdbc.execute("DROP SCHEMA IF EXISTS jobs_v1 CASCADE");
-        new ResourceDatabasePopulator(new ClassPathResource("db/jobs/V001__job_run.sql")).execute(source);
+        jdbc.execute("DROP SCHEMA IF EXISTS jobs_api_v1,jobs_v1 CASCADE");
+        new ResourceDatabasePopulator(new ClassPathResource("db/jobs/V001__job_run.sql"),
+                new ClassPathResource("db/jobs/V002__quality.sql"),
+                new ClassPathResource("db/jobs/V003__console_contract.sql")).execute(source);
         jdbc.execute("CREATE TABLE jobs_v1.output(run_id uuid PRIMARY KEY, payload text NOT NULL)");
         jobs = new JobRunService(new JobDatabase(source),30);
         second = new JobRunService(new JobDatabase(source),30);
@@ -89,6 +91,37 @@ class JobRunPostgresTest {
         assertEquals(1,count("output"));
         assertEquals(List.of("FAILED","SUCCEEDED"),attempts());
         assertEquals(2,jdbc.queryForObject("SELECT count(DISTINCT trace_id) FROM jobs_v1.job_attempt",Integer.class));
+    }
+
+    @Test void inboxReconcilesLostReceiptAndRejectsCrossRunControl() {
+        var service=org.mockito.Mockito.mock(ReleaseAuditJob.class);
+        var queueDb=jobsDb();
+        var queue=new JobCommandQueue(queueDb,"local",service);
+        var command=UUID.randomUUID();
+        jdbc.update("INSERT INTO jobs_api_v1.job_command(scope,command_id,actor,action,plan_id,expected_version,fingerprint) "+
+                "VALUES ('local',?,'op','RUN',?,0,?)",command,PLAN.planId(),PLAN.inputDigest());
+        assertEquals("EMPTY",new JobCommandQueue(queueDb,"other",service).drain(false));
+        assertEquals("EMPTY",queue.drain(true));
+        var mapper=queueDb.sql.getMapper(com.recsys.offline.persistence.mapper.jobs.JobCommandMapper.class);
+        var claim=mapper.claim("local",UUID.randomUUID(),false);
+        assertEquals(command,claim.commandId());
+        var result=jobs.execute(new Work(),false,0,"command/"+command);
+        assertEquals("EMPTY",queue.drain(false));
+        jdbc.update("UPDATE jobs_api_v1.job_command SET lease_until=now()-interval '1 second'");
+        assertEquals("SUCCEEDED",queue.drain(false));
+        assertEquals(result.runId(),jdbc.queryForObject("SELECT result_run FROM jobs_api_v1.job_command",UUID.class));
+        assertEquals(0,mapper.finish(claim,"REJECTED",null,"JOB_INTERRUPTED"));
+        jdbc.update("INSERT INTO jobs_api_v1.job_command(scope,command_id,actor,action,plan_id,requested_run,expected_version,fingerprint) "+
+                "VALUES ('local',?,'op','CANCEL',?,?,1,?)",UUID.randomUUID(),PLAN.planId(),UUID.randomUUID(),PLAN.inputDigest());
+        assertEquals("REJECTED",queue.drain(true));
+        assertEquals("SUCCEEDED",state());
+        org.mockito.Mockito.verifyNoInteractions(service);
+    }
+
+    private JobDatabase jobsDb() {
+        try {
+            return new JobDatabase(new DriverManagerDataSource(PG.getJdbcUrl(),PG.getUsername(),PG.getPassword()));
+        } catch (Exception failure) { throw new IllegalStateException(failure); }
     }
 
     @Test void rollbackOfFinalTransactionReusesVerifiedPartsOnly() {

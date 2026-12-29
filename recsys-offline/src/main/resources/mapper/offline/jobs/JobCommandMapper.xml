@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.recsys.offline.persistence.mapper.jobs.JobCommandMapper">
+    <select id="claim" resultType="com.recsys.offline.persistence.mapper.jobs.JobCommandMapper$Command"
+            affectData="true" flushCache="true" useCache="false">
+        WITH candidate AS (
+            SELECT scope,command_id,state FROM jobs_api_v1.job_command
+             WHERE scope=#{scope} AND (action='CANCEL')=#{control}
+               AND (state='ACCEPTED' OR (state='RUNNING' AND lease_until&lt;=clock_timestamp()))
+             ORDER BY created_at,command_id LIMIT 1 FOR UPDATE SKIP LOCKED
+        )
+        UPDATE jobs_api_v1.job_command c SET state='RUNNING',version=version+1,token=#{token},
+               lease_until=clock_timestamp()+interval '20 minutes',updated_at=clock_timestamp()
+          FROM candidate k WHERE c.scope=k.scope AND c.command_id=k.command_id
+        RETURNING c.scope,c.command_id,c.plan_id,c.requested_run,c.expected_version,c.action,c.token,
+                  k.state='RUNNING' AS reclaimed
+    </select>
+    <select id="observed" resultType="com.recsys.offline.persistence.mapper.jobs.JobCommandMapper$Observation">
+        SELECT j.run_id,j.state,j.version,coalesce(j.lease_until>clock_timestamp(),false) AS active,
+               EXISTS (SELECT 1 FROM jobs_v1.job_attempt a WHERE a.run_id=j.run_id
+                       AND a.trigger_ref=concat('command/',#{commandId}::text)) AS started
+          FROM jobs_v1.job_run j JOIN jobs_v1.plan p USING(plan_id)
+         WHERE p.scope=#{scope} AND j.plan_id=#{planId}
+    </select>
+    <update id="finish">
+        UPDATE jobs_api_v1.job_command SET state=#{state},result_run=#{id},reason_code=#{reason},version=version+1,
+               updated_at=clock_timestamp(),token=NULL,lease_until=NULL
+         WHERE scope=#{c.scope} AND command_id=#{c.commandId} AND token=#{c.token}
+           AND state='RUNNING' AND lease_until>clock_timestamp()
+    </update>
+</mapper>

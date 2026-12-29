@@ -20,13 +20,14 @@
 
 |范围|当前可复现|仍待完成|
 |---|---|---|
-|01～06、09、33、47|[本地文件和版本](SERVING.md#local-checks)可复现实际打分、隔离导入、[特征与协同索引核对](SERVING.md#cf-release)、[全量 BGE 续建及四路实际召回](SERVING.md#published-indexes)|生产向量与索引切换、质量告警与特征目录|
+|01～06、09、33、47|[本地文件和版本](SERVING.md#local-checks)可复现实际打分、隔离导入、[特征与协同索引核对](SERVING.md#cf-release)、[全量 BGE 续建及四路实际召回](SERVING.md#published-indexes)|生产向量与索引切换、正式告警与特征目录|
 |01、02、09、20|[双实例实际打分与只读镜像](SERVING.md#rank-admission)覆盖成员变更、拒绝、回退、历史查询和新报告检查|独立环境跨进程准入与受控发布工作流验收|
 |07、24～29、31|[反馈、缓存与调试](QUALITY.md#integrated-checks)覆盖近期种子、已看变化、诊断对照、超时和拒绝。[冻结点击与训练](QUALITY.md#frozen-feedback)统一归因|全链路反馈代、正式可见来源联调、全部调试入口、混合负载与资金未决回查|
 |08|[冷启动目录门槛](SERVING.md#cold-readiness)区分空池、依赖异常、超时和成功，强制模式失败可恢复。[两个容量窗口](SERVING.md#capacity-pair)各 600 次满额|并行压力下单路故障和尾延迟、峰值和停压恢复|
 |10、11、23|[本地广告输入核对](INTEGRATION.md#local-ad-inference)验证 DFM 和 Uplift 数值输出|冻结来源、训练准入、真实分组与独立效果验证|
 |14、27、28|[独占 SpiceDB](INTEGRATION.md#local-authorization) 验证七类资源跨范围拒绝和撤权，隔离策略对比台失败不转旧接口|真实组织授权、撤权联调、跨服务审计及其他策略的同批次对照|
-|32|[DAG 租约保护](QUALITY.md#dag-lease)防止旧执行器删新锁、覆盖步骤状态及继续启动下游|持久运行账、分区检查点、输出端版本核验与调度|
+|17|目录库明确采用 PostgreSQL 错误映射，断库首错不再额外请求元数据。已验证实际停库、原端口恢复和原命令重放|其他故障组合与联合恢复|
+|32、33|[DAG 租约保护](QUALITY.md#dag-lease)和[发布巡检](QUALITY.md#jobs-audit)支持持久运行、检查点、版本复核、质量过期与恢复，CLI、XXL-JOB、授权 API 和独立取消通道已验证|控制台闭环、其余旧作业迁移与获准环境联调|
 |38|[中文词典](PRODUCT.md#alias-pilot)隔离别名读写与检索|正式词典授权、在线增量同步、分组评测和联想界面|
 |43|[单位置 CPC 模拟](BUSINESS.md#cpc-replay)支持模拟预算、频控和用户簇重抽样分位数|受权样本、总体估计、混排模拟、命令及运行账|
 |48|[单次请求分析](BUSINESS.md#trace-analysis)按次核验、证据引用、缺失拒答和模拟撤权|跨来源诊断与真实授权联调|

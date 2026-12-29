@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.recsys.console.persistence.mapper.jobs.ConsoleJobMapper">
+    <select id="now" resultType="long">SELECT (extract(epoch FROM clock_timestamp())*1000000)::bigint</select>
+    <sql id="identity">
+        plan_id,pipeline,dataset_id,to_char(to_timestamp(business_window) AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "window",
+        input_digest,revision::text,run_id::text,state,coalesce(version,0)::text AS version,to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at,
+        (extract(epoch FROM created_at)*1000000)::bigint AS position
+    </sql>
+    <sql id="run">
+        SELECT <include refid="identity"/>,to_char(finished_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS finished_at,
+               failure_code,fence::text,to_char(lease_until AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS lease_until,
+               coalesce(lease_until&lt;=clock_timestamp(),false) AS expired,base_ready,blocked
+          FROM jobs_api_v1.runs
+    </sql>
+    <sql id="where">
+        WHERE scope=#{scope} AND pipeline=#{pipeline}
+        <if test="state!=null">AND state=#{state}</if>
+        <if test="window!=null">AND business_window=#{window}</if>
+    </sql>
+    <select id="runs" resultType="com.recsys.console.persistence.mapper.jobs.ConsoleJobMapper$Job">
+        <include refid="run"/> <include refid="where"/>
+        AND (extract(epoch FROM created_at)*1000000)::bigint&lt;=#{until}
+        <if test="key!=null">
+            AND ((extract(epoch FROM created_at)*1000000)::bigint,run_id)&lt;(#{position},#{key}::uuid)
+        </if>
+        ORDER BY created_at DESC,run_id DESC LIMIT #{size}
+    </select>
+    <sql id="validation">
+        EXISTS(SELECT 1 FROM jobs_api_v1.job_command c WHERE c.scope=p.scope AND c.plan_id=p.plan_id
+                 AND c.actor=#{actor} AND c.action='VALIDATE' AND c.state='SUCCEEDED') AS validated
+    </sql>
+    <select id="plans" resultType="com.recsys.console.persistence.mapper.jobs.ConsoleJobMapper$Plan">
+        SELECT <include refid="identity"/>,<include refid="validation"/> FROM jobs_api_v1.plans p <include refid="where"/>
+        AND (extract(epoch FROM created_at)*1000000)::bigint&lt;=#{until}
+        <if test="key!=null">
+            AND ((extract(epoch FROM created_at)*1000000)::bigint,plan_id)&lt;(#{position},#{key})
+        </if>
+        ORDER BY created_at DESC,plan_id DESC LIMIT #{size}
+    </select>
+    <select id="plan" resultType="com.recsys.console.persistence.mapper.jobs.ConsoleJobMapper$Plan">
+        SELECT <include refid="identity"/>,<include refid="validation"/> FROM jobs_api_v1.plans p WHERE scope=#{scope} AND plan_id=#{pin}
+    </select>
+    <select id="job" resultType="com.recsys.console.persistence.mapper.jobs.ConsoleJobMapper$Job">
+        <include refid="run"/> WHERE scope=#{scope} AND run_id=#{id}
+    </select>
+    <select id="steps" resultType="com.recsys.console.persistence.mapper.jobs.ConsoleJobMapper$Step">
+        SELECT step,parts::text,committed::text,state,checkpoint_ref,to_char(updated_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at
+          FROM jobs_api_v1.steps WHERE scope=#{scope} AND run_id=#{id} ORDER BY ordinal
+    </select>
+    <select id="attempts" resultType="com.recsys.console.persistence.mapper.jobs.ConsoleJobMapper$Attempt">
+        SELECT fence::text,trigger_ref,trace_id,state,failure_code,to_char(started_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS started_at,
+               to_char(finished_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS finished_at
+          FROM jobs_api_v1.attempts WHERE scope=#{scope} AND run_id=#{id} ORDER BY fence::bigint DESC LIMIT 101
+    </select>
+    <select id="metrics" resultType="com.recsys.console.persistence.mapper.jobs.ConsoleJobMapper$Metric">
+        SELECT target,policy,metric,strategy,source,to_char(to_timestamp(observed_at) AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS observed_at,
+               to_char(to_timestamp(valid_until) AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS valid_until,numerator::text,denominator::text,direction,
+               threshold::text,required,status,current_status,alarm,transition
+          FROM jobs_api_v1.metrics WHERE scope=#{scope} AND run_id=#{id} ORDER BY strategy,metric
+    </select>
+    <insert id="submit">
+        INSERT INTO jobs_api_v1.job_command(scope,command_id,actor,action,plan_id,requested_run,expected_version,fingerprint)
+        VALUES (#{scope},#{id},#{actor},#{action},#{planId},#{runId},#{version},#{fingerprint})
+        ON CONFLICT(scope,command_id) DO NOTHING
+    </insert>
+    <sql id="receipt">
+        SELECT command_id::text,plan_id AS resource_id,action,state,version::text,to_char(updated_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at,
+               coalesce(result_run,requested_run)::text AS result_ref,reason_code,actor,fingerprint,
+               (extract(epoch FROM created_at)*1000000)::bigint AS position FROM jobs_api_v1.job_command
+    </sql>
+    <select id="receipt" resultType="com.recsys.console.persistence.mapper.jobs.ConsoleJobMapper$Receipt">
+        <include refid="receipt"/> WHERE scope=#{scope} AND command_id=#{id}
+    </select>
+    <select id="receipts" resultType="com.recsys.console.persistence.mapper.jobs.ConsoleJobMapper$Receipt">
+        <include refid="receipt"/> WHERE scope=#{q.scope} AND actor=#{actor}
+        <if test="q.state!=null">AND state=#{q.state}</if>
+        AND (extract(epoch FROM created_at)*1000000)::bigint&lt;=#{q.until}
+        <if test="q.key!=null">
+            AND ((extract(epoch FROM created_at)*1000000)::bigint,command_id)&lt;(#{q.position},#{q.key}::uuid)
+        </if>
+        ORDER BY created_at DESC,command_id DESC LIMIT #{q.size}
+    </select>
+    <insert id="audit">
+        INSERT INTO jobs_api_v1.job_access(scope,actor,operation,resource) VALUES(#{scope},#{actor},#{op},#{resource})
+    </insert>
+</mapper>

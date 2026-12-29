@@ -88,6 +88,7 @@ def switches(services):
         "incident-actions": "incidents",
         "catalog-writes": "catalog-commands",
         "experiment-commands": "experiment-versions",
+        "job-commands": "job-runs",
     }
     for key, parent in required.items():
         require(key not in keys or parent in keys, key + " 缺少 " + parent)
@@ -181,6 +182,7 @@ def switches(services):
         k.startswith(
             (
                 "RECSYS_CONSOLE_OBSERVATION_",
+                "RECSYS_CONSOLE_JOBS_",
                 "RECSYS_CONSOLE_EXPERIENCE_",
                 "RECSYS_EXPERIMENT_VERSIONS_",
                 "AD_CATALOG_",
@@ -198,10 +200,27 @@ def switches(services):
         "traces": "OBSERVATION_TRACES",
         "experience-read": "EXPERIENCE_READ",
         "experiment-history": "EXPERIMENTCONTEXT_ENABLED",
+        "job-runs": "JOBS_ENABLED",
+        "job-commands": "JOBS_COMMANDS",
     }.items():
         require(
             feature not in keys or env.get("RECSYS_CONSOLE_" + flag) == "true",
             feature + " 宿主未启用",
+        )
+    if env.get("RECSYS_CONSOLE_JOBS_COMMANDS") == "true":
+        require(env.get("RECSYS_CONSOLE_JOBS_ENABLED") == "true", "任务命令依赖运行查询")
+    if env.get("RECSYS_CONSOLE_JOBS_ENABLED") == "true":
+        require(
+            (env.get("CONSOLE_JOBS_JDBC_URL") or "").startswith("jdbc:postgresql://")
+            and env.get("CONSOLE_JOBS_DB_USER")
+            and env.get("CONSOLE_JOBS_DB_PASSWORD"),
+            "缺少独立任务投影账号",
+        )
+    if "readiness" in keys:
+        require(
+            engine.get(versions) == "true"
+            and engine.get("RECSYS_EXPERIMENT_VERSIONS_MODEL_ADMISSION") == "true",
+            "缺少模型执行准入",
         )
     require(
         "experiment-versions" not in keys or engine.get(versions) == "true",
@@ -384,6 +403,7 @@ def inspect_stack(app, infra, stage):
                 if key.startswith(
                     (
                         "RECSYS_CONSOLE_OBSERVATION_",
+                "RECSYS_CONSOLE_JOBS_",
                         "RECSYS_EXPERIMENT_VERSIONS_",
                         "RECSYS_CONSOLE_EXPERIENCE_",
                         "AD_CATALOG_",

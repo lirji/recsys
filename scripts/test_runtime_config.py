@@ -23,10 +23,23 @@ class DeploymentTest(unittest.TestCase):
         check(self.services)
 
     def test_write_dependencies(self):
-        for key in ("incident-actions", "catalog-writes", "experiment-commands"):
+        for key in ("incident-actions", "catalog-writes", "experiment-commands", "job-commands"):
             self.args["VITE_CONSOLE_FEATURES"] = key
             with self.assertRaisesRegex(Rejected, "缺少"):
                 check(self.services)
+
+    def test_release_controls_require_proof_and_scoped_inbox(self):
+        self.args["VITE_CONSOLE_FEATURES"] = "readiness"
+        with self.assertRaisesRegex(Rejected, "模型执行准入"):
+            check(self.services)
+        self.args["VITE_CONSOLE_FEATURES"] = ""
+        env = self.services["console-api"]["environment"]
+        env.update(RECSYS_CONSOLE_JOBS_COMMANDS="true")
+        with self.assertRaisesRegex(Rejected, "运行查询"):
+            check(self.services)
+        env.update(RECSYS_CONSOLE_JOBS_ENABLED="true")
+        with self.assertRaisesRegex(Rejected, "独立任务投影"):
+            check(self.services)
 
     def test_sampling(self):
         for rate in ("0.1", "NaN", "2", "-1"):
