@@ -6,6 +6,8 @@
 
 公开错误统一使用版本化错误目录，页面显示错误码和安全提示；HTTP、gRPC、离线作业及未知结果的处理约定见[错误码与故障处理](docs/14-错误码与故障处理.md)。
 
+本机 Docker 部署后发现的推荐缓存条数和 PostgreSQL 排序规则版本问题，见[修复方案与实施计划](docs/plans/runtime-correctness/PLAN.md)及[后续联调与优化清单](docs/plans/runtime-correctness/FOLLOW_UPS.md)。两项修复均待实施。
+
 > 设计文档见 `docs/`(项目总览 / 技术栈 / 架构设计 / 关键技术点 / 系统能力 / 本地运行 / 权限接入,及 `docs/skills/` 19 篇技术拆解);`PLAN.md` 为初始搭建计划(历史存档),现状以 `docs/00-项目总览.md` 为准。
 
 > 企业级建设（2026-10-15）：[现状优势与风险评估](docs/12-企业级搜推广评估.md)及[下一阶段计划草案](docs/design/enterprise-reliability/PLAN.md)。优先补齐曝光可信、钱算对、事件不漏、故障可恢复、效果可验证；实施状态和逐片验收见[实施清单](docs/design/enterprise-reliability/IMPLEMENTATION_SLICES.md)；当前 sandbox 切片通过不表示整体或生产验收完成。
