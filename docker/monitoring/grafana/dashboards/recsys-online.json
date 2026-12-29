@@ -65,25 +65,25 @@
       "gridPos": { "h": 7, "w": 8, "x": 16, "y": 7 },
       "fieldConfig": { "defaults": { "unit": "cps" }, "overrides": [] },
       "targets": [
-        { "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "sum(rate(recsys_click_total[5m])) by (rank)", "legendFormat": "rank={{rank}}" }
+        { "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "sum(rate(recsys_click_total{action=\"CLICK\"}[5m])) by (rank)", "legendFormat": "rank={{rank}}" }
       ]
     },
     {
       "type": "timeseries",
-      "title": "在线 CTR (按 rank 桶) = 点击/曝光",
+      "title": "点击与交付速率比 (按 rank 桶，近 5 分钟)",
       "gridPos": { "h": 8, "w": 12, "x": 0, "y": 14 },
       "fieldConfig": { "defaults": { "unit": "percentunit" }, "overrides": [] },
       "targets": [
-        { "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "sum(rate(recsys_click_total[5m])) by (rank) / clamp_min(sum(rate(recsys_exposure_total[5m])) by (rank), 0.001)", "legendFormat": "rank={{rank}}" }
+        { "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "(sum(rate(recsys_click_total{action=\"CLICK\"}[5m])) by (rank) or (0 * sum(rate(recsys_exposure_total[5m])) by (rank))) / (sum(rate(recsys_exposure_total[5m])) by (rank) > 0)", "legendFormat": "rank={{rank}}" }
       ]
     },
     {
       "type": "timeseries",
-      "title": "在线 CTR (按 recall 桶) = 点击/曝光",
+      "title": "点击与交付速率比 (按 recall 桶，近 5 分钟)",
       "gridPos": { "h": 8, "w": 12, "x": 12, "y": 14 },
       "fieldConfig": { "defaults": { "unit": "percentunit" }, "overrides": [] },
       "targets": [
-        { "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "sum(rate(recsys_click_total[5m])) by (recall) / clamp_min(sum(rate(recsys_exposure_total[5m])) by (recall), 0.001)", "legendFormat": "recall={{recall}}" }
+        { "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "(sum(rate(recsys_click_total{action=\"CLICK\"}[5m])) by (recall) or (0 * sum(rate(recsys_exposure_total[5m])) by (recall))) / (sum(rate(recsys_exposure_total[5m])) by (recall) > 0)", "legendFormat": "recall={{recall}}" }
       ]
     },
     {
