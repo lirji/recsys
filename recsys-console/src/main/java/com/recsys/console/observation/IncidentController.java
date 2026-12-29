@@ -26,7 +26,7 @@ import static com.recsys.console.observation.ObservationGuard.*;
 @RestController
 @ConditionalOnProperty(name="recsys.console.observation.incidents", havingValue="true")
 @PreAuthorize("hasRole('ADMIN')")
-@RequestMapping("/api/console/incidents")
+@RequestMapping(value="/api/console/incidents",produces="application/json")
 public class IncidentController {
     private final ObservationMapper mapper;
     private final ObservationSettings settings;

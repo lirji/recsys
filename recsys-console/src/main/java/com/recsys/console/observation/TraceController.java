@@ -36,7 +36,7 @@ public class TraceController {
     record Trace(String traceId, long rootStartMs, long durationUs, boolean truncated, List<Span> spans) {}
 
     /** 授权索引缺失、到期或跨范围，均隐藏该追踪的存在性。 */
-    @GetMapping("/api/console/traces/{traceId}")
+    @GetMapping(value="/api/console/traces/{traceId}",produces="application/json")
     public Trace read(@PathVariable String traceId, @RequestParam MultiValueMap<String,String> params) {
         parameters(params);
         String id = traceId(traceId);

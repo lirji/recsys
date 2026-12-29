@@ -21,8 +21,7 @@ import static com.recsys.common.error.ErrorCode.*;
 
 /** 管理员试点。接收、读取和清理各自控制，接收无重试和明细留存。 */
 @RestController
-@RequestMapping("/api/console/experience")
-@PreAuthorize("hasRole('ADMIN')")
+@RequestMapping(value="/api/console/experience",produces="application/json")
 @ConditionalOnProperty(name="recsys.console.experience.enabled",havingValue="true")
 public class ExperienceController {
     private final ExperienceMapper mapper;
@@ -72,6 +71,7 @@ public class ExperienceController {
     }
 
     /** 锁定批准记录后再校验策略及全局速率。部分失败整批回滚。 */
+    @PreAuthorize("hasRole('ADMIN')")
     @PostMapping(value="/batches",consumes="application/json")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void receive(HttpServletRequest request) throws IOException {
@@ -110,6 +110,7 @@ public class ExperienceController {
     public record Summary(long fromMs,long toMs,List<Row> rows) {}
 
     /** 仅查询完整分钟，先限定授权构建再按获批阈值抑制小组。 */
+    @PreAuthorize("hasRole('ADMIN')")
     @GetMapping("/summary")
     public Summary summary(@RequestParam org.springframework.util.MultiValueMap<String,String> params) {
         if (!read) throw new PublicHttpException(FORBIDDEN);

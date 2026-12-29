@@ -40,7 +40,7 @@ public class MetricSeriesController {
                   ObservationMapper.Slo slo) {}
 
     /** 按环境、服务、指标逐项准入，模板输出为协议单位（分位时延以毫秒计）。 */
-    @GetMapping("/api/console/system/series")
+    @GetMapping(value="/api/console/system/series",produces="application/json")
     public Series read(@RequestParam String service, @RequestParam String metric, @RequestParam long fromMs,
                        @RequestParam long toMs, @RequestParam MultiValueMap<String,String> params) {
         parameters(params, "service", "metric", "fromMs", "toMs");
