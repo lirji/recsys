@@ -14,6 +14,16 @@
     <description>离线作业:数据导入、灌向量、ItemCF批算、热度、用户向量、样本生成。Track A/E。</description>
 
     <dependencies>
+        <dependency>
+            <groupId>io.opentelemetry</groupId>
+            <artifactId>opentelemetry-api</artifactId>
+        </dependency>
+        <!-- 仅独立的受控执行器入口启用 XXL-JOB，普通批处理不启动网络监听。 -->
+        <dependency>
+            <groupId>com.xuxueli</groupId>
+            <artifactId>xxl-job-core</artifactId>
+            <version>3.4.2</version>
+        </dependency>
         <!-- 对账只经owner RPC，不读取或写入adDb；版本沿用根BOM。 -->
         <dependency>
             <groupId>com.recsys</groupId>

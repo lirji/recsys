@@ -1,0 +1,97 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.recsys.offline.persistence.mapper.jobs.JobRunMapper">
+    <insert id="register">
+        INSERT INTO jobs_v1.plan(plan_id,scope,pipeline,business_window,dataset_id,input_digest,revision)
+        VALUES (#{planId},#{scope},#{pipeline},#{businessWindow},#{datasetId},#{inputDigest},#{revision})
+        ON CONFLICT DO NOTHING
+    </insert>
+    <select id="plan" resultType="com.recsys.offline.persistence.mapper.jobs.JobRunMapper$Plan">
+        SELECT plan_id,scope,pipeline,business_window,dataset_id,input_digest,revision
+          FROM jobs_v1.plan WHERE plan_id=#{planId}
+    </select>
+    <insert id="create">
+        INSERT INTO jobs_v1.job_run(run_id,plan_id,state) VALUES (#{runId},#{planId},'PENDING')
+        ON CONFLICT (plan_id) DO NOTHING
+    </insert>
+    <select id="lock" resultType="com.recsys.offline.persistence.mapper.jobs.JobRunMapper$Run">
+        SELECT run_id,state,version,fence,coalesce(lease_until > clock_timestamp(),false) leased
+          FROM jobs_v1.job_run WHERE plan_id=#{planId} FOR UPDATE
+    </select>
+    <update id="claim">
+        UPDATE jobs_v1.job_run SET state='RUNNING',version=version+1,owner_id=#{ownerId},
+            fence=#{fence},lease_until=clock_timestamp()+make_interval(secs=>#{seconds}),failure_code=NULL,finished_at=NULL
+        WHERE run_id=#{runId} AND fence=#{fence}-1
+          AND (state IN ('PENDING','FAILED') OR (state='RUNNING' AND lease_until &lt;= clock_timestamp()))
+    </update>
+    <insert id="attempt">
+        INSERT INTO jobs_v1.job_attempt(run_id,fence,owner_id,trigger_ref,trace_id,state)
+        VALUES (#{lease.runId},#{lease.fence},#{lease.ownerId},#{trigger},#{trace},'RUNNING')
+    </insert>
+    <update id="expire">
+        UPDATE jobs_v1.job_attempt SET state='EXPIRED',finished_at=clock_timestamp()
+         WHERE run_id=#{runId} AND state='RUNNING'
+    </update>
+    <insert id="expand">
+        INSERT INTO jobs_v1.job_step(run_id,step,ordinal,parts) VALUES
+        <foreach collection="steps" item="s" index="n" separator=",">
+            (#{runId},#{s.step},#{n},#{s.parts})
+        </foreach>
+    </insert>
+    <update id="reset">
+        UPDATE jobs_v1.job_step SET state='PENDING',updated_at=clock_timestamp()
+         WHERE run_id=#{runId} AND state IN ('FAILED','SKIPPED','RUNNING')
+    </update>
+    <sql id="owned">
+        run_id=#{runId} AND state='RUNNING' AND owner_id=#{ownerId} AND fence=#{fence}
+        AND lease_until>clock_timestamp()
+    </sql>
+    <update id="renew">
+        UPDATE jobs_v1.job_run SET lease_until=clock_timestamp()+make_interval(secs=>#{seconds})
+         WHERE <include refid="owned"/>
+    </update>
+    <update id="beginPart">
+        UPDATE jobs_v1.job_step s SET state='RUNNING',updated_at=clock_timestamp()
+         WHERE run_id=#{runId} AND step=#{step} AND committed=#{part} AND committed&lt;parts
+           AND state IN ('PENDING','RUNNING') AND NOT EXISTS (
+              SELECT 1 FROM jobs_v1.job_step p WHERE p.run_id=s.run_id AND p.ordinal&lt;s.ordinal AND p.state!='SUCCEEDED')
+    </update>
+    <insert id="save">
+        INSERT INTO jobs_v1.job_checkpoint(run_id,step,part,fence,payload,digest)
+        VALUES (#{lease.runId},#{p.step},#{p.part},#{lease.fence},#{p.payload},#{p.digest})
+    </insert>
+    <update id="advance">
+        UPDATE jobs_v1.job_step SET committed=committed+1,updated_at=clock_timestamp(),
+              state=CASE WHEN committed+1=parts THEN 'SUCCEEDED' ELSE 'RUNNING' END
+         WHERE run_id=#{runId} AND step=#{p.step} AND state='RUNNING' AND committed=#{p.part}
+    </update>
+    <select id="checkpoints" resultType="com.recsys.offline.persistence.mapper.jobs.JobRunMapper$Part">
+        SELECT p.step,p.part,p.payload,p.digest FROM jobs_v1.job_checkpoint p
+          JOIN jobs_v1.job_step s USING (run_id,step) WHERE p.run_id=#{runId} ORDER BY s.ordinal,p.part
+    </select>
+    <select id="remaining" resultType="int">
+        SELECT count(*) FROM jobs_v1.job_step WHERE run_id=#{runId} AND (state!='SUCCEEDED' OR committed!=parts)
+    </select>
+    <update id="haltSteps">
+        UPDATE jobs_v1.job_step
+           SET state=CASE WHEN #{state}='CANCELLED' THEN 'CANCELLED' WHEN state='RUNNING' THEN 'FAILED' ELSE 'SKIPPED' END,
+               updated_at=clock_timestamp()
+         WHERE run_id=#{runId} AND state IN ('RUNNING','PENDING')
+    </update>
+    <update id="finishAttempt">
+        UPDATE jobs_v1.job_attempt SET state=#{state},failure_code=#{code},finished_at=clock_timestamp()
+         WHERE run_id=#{runId} AND fence=#{fence} AND state='RUNNING'
+    </update>
+    <update id="finish">
+        UPDATE jobs_v1.job_run SET state=#{state},version=version+1,failure_code=#{code},finished_at=clock_timestamp(),
+              lease_until=NULL,owner_id=NULL
+         WHERE run_id=#{lease.runId} AND state='RUNNING' AND owner_id=#{lease.ownerId} AND fence=#{lease.fence}
+           AND lease_until>clock_timestamp()
+    </update>
+    <update id="cancel">
+        UPDATE jobs_v1.job_run SET state='CANCELLED',version=version+1,finished_at=clock_timestamp(),
+              lease_until=NULL,owner_id=NULL
+         WHERE run_id=#{runId} AND state='RUNNING' AND version=#{version}
+    </update>
+    <select id="epoch" resultType="long">SELECT floor(extract(epoch FROM clock_timestamp()))::bigint</select>
+</mapper>
