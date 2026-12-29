@@ -1,0 +1,12 @@
+# 仅供已启用完整鉴权且使用独立特征库的联调栈，网关和引擎的安全开关仍由原环境决定。
+services:
+  console:
+    build:
+      args:
+        VITE_DEBUG_DECISIONS_ENABLED: "true"
+  rec-engine:
+    environment:
+      RECSYS_DEBUG_DECISIONS_ENABLED: "true"
+      RECSYS_DEBUG_DECISIONS_TESTUSER: "${DEBUG_TEST_USER:?missing isolated test subject}"
+      RECSYS_FEEDBACK_POLICY: v2
+      RECSYS_FEATURE_RELEASE: "${FEATURE_RELEASE:?missing pinned feature release}"

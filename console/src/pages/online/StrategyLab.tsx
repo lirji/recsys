@@ -1,3 +1,4 @@
+import ServingEvidence from '../../components/debug/ServingEvidence';
 import ItemMetaNotice from '../../components/explain/ItemMetaNotice';
 import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
@@ -38,6 +39,14 @@ const sideLabel = (rank: string, rerank: string) => `rank=${rank} · rerank=${re
 // 策略对比台:固定 (userId,size,q),让 A/B 两侧各走不同 rank×rerank 策略并排 diff。
 // 依赖 /api/recommend 的策略覆盖参数(rankStrategy/rerankStrategy),绕过实验分桶、跳过冷启动,使对比确定可复现。
 export default function StrategyLab() {
+  return import.meta.env.VITE_DEBUG_DECISIONS_ENABLED === 'true' ? (
+    <ServingEvidence />
+  ) : (
+    <LegacyStrategyLab />
+  );
+}
+
+function LegacyStrategyLab() {
   const { initial, applied, setApplied, key, userId, scene } = useDebugParams<Params>({
     userId: 1,
     size: 10,
@@ -239,7 +248,7 @@ export default function StrategyLab() {
       <PageHeader
         title="策略对比台"
         accent={ACCENTS.rank}
-        description="同一用户与查询下,并排对比两套排序×重排。"
+        description="两次独立请求可能记录曝光。列名表示请求的策略，实际执行和候选一致性未经核对。"
       />
 
       <Card size="small" variant="borderless">

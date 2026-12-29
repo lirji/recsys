@@ -2,6 +2,7 @@
 
 // 构建期注入的认证配置(见 src/config/auth.ts,唯一消费出口)。
 interface ImportMetaEnv {
+  readonly VITE_DEBUG_DECISIONS_ENABLED?: string;
   readonly VITE_GRAFANA_URL?: string;
   readonly VITE_CONSOLE_FEATURES?: string;
   readonly VITE_CONSOLE_BUILD?: string;

@@ -405,6 +405,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
 
   const path = location.pathname;
   const hasOwnControls =
+    (import.meta.env.VITE_DEBUG_DECISIONS_ENABLED === 'true' && path === '/strategy-lab') ||
     (import.meta.env.VITE_FEED_EXPOSURE_SANDBOX_ENABLED === 'true' && path === '/feed') ||
     (import.meta.env.VITE_NATURAL_EXPOSURE_SANDBOX_ENABLED === 'true' &&
       ['/recommend', '/search'].includes(path)) ||
