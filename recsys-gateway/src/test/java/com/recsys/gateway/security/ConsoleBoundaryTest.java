@@ -111,8 +111,45 @@ class ConsoleBoundaryTest {
         catalog(true,false).post().uri("/api/advertiser").header(cmd,id).exchange().expectStatus().isEqualTo(503);
     }
 
+    @Test void syntheticImagesHaveOneBoundedPathAndScope() {
+        var off=new ConsoleWriteFilter(false,0,false,errors);
+        var client=WebTestClient.bindToWebHandler(x->off.filter(x,e->e.getResponse().setComplete())).build();
+        var path="/api/me/images/"+java.util.UUID.randomUUID();
+        var png=org.springframework.http.MediaType.IMAGE_PNG;
+        byte[] sample=new byte[8192];
+        java.util.Arrays.fill(sample,(byte)3);
+        client.put().uri(path).contentType(png).bodyValue(sample).exchange().expectStatus().isForbidden();
+        var on=new ConsoleWriteFilter(false,0,true,errors);
+        var forwarded=new java.util.concurrent.atomic.AtomicInteger();
+        client=WebTestClient.bindToWebHandler(x->on.filter(x,e->
+                org.springframework.core.io.buffer.DataBufferUtils.join(e.getRequest().getBody()).flatMap(data->{
+                    try {
+                        byte[] body=new byte[data.readableByteCount()];
+                        data.read(body);
+                        org.junit.jupiter.api.Assertions.assertArrayEquals(sample,body);
+                        forwarded.incrementAndGet();
+                        return e.getResponse().setComplete();
+                    } finally { org.springframework.core.io.buffer.DataBufferUtils.release(data); }
+                }))).build();
+        client.put().uri(path).contentType(png).bodyValue(sample).exchange().expectStatus().isOk();
+        client.put().uri(path).contentType(org.springframework.http.MediaType.IMAGE_JPEG)
+                .bodyValue(sample).exchange().expectStatus().isOk();
+        for(String blocked:List.of(path+"?url=excluded",path+"/extra","/api/me/images/x","/api/me/deliveries/1"))
+            client.put().uri(blocked).contentType(png).bodyValue(sample).exchange().expectStatus().isBadRequest();
+        for(String header:List.of("Content-Encoding","Content-Disposition"))
+            client.put().uri(path).contentType(png).header(header,"bad").bodyValue(sample).exchange().expectStatus().isBadRequest();
+        client.put().uri(path).contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                .bodyValue("{}").exchange().expectStatus().isBadRequest();
+        client.put().uri(path).contentType(png).bodyValue(new byte[192*1024+1]).exchange().expectStatus().isBadRequest();
+        client.put().uri(path).contentType(png).body(reactor.core.publisher.Flux.just(new byte[150000],new byte[50000]),
+                byte[].class).exchange().expectStatus().isBadRequest();
+        client.post().uri("/api/me/suggestions").contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                .bodyValue(sample).exchange().expectStatus().isBadRequest();
+        org.junit.jupiter.api.Assertions.assertEquals(2,forwarded.get());
+    }
+
     @Test void versionSwitchAndExperienceGate() {
-        var filter=new ConsoleWriteFilter(true,2,errors);
+        var filter=new ConsoleWriteFilter(true,2,false,errors);
         var client=WebTestClient.bindToWebHandler(x->filter.filter(x,e->
                 e.getResponse().writeWith(e.getRequest().getBody()))).build();
         client.post().uri("/api/experiment/enabled").exchange().expectStatus().isEqualTo(409);

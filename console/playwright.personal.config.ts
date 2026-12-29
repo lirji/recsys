@@ -17,7 +17,8 @@ export default defineConfig({
       VITE_CASDOOR_ISSUER: 'http://127.0.0.1:4197',
       VITE_CASDOOR_CLIENT_ID: 'personal-fixture-org-test',
       VITE_CASDOOR_ORGANIZATION: 'test',
-      VITE_CONSOLE_FEATURES: 'personal,personal-sessions,personal-search',
+      VITE_CONSOLE_FEATURES:
+        'personal,personal-sessions,personal-search,personal-suggestions,personal-images',
     },
     url: baseURL + '/login',
     reuseExistingServer: false,

@@ -196,6 +196,9 @@ body {
   --font-title: 20px;
   --control-touch: 40px;
   --panel-radius: 14px;
+  --panel-compact: 8px;
+  --brand: #2d6cdf;
+  --card-shadow: 0 1px 2px rgba(20,40,90,0.04), 0 10px 28px -14px rgba(20,40,90,0.14);
   --heading: #1f2a44;
   --secondary: #52647d;
   --divider: #dfe6f0;
@@ -414,3 +417,34 @@ body {
  .me-page .page-head a,.me-page .ant-empty a { display:inline-flex; align-items:center; gap:var(--gap-hint); min-height:var(--control-touch); }
  .me-detail { padding-inline-start:0; }
 }
+
+/* 本人查询只在输入范围内打开联想，窄屏维持相同的提交和键盘路径。 */
+.me-search { gap:var(--gap-group); }
+.me-search-row { display:grid; align-items:start; grid-template-columns:minmax(0,1fr) auto; gap:var(--gap-control); }
+.me-search-input { min-width:0; position:relative; }
+.me-search-input .ant-input-prefix { color:var(--secondary); margin-inline-end:var(--gap-control); }
+.me-suggestions {
+  position:relative;
+  max-height:40vh; overflow:auto; margin:var(--gap-hint) 0 0; padding:var(--gap-hint);
+  color:var(--heading); background:var(--surface); border:1px solid var(--divider);
+  list-style:none; border-radius:var(--panel-radius); box-shadow:var(--card-shadow);
+}
+.me-suggestions li {
+  display:flex; align-items:center; justify-content:space-between; cursor:pointer;
+  gap:var(--gap-control); min-height:var(--control-touch); padding:var(--gap-control) var(--gap-group);
+  border-radius:var(--panel-compact); overflow-wrap:anywhere;
+}
+.me-suggestions li span:last-child { flex:none; }
+.me-suggestions li:hover,.me-suggestions li[aria-selected="true"],.me-sample-grid button[aria-pressed="true"] {
+  background:color-mix(in srgb,var(--brand) 10%,var(--surface));
+}
+.me-sample-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:var(--gap-group); }
+.me-sample-grid button {
+  display:grid; gap:var(--gap-control); padding:var(--gap-control);
+  border:1px solid var(--divider); background:var(--surface); color:var(--heading);
+  border-radius:var(--panel-radius); cursor:pointer; font:inherit;
+}
+.me-sample-grid button[aria-pressed="true"],.me-sample-grid button:hover { border-color:var(--brand); }
+.me-sample { display:block; width:100%; aspect-ratio:4/3; border-radius:var(--panel-compact); }
+.me-image-tools .me-sample { width:calc(2 * var(--control-touch)); }
+.me-search .obs-line .ant-btn { max-width:100%; white-space:normal; overflow-wrap:anywhere; height:auto; min-height:var(--control-touch); }

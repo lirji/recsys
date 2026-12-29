@@ -65,7 +65,8 @@ export type DeliveryInput =
   | {
       scene: 'SEARCH';
       size: number;
-      query: string;
+      query?: string;
+      imageRef?: string;
       sessionRef?: string;
     };
 export type SessionInput = { action: 'OPEN' } | { action: 'CLOSE'; sessionRef: string };
@@ -220,16 +221,29 @@ export async function personalRequest(
   signal?: AbortSignal,
   input?: unknown,
   params?: Record<string, string>,
+  method?: 'post' | 'delete',
 ) {
   requireData(/^\/api\/me\/[a-zA-Z0-9/-]+$/.test(path));
+  if (method === 'post') requireData(path === '/api/me/suggestions' && input !== undefined);
+  if (method === 'delete') requireData(path.startsWith('/api/me/images/') && input === undefined);
+  if (input instanceof Blob)
+    requireData(
+      path.startsWith('/api/me/images/') &&
+        !method &&
+        ['image/png', 'image/jpeg'].includes(input.type) &&
+        input.size <= 5 * 1024 * 1024,
+    );
   const response = await http.request<unknown>({
     ...exposureRequestOptions(p, signal),
     expectedPersonalScope: p.binding,
     url: path,
     params,
-    method: input === undefined ? 'get' : 'put',
+    method: method ?? (input === undefined ? 'get' : 'put'),
     data: input,
-    headers: { 'Cache-Control': 'no-store' },
+    headers: {
+      'Cache-Control': 'no-store',
+      ...(input instanceof Blob ? { 'Content-Type': input.type } : {}),
+    },
   });
   if (
     signal?.aborted ||
@@ -273,6 +287,11 @@ export async function preferences(p: Pilot, signal?: AbortSignal, next?: string)
   );
 }
 export async function delivery(p: Pilot, id: string, input?: DeliveryInput, signal?: AbortSignal) {
+  if (input?.scene === 'SEARCH') {
+    requireData(input.imageRef || input.query);
+    if (input.imageRef !== undefined) uuid(input.imageRef);
+    if (input.query !== undefined) requireData(text(input.query, 128) === input.query.trim());
+  }
   const raw = input
     ? await command(p, 'deliveries', id, input, signal)
     : await personalRequest(p, '/api/me/deliveries/' + uuid(id), signal);

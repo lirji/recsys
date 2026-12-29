@@ -1,4 +1,4 @@
-import { personalEnabled } from '../config/personal';
+import { personalEnabled, personalSearch } from '../config/personal';
 
 // 轻量导航 holder(类比 notify.ts):让「非 React」模块(client.ts 的 401 拦截器)能触发跳转到登录页。
 // 顶层组件(App.tsx)在 Router 内用 useNavigate() 注册;未注册时兜底 window.location。
@@ -39,6 +39,7 @@ export interface NavDestination {
 export const NAV_DESTINATIONS: NavDestination[] = [
   ...(personalEnabled ? [
     { path: '/me/feed', label: '为我推荐', group: '个人空间', keywords: '我的 个人 推荐 feed personal' },
+    ...(personalSearch ? [{ path: '/me/search', label: '搜索内容', group: '个人空间', keywords: '片名 联想 图片 search' }] : []),
     { path: '/me/preferences', label: '我的偏好', group: '个人空间', keywords: '不感兴趣 屏蔽 偏好 preferences' },
   ] : []),
   // —— 在线链路:推荐/搜索/广告/Feed 全链路在线调试 ——

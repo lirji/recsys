@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Button, Empty, Skeleton, Switch } from 'antd';
 import { ReloadOutlined, SettingOutlined } from '@ant-design/icons';
-import { Link } from 'react-router-dom';
+import { Link, useLocation, useNavigationType } from 'react-router-dom';
+import { onExposureRevoked } from '../../exposure/identity';
 import PageHeader from '../../components/PageHeader';
 import {
   delivery,
@@ -18,10 +19,31 @@ import { original, remember } from '../../exposure/personalCommands';
 import ContentCard from './ContentCard';
 import { PersonalStatus } from './PersonalStatus';
 
-export default function PersonalFeed() {
+import SearchSuggest from './SearchSuggest';
+
+// 来自浏览器返回动作的短时定位信息仅存在当前标签页内存，重新拉取时仍经过本人授权。
+let back:
+  | { key: string; storage: string; epoch: number; id: string; y: number; expires: number }
+  | undefined;
+onExposureRevoked(() => {
+  back = undefined;
+});
+
+export default function PersonalFeed({ search = false }: { search?: boolean } = {}) {
+  const searchId = useRef<string>();
+  const { key } = useLocation();
+  const navigation = useNavigationType();
+  const scrollTo = useRef<number>();
+  const [caption, setCaption] = useState('');
+  const noun = search ? '搜索' : '推荐';
+
   const state = usePersonalIdentity();
   const { pilot, rules, revoke, change } = state;
-  const signals = useSessionSignals(pilot, !!rules?.sessions, revoke);
+  const signals = useSessionSignals(
+    search ? undefined : pilot,
+    !!rules?.sessions && !search,
+    revoke,
+  );
   const [view, setView] = useState<Delivery>();
   const [expanded, setExpanded] = useState<string>();
   const [busy, setBusy] = useState(false);
@@ -63,7 +85,10 @@ export default function PersonalFeed() {
       setRetry(undefined);
       setPaused(false);
       if (input) {
-        remember(pilot, 'delivery', id);
+        if (search) {
+          back = undefined;
+          searchId.current = id;
+        } else remember(pilot, 'delivery', id);
         setActiveSession(input.sessionRef);
       }
       try {
@@ -73,14 +98,14 @@ export default function PersonalFeed() {
           setRetry({ id, input });
           setProblem(
             page.state === 'PENDING'
-              ? '推荐仍在计算中，请稍后核对当前批次。'
-              : '本批推荐尚未完成，可继续原请求。',
+              ? noun + '仍在计算中，请稍后核对当前批次。'
+              : '本批' + noun + '尚未完成，可继续原请求。',
           );
           return;
         }
         setView(page);
         setExpired(!page.expiresAt || page.expiresAt <= Date.now());
-        remember(pilot, 'delivery', id, page.expiresAt!);
+        if (!search) remember(pilot, 'delivery', id, page.expiresAt!);
       } catch (e) {
         if (c.signal.aborted) return;
         const info = toApiError(e);
@@ -90,28 +115,71 @@ export default function PersonalFeed() {
         }
         if (uncertain(e) || (info.status === 404 && !input)) {
           setRetry({ id, input });
-          setProblem('尚未查到完整结果。可按原操作号核对本批推荐。');
+          setProblem('尚未查到完整结果。可按原操作号核对本批' + noun + '。');
         } else {
-          remember(pilot, 'delivery', null);
+          if (search) searchId.current = undefined;
+          else remember(pilot, 'delivery', null);
           setProblem(
-            info.status === 409 ? '登录会话或推荐策略已变化，请重新获取推荐。' : info.message,
+            info.status === 409
+              ? '登录会话或策略已变化，请重新' + noun + '。'
+              : search && info.status === 404
+                ? '样图引用已失效，请移除图片后重试。'
+                : info.message,
           );
         }
       } finally {
         if (!c.signal.aborted) setBusy(false);
       }
     },
-    [pilot, revoke],
+    [pilot, revoke, search, noun],
   );
   useEffect(() => {
     if (!pilot || !change) {
       setView(undefined);
       return;
     }
-    const id = original(pilot, 'delivery');
+    if (
+      search &&
+      !searchId.current &&
+      navigation === 'POP' &&
+      back &&
+      back.key === key &&
+      back.epoch === pilot.epoch &&
+      back.storage === pilot.storage &&
+      back.expires > Date.now()
+    ) {
+      searchId.current = back.id;
+      scrollTo.current = back.y;
+      setCaption('上次搜索');
+    }
+    const id = search ? searchId.current : original(pilot, 'delivery');
     if (id) void load(id);
     return () => task.current?.abort();
-  }, [pilot, load, change]);
+  }, [pilot, load, change, search, navigation, key]);
+  useEffect(() => {
+    if (!search || !pilot || !view?.expiresAt || view.expiresAt <= Date.now()) return;
+    const state = {
+      key,
+      storage: pilot.storage,
+      epoch: pilot.epoch,
+      id: view.operationId,
+      y: window.scrollY,
+      expires: view.expiresAt,
+    };
+    back = state;
+    const restore = scrollTo.current;
+    scrollTo.current = undefined;
+    const frame =
+      restore === undefined ? undefined : requestAnimationFrame(() => window.scrollTo(0, restore));
+    const scroll = () => {
+      state.y = window.scrollY;
+    };
+    window.addEventListener('scroll', scroll, { passive: true });
+    return () => {
+      if (frame !== undefined) cancelAnimationFrame(frame);
+      window.removeEventListener('scroll', scroll);
+    };
+  }, [search, pilot, view, key]);
   useEffect(() => {
     if (!view || !view.expiresAt) return;
     const t = setTimeout(() => setExpired(true), Math.max(0, view.expiresAt - Date.now()));
@@ -154,8 +222,12 @@ export default function PersonalFeed() {
   return (
     <main className="obs-page me-page">
       <PageHeader
-        title="为我推荐"
-        description="根据你的偏好挑选内容。可以逐条调整，也可以在偏好中撤销。"
+        title={search ? '搜索内容' : '为我推荐'}
+        description={
+          search
+            ? '输入片名或拼音。选中建议可修改关键词，确认搜索后才会显示结果。'
+            : '根据你的偏好挑选内容。可以逐条调整，也可以在偏好中撤销。'
+        }
         extra={
           <Link to="/me/preferences">
             <SettingOutlined /> 管理偏好
@@ -165,51 +237,77 @@ export default function PersonalFeed() {
       <PersonalStatus state={state} />
       {pilot && rules && (
         <>
-          <section className="obs-panel me-tools">
-            <div className="me-bar">
-              {signals.enabled ? (
-                <div className="me-session">
-                  <div className="obs-line">
-                    <h2>会话推荐</h2>
-                    <Switch
-                      aria-label="会话推荐"
-                      checked={!!signals.session}
-                      loading={signals.busy}
-                      disabled={!signals.ready || busy || signals.unknown}
-                      onChange={() => void signals.toggle()}
-                    />
-                  </div>
-                  <span className="me-caption">
-                    {signals.session
-                      ? '已开启，下一批将参考本次会话中的浏览。关闭后清除短期兴趣。'
-                      : '开启后，下一批会参考本次点击和前台停留。闲置 5 分钟或最多 30 分钟后结束。'}
-                  </span>
-                  {signals.info && (
-                    <span role="status" className="me-caption">
-                      {signals.info}
+          {search ? (
+            <SearchSuggest
+              key={pilot.storage}
+              pilot={pilot}
+              revoke={revoke}
+              busy={busy}
+              disabled={state.busy || !!state.unknown}
+              noResults={!!view && !view.items.length}
+              onSubmit={(values, label) => {
+                setCaption(label);
+                void load(crypto.randomUUID(), values);
+              }}
+              onEdit={() => {
+                task.current?.abort();
+                searchId.current = undefined;
+                back = undefined;
+                setBusy(false);
+                setView(undefined);
+                setExpanded(undefined);
+                setRetry(undefined);
+                setProblem('');
+                setCaption('');
+              }}
+            />
+          ) : (
+            <section className="obs-panel me-tools">
+              <div className="me-bar">
+                {signals.enabled ? (
+                  <div className="me-session">
+                    <div className="obs-line">
+                      <h2>会话推荐</h2>
+                      <Switch
+                        aria-label="会话推荐"
+                        checked={!!signals.session}
+                        loading={signals.busy}
+                        disabled={!signals.ready || busy || signals.unknown}
+                        onChange={() => void signals.toggle()}
+                      />
+                    </div>
+                    <span className="me-caption">
+                      {signals.session
+                        ? '已开启，下一批将参考本次会话中的浏览。关闭后清除短期兴趣。'
+                        : '开启后，下一批会参考本次点击和前台停留。闲置 5 分钟或最多 30 分钟后结束。'}
                     </span>
-                  )}
-                  {signals.unknown && (
-                    <Button onClick={() => void signals.toggle()}>核对会话</Button>
-                  )}
-                </div>
-              ) : (
-                <div className="me-session">
-                  <h2>个人推荐</h2>
-                  <span className="me-caption">仅使用当前已授权的偏好。</span>
-                </div>
-              )}
-              <Button
-                type="primary"
-                icon={view ? <ReloadOutlined /> : undefined}
-                loading={busy}
-                disabled={state.busy || !signals.ready || signals.busy || !!state.unknown}
-                onClick={issue}
-              >
-                {view ? '换一批' : '获取推荐'}
-              </Button>
-            </div>
-          </section>
+                    {signals.info && (
+                      <span role="status" className="me-caption">
+                        {signals.info}
+                      </span>
+                    )}
+                    {signals.unknown && (
+                      <Button onClick={() => void signals.toggle()}>核对会话</Button>
+                    )}
+                  </div>
+                ) : (
+                  <div className="me-session">
+                    <h2>个人推荐</h2>
+                    <span className="me-caption">仅使用当前已授权的偏好。</span>
+                  </div>
+                )}
+                <Button
+                  type="primary"
+                  icon={view ? <ReloadOutlined /> : undefined}
+                  loading={busy}
+                  disabled={state.busy || !signals.ready || signals.busy || !!state.unknown}
+                  onClick={issue}
+                >
+                  {view ? '换一批' : '获取推荐'}
+                </Button>
+              </div>
+            </section>
+          )}
           {problem && (
             <Alert
               type="warning"
@@ -238,16 +336,30 @@ export default function PersonalFeed() {
           {view && !busy && (
             <section className="obs-panel me-results" ref={resultPanel} tabIndex={-1}>
               <div className="me-bar">
-                <h2>本批推荐</h2>
+                <div className="me-summary">
+                  <h2>{search ? '搜索结果' : '本批推荐'}</h2>
+                  {search && caption && <span className="me-caption">{caption}</span>}
+                </div>
                 <span className="me-caption" role="status">
                   {view.items.length} 条内容{view.degraded ? ' · 已使用备用排序' : ''}
                 </span>
               </div>
               {expired && (
-                <Alert message="本批反馈时间已结束，换一批即可继续调整。" type="info" showIcon />
+                <Alert
+                  message={
+                    search
+                      ? '本批反馈时间已结束，可重新搜索。'
+                      : '本批反馈时间已结束，换一批即可继续调整。'
+                  }
+                  type="info"
+                  showIcon
+                />
               )}
               {!view.items.length ? (
-                <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无合适的内容">
+                <Empty
+                  image={Empty.PRESENTED_IMAGE_SIMPLE}
+                  description={search ? '没有找到匹配内容' : '暂无合适的内容'}
+                >
                   <Link to="/me/preferences">查看已屏蔽内容</Link>
                 </Empty>
               ) : (

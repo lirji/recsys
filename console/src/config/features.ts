@@ -8,6 +8,8 @@ export function consoleFeatures(keys = '', build = '', rate = '') {
     personal: has('personal'),
     personalSessions: has('personal') && has('personal-sessions'),
     personalSearch: has('personal') && has('personal-search'),
+    personalSuggestions: has('personal') && has('personal-search') && has('personal-suggestions'),
+    personalImages: has('personal') && has('personal-search') && has('personal-images'),
     readiness: has('readiness'),
     jobRuns: has('job-runs'),
     jobCommands: has('job-runs') && has('job-commands'),

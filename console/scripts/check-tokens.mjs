@@ -17,6 +17,9 @@ const expected = {
   'font-title': 20,
   'control-touch': 40,
   'panel-radius': 14,
+  'panel-compact': 8,
+  brand: '#2d6cdf',
+  'card-shadow': '0 1px 2px rgba(20,40,90,0.04), 0 10px 28px -14px rgba(20,40,90,0.14)',
   heading: '#1f2a44',
   secondary: '#52647d',
   divider: '#dfe6f0',
@@ -33,7 +36,7 @@ function check(css) {
       vars[d.prop] = d.value;
     }
     if (
-      /\.(page-head|obs-|shell-context|shell-main|interest-|action-note|command-|catalog-mobile|cuped-|trace-|feature-|incident-|version-|series-)/.test(d.parent.selector) &&
+      /\.(page-head|obs-|shell-context|shell-main|interest-|action-note|command-|catalog-mobile|cuped-|trace-|feature-|incident-|version-|series-|me-search|me-sample|me-suggestions|me-image-tools)/.test(d.parent.selector) &&
       /^(gap|padding|margin|border-radius|font-size)/.test(d.prop)
     ) {
       assert(!/\d+(px|em|rem)/.test(d.value), d.toString());
@@ -71,6 +74,8 @@ for (const role of [
   "cardBorder: '#dfe6f0'",
   'control: 32',
   'touch: 40',
+  `BRAND = '${expected.brand}'`,
+  `cardShadow: '${expected['card-shadow']}'`,
 ])
   assert(source.includes(role), role);
 console.log('主题映射、布局令牌和两个反例通过');

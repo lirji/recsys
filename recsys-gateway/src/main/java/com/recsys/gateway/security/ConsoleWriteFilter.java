@@ -19,6 +19,9 @@ import reactor.core.publisher.Mono;
 /** 切换版本权威后封锁旧写，并在控制台入口限制新命令和体验正文。 */
 @Component
 public class ConsoleWriteFilter implements GlobalFilter, Ordered {
+    // 样图接口的 Base64 返回值上限 256 KiB，解码后最多 192 KiB。
+    private static final int SAMPLE_BYTES=192*1024;
+    private final boolean images;
     private final boolean versioned;
     private final int batchLimit;
     private final GatewayErrorResponses errors;
@@ -27,7 +30,9 @@ public class ConsoleWriteFilter implements GlobalFilter, Ordered {
 
     public ConsoleWriteFilter(@Value("${recsys.experiment.versions.enabled:false}") boolean versioned,
                               @Value("${recsys.console.experience.gateway-batches-per-minute:0}") int batchLimit,
+                              @Value("${recsys.personal.images.enabled:false}") boolean images,
                               GatewayErrorResponses errors) {
+        this.images=images;
         this.versioned=versioned;
         this.batchLimit=batchLimit;
         this.errors=errors;
@@ -56,7 +61,20 @@ public class ConsoleWriteFilter implements GlobalFilter, Ordered {
                 (path.startsWith("/api/me/") || path.startsWith("/api/console/job-commands/"));
         if (!restrictedPut && request.getMethod()!=HttpMethod.POST) return chain.filter(exchange);
         int max;
-        if (restrictedPut) {
+        boolean image=restrictedPut && path.startsWith("/api/me/images/");
+        if (image) {
+            if (!images) return errors.writeError(exchange,ErrorCode.FORBIDDEN);
+            var headers=request.getHeaders();
+            // 只有规范命令号下的单份图片允许例外。其余本人命令仍只接受小型 JSON。
+            if (!path.matches("/api/me/images/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}")
+                    || !path.equals(request.getURI().getRawPath()) || request.getURI().getRawQuery()!=null
+                    || headers.containsKey("Content-Encoding") || headers.containsKey("Content-Disposition")
+                    || headers.getOrEmpty("Content-Type").size()!=1
+                    || !java.util.Set.of("image/png","image/jpeg").contains(headers.getFirst("Content-Type"))) {
+                return errors.writeError(exchange,ErrorCode.BAD_REQUEST);
+            }
+            max=SAMPLE_BYTES;
+        } else if (restrictedPut || path.equals("/api/me/suggestions")) {
             if (!org.springframework.http.MediaType.APPLICATION_JSON.isCompatibleWith(request.getHeaders().getContentType())
                     || request.getHeaders().containsKey("Content-Encoding") || request.getURI().getRawQuery()!=null) {
                 return errors.writeError(exchange,ErrorCode.BAD_REQUEST);
@@ -89,7 +107,8 @@ public class ConsoleWriteFilter implements GlobalFilter, Ordered {
                     return Flux.defer(()->Flux.just(exchange.getResponse().bufferFactory().wrap(bytes)));
                 }
             };
-            return chain.filter(exchange.mutate().request(bounded).build());
+            var forwarded=chain.filter(exchange.mutate().request(bounded).build());
+            return image ? forwarded.doFinally(signal->java.util.Arrays.fill(bytes,(byte)0)) : forwarded;
         });
     }
 }

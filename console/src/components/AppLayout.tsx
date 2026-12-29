@@ -97,6 +97,7 @@ const SHELL_CSS = `
 // 且收起态的悬浮 tooltip 直接用 label 文本,干净。
 const NAV_ICON: Record<string, ReactNode> = {
   '/me/feed': <HeartOutlined />,
+  '/me/search': <SearchOutlined />,
   '/me/preferences': <ControlOutlined />,
   '/overview': <DashboardOutlined />,
   '/user360': <UserOutlined />,
