@@ -1,0 +1,101 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.recsys.console.persistence.mapper.primary.ObservationMapper">
+    <insert id="audit">
+        INSERT INTO obs_audit(scope,actor,operation,resource,command_id,before_version,after_version,decision)
+        VALUES(#{scope},#{actor},#{operation},#{resource},#{command},#{before},#{after},#{decision})
+    </insert>
+    <select id="ready" resultType="boolean">
+        SELECT EXISTS(SELECT 1 FROM obs_feed WHERE scope=#{scope} AND source=#{source}
+            AND resource=#{resource} AND valid_until>clock_timestamp())
+    </select>
+    <select id="trace" resultType="com.recsys.console.persistence.mapper.primary.ObservationMapper$TraceIndex">
+        SELECT start_ns,end_ns,root_id,manifest::text AS manifest FROM obs_trace
+        WHERE scope=#{scope} AND trace_id=#{id} AND expires_at>clock_timestamp()
+    </select>
+    <select id="releases" resultType="com.recsys.console.persistence.mapper.primary.ObservationMapper$Release">
+        SELECT at_ms,version FROM obs_release WHERE scope=#{scope} AND service=#{service}
+        AND at_ms BETWEEN #{start} AND #{end} ORDER BY at_ms,version LIMIT 101
+    </select>
+    <select id="slo" resultType="com.recsys.console.persistence.mapper.primary.ObservationMapper$Slo">
+        SELECT from_ms,to_ms,target,eligible,good FROM obs_slo WHERE scope=#{scope} AND service=#{service}
+        AND metric=#{metric} AND to_ms BETWEEN #{start} AND #{end} AND min_coverage &lt;= #{coverage} ORDER BY to_ms DESC LIMIT 1
+    </select>
+    <insert id="ensureCursor">
+        INSERT INTO obs_signal_cursor VALUES(#{scope},#{key},-1) ON CONFLICT DO NOTHING
+    </insert>
+    <select id="lockCursor" resultType="long" timeout="3">
+        SELECT slot FROM obs_signal_cursor WHERE scope=#{scope} AND check_key=#{key} FOR UPDATE
+    </select>
+    <update id="advance">
+        UPDATE obs_signal_cursor SET slot=GREATEST(slot,#{slot}) WHERE scope=#{scope} AND check_key=#{key}
+    </update>
+    <insert id="signal">
+        INSERT INTO obs_signal VALUES(#{scope},#{key},#{slot},#{time},#{status})
+    </insert>
+    <sql id="projection">
+        incident_id,check_key,source,severity,state,opened_at,last_seen_at,assignee,assignee_label,version
+    </sql>
+    <select id="active" resultType="com.recsys.console.persistence.mapper.primary.ObservationMapper$Row">
+        SELECT <include refid="projection"/> FROM obs_incident
+        WHERE scope=#{scope} AND check_key=#{key} AND state!='RESOLVED'
+    </select>
+    <insert id="open">
+        INSERT INTO obs_incident(scope,incident_id,check_key,source,severity,state,opened_at,last_seen_at,version)
+        VALUES(#{scope},#{row.incidentId},#{row.checkKey},#{row.source},#{row.severity},'OPEN',
+               #{row.openedAt},#{row.lastSeenAt},#{row.version})
+    </insert>
+    <update id="observe">
+        UPDATE obs_incident SET last_seen_at=GREATEST(last_seen_at,#{time}),severity=#{severity},version=#{version}
+        WHERE scope=#{scope} AND incident_id=#{id} AND state!='RESOLVED'
+    </update>
+    <insert id="append">
+        INSERT INTO obs_timeline(scope,incident_id,at_ms,action,actor_label,command_id)
+        VALUES(#{scope},#{id},#{time},#{action},#{label},#{command})
+    </insert>
+    <select id="search" resultType="com.recsys.console.persistence.mapper.primary.ObservationMapper$Row" timeout="2">
+        SELECT <include refid="projection"/> FROM obs_incident WHERE scope=#{scope} AND check_key IN
+        <foreach item="key" collection="keys" open="(" separator="," close=")">#{key}</foreach>
+        <if test="source != null"> AND source=#{source}</if>
+        <if test="state != null"> AND state=#{state}</if>
+        <if test="start != null"> AND opened_at &lt;= #{end} AND last_seen_at &gt;= #{start}</if>
+        ORDER BY last_seen_at DESC,incident_id LIMIT 5001
+    </select>
+    <select id="incident" resultType="com.recsys.console.persistence.mapper.primary.ObservationMapper$Row">
+        SELECT <include refid="projection"/> FROM obs_incident WHERE scope=#{scope} AND incident_id=#{id}
+    </select>
+    <select id="duty" resultType="com.recsys.console.persistence.mapper.primary.ObservationMapper$Duty">
+        SELECT member_id,actor,label FROM obs_duty WHERE scope=#{scope} AND check_key=#{key}
+        ORDER BY member_id LIMIT 101 FOR SHARE
+    </select>
+    <select id="timeline" resultType="com.recsys.console.persistence.mapper.primary.ObservationMapper$Entry">
+        SELECT at_ms,action,actor_label FROM (
+           SELECT seq,at_ms,action,actor_label FROM obs_timeline
+           WHERE scope=#{scope} AND incident_id=#{id} ORDER BY seq DESC LIMIT 200
+        ) recent ORDER BY seq
+    </select>
+    <select id="logs" resultType="com.recsys.console.persistence.mapper.primary.ObservationMapper$EventLog" timeout="2">
+        SELECT at_ms,service,level,summary_code,trace_id FROM obs_log
+        WHERE scope=#{scope} AND incident_id=#{id} AND at_ms BETWEEN #{start} AND #{end}
+        <if test="trace != null"> AND trace_id=#{trace}</if>
+        ORDER BY at_ms DESC,seq DESC LIMIT 101
+    </select>
+    <insert id="reserve" timeout="3">
+        INSERT INTO obs_command(scope,command_id,incident_id,actor,action,expected_version,assignee_id,state,version)
+        VALUES(#{scope},#{cmd.commandId},#{cmd.incidentId},#{cmd.actor},#{cmd.action},#{cmd.expectedVersion},
+               #{cmd.assigneeId},'PENDING',#{cmd.expectedVersion}) ON CONFLICT DO NOTHING
+    </insert>
+    <select id="command" resultType="com.recsys.console.persistence.mapper.primary.ObservationMapper$Command">
+        SELECT command_id,incident_id,actor,action,expected_version,assignee_id,state,version
+        FROM obs_command WHERE scope=#{scope} AND command_id=#{commandId}
+    </select>
+    <update id="mutate" timeout="3">
+        UPDATE obs_incident SET version=#{next},state=#{state},
+        assignee=COALESCE(#{actor},assignee),assignee_label=COALESCE(#{label},assignee_label)
+        WHERE scope=#{scope} AND incident_id=#{id} AND version=#{expected} AND state!='RESOLVED'
+    </update>
+    <update id="finish">
+        UPDATE obs_command SET state=#{state},version=#{version},finished_at=clock_timestamp()
+        WHERE scope=#{scope} AND command_id=#{command} AND state='PENDING'
+    </update>
+</mapper>
