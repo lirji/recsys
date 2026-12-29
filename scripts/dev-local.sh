@@ -89,7 +89,15 @@ mkdir -p "$LOG_DIR"
 PROFILES=(--profile apps --profile console)
 
 # compose 封装:统一带上 -f docker/docker-compose.yml(相对路径由 compose 按文件所在目录 docker/ 解析)
-compose() { docker compose -f "$COMPOSE_FILE" "$@"; }
+APP_COMPOSE=(-p recsys -f "$COMPOSE_FILE")
+if [ -n "${RECSYS_COMPOSE_OVERRIDE:-}" ]; then
+  APP_COMPOSE+=(-f "$RECSYS_COMPOSE_OVERRIDE")
+fi
+compose() { docker compose "${APP_COMPOSE[@]}" "$@"; }
+check_runtime() {
+  python3 "$SCRIPT_DIR/check-runtime-config.py" "$1" \
+    --infra "$DEV_INFRA_COMPOSE" --env "$DEV_INFRA_ENV" --app "$COMPOSE_FILE"
+}
 dev_infra() { docker compose --env-file "$DEV_INFRA_ENV" -f "$DEV_INFRA_COMPOSE" "$@"; }
 
 ensure_dev_infra() {
@@ -98,8 +106,9 @@ ensure_dev_infra() {
 }
 
 start_infra() {
+  check_runtime preflight || return 1
   ensure_dev_infra || return 1
-  dev_infra --profile recsys up -d recsys-postgres recsys-redis recsys-kafka recsys-nacos
+  dev_infra --profile recsys up -d --wait --wait-timeout "${RECSYS_START_TIMEOUT:-240}" recsys-postgres recsys-redis recsys-kafka recsys-nacos
 }
 
 # ---------- 工具 ----------
@@ -119,6 +128,7 @@ wait_gateway() {
     echo -n "."; sleep 2
   done
   echo " ⚠ 未在 240s 内 UP(当前=${st:-无响应});镜像首次构建或 Nacos 启动较慢,用 status/logs 继续观察。"
+  return 1
 }
 
 # ---------- 命令 ----------
@@ -126,10 +136,11 @@ cmd_up() {
   require_docker || return 1
   echo "== 一键起全栈(dev-infra 基础设施 + 8 app + 前端;缺镜像自动构建)=="
   start_infra || return 1
+  check_runtime infra || return 1
   echo "   app compose: $COMPOSE_FILE  profiles: apps + console"
   echo "   宿主暴露端口:网关 $GATEWAY_PORT / pg $PG_PORT / redis $REDIS_PORT / nacos $NACOS_PORT / 前端 $RECSYS_UI_PORT"
-  compose "${PROFILES[@]}" up -d --remove-orphans "$@" || { echo "✗ compose up 失败(见上)"; return 1; }
-  echo; wait_gateway
+  compose "${PROFILES[@]}" up -d "$@" || { echo "✗ compose up 失败(见上)"; return 1; }
+  if [ "$#" -eq 0 ]; then check_runtime live || return 1; else wait_gateway || return 1; fi
   echo; cmd_status
   echo
   echo "前端(容器,同源经网关):http://localhost:$RECSYS_UI_PORT"
@@ -141,8 +152,9 @@ cmd_build()   { require_docker || return 1; echo "== 构建镜像 =="; compose "
 cmd_rebuild() {
   require_docker || return 1
   [ $# -eq 0 ] && { echo "用法: dev-local.sh rebuild <svc...>(compose 服务名,如 rec-engine advertiser)"; return 1; }
+  check_runtime preflight && check_runtime infra || return 1
   echo "== 重建并重启: $* =="
-  compose "${PROFILES[@]}" up -d --build "$@" && { echo; wait_gateway; }
+  compose "${PROFILES[@]}" up -d --build "$@" && check_runtime live
 }
 
 cmd_down() {
@@ -183,6 +195,7 @@ cmd_infra() {
 
 cmd_infra_stop() {
   require_docker || return 1
+  check_runtime preflight || return 1
   ensure_dev_infra || return 1
   echo "== 停止 dev-infra 中 recsys 服务(保留全部数据卷)=="
   dev_infra --profile recsys --profile recsys-obs --profile recsys-authz stop \
@@ -193,6 +206,7 @@ cmd_infra_stop() {
 cmd_obs() {
   require_docker || return 1
   echo "== 在 dev-infra 追加 recsys 观测栈(prometheus/grafana/tempo/alertmanager)=="
+  check_runtime preflight || return 1
   ensure_dev_infra || return 1
   dev_infra --profile recsys-obs up -d
   echo -n "  等待 Tempo 就绪 "
@@ -210,6 +224,7 @@ cmd_obs() {
 cmd_authz() {
   require_docker || return 1
   echo "== 在 dev-infra 追加判权栈(spicedb-migrate → spicedb)=="
+  check_runtime preflight || return 1
   ensure_dev_infra || return 1
   dev_infra --profile recsys-authz up -d
   echo "  SpiceDB → grpc localhost:${RECSYS_SPICEDB_GRPC_HOST_PORT:-55052} / http localhost:${RECSYS_SPICEDB_HTTP_HOST_PORT:-58544}"
@@ -232,11 +247,12 @@ cmd_frontend() {
 }
 
 case "${1:-}" in
+  check) check_runtime "${2:-live}" ;;
   up|start)    shift; cmd_up "$@" ;;
   build)       shift; cmd_build "$@" ;;
   rebuild)     shift; cmd_rebuild "$@" ;;
   down|stop)   cmd_down ;;
-  restart)     shift; cmd_down; sleep 2; cmd_up "$@" ;;
+  restart)     shift; cmd_up --force-recreate "$@" && check_runtime live ;;
   status|ps)   cmd_status ;;
   logs)        cmd_logs "${2:-}" ;;
   infra)       cmd_infra ;;
@@ -244,7 +260,7 @@ case "${1:-}" in
   obs)         cmd_obs ;;
   authz)       cmd_authz ;;
   frontend|fe) cmd_frontend ;;
-  *) echo "用法: $0 {up|down|restart|status|logs <svc>|rebuild <svc>|build|infra|infra-stop|obs|authz|frontend} [服务名...]"
+  *) echo "用法: $0 {check|up|down|restart|status|logs <svc>|rebuild <svc>|build|infra|infra-stop|obs|authz|frontend} [服务名...]"
      echo "应用服务:gateway rec-engine behavior advertiser ad-serving content user console-api console"
      echo "基础设施服务:recsys-postgres recsys-redis recsys-kafka recsys-nacos recsys-spicedb"
      exit 1 ;;

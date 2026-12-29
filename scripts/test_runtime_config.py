@@ -1,0 +1,86 @@
+"""验证错误配置在启动容器前被拒绝。"""
+
+import runpy
+import socket
+import unittest
+from pathlib import Path
+
+guard = runpy.run_path(str(Path(__file__).with_name("check-runtime-config.py")))
+check = guard["switches"]
+Rejected = guard["DeploymentError"]
+
+
+class DeploymentTest(unittest.TestCase):
+    def setUp(self):
+        self.services = {
+            k: {"environment": {}}
+            for k in ("console-api", "rec-engine", "gateway", "advertiser")
+        }
+        self.args = {"VITE_EXPERIENCE_SAMPLE_RATE": "0", "VITE_AUTH_MODE": "legacy"}
+        self.services["console"] = {"build": {"args": self.args}}
+
+    def test_closed(self):
+        check(self.services)
+
+    def test_write_dependencies(self):
+        for key in ("incident-actions", "catalog-writes", "experiment-commands"):
+            self.args["VITE_CONSOLE_FEATURES"] = key
+            with self.assertRaisesRegex(Rejected, "缺少"):
+                check(self.services)
+
+    def test_sampling(self):
+        for rate in ("0.1", "NaN", "2", "-1"):
+            self.args["VITE_EXPERIENCE_SAMPLE_RATE"] = rate
+            with self.assertRaises(Rejected):
+                check(self.services)
+        self.args.update(
+            VITE_EXPERIENCE_SAMPLE_RATE="0.1", VITE_CONSOLE_FEATURES="experience-send"
+        )
+        with self.assertRaisesRegex(Rejected, "批准构建"):
+            check(self.services)
+
+    def test_catalog_split(self):
+        self.services["advertiser"]["environment"]["AD_CATALOG_ADMISSION"] = "true"
+        with self.assertRaisesRegex(Rejected, "目录节点"):
+            check(self.services)
+
+    def test_insecure_backend(self):
+        self.services["console-api"]["environment"][
+            "RECSYS_CONSOLE_OBSERVATION_ACTIONS"
+        ] = "true"
+        with self.assertRaises(Rejected):
+            check(self.services)
+
+    def test_read_only_scope(self):
+        self.args.update(VITE_CONSOLE_FEATURES="series", VITE_AUTH_MODE="oidc")
+        for svc in self.services.values():
+            if "environment" in svc:
+                svc["environment"].update(
+                    RECSYS_SECURITY_ENABLED="true",
+                    RECSYS_INTERNAL_SECRET="x" * 40,
+                    RECSYS_INTEGRATION_SCOPE="test",
+                )
+        self.services["gateway"]["environment"]["RECSYS_EDGE_CASDOOR"] = "true"
+        self.services["console-api"]["environment"][
+            "RECSYS_CONSOLE_OBSERVATION_SERIES"
+        ] = "true"
+        check(self.services)
+        self.services["advertiser"]["environment"]["RECSYS_INTEGRATION_SCOPE"] = (
+            "another"
+        )
+        with self.assertRaisesRegex(Rejected, "授权范围"):
+            check(self.services)
+
+    def test_port(self):
+        with self.assertRaises(Rejected):
+            guard["port_guard"]({"host_ip": "0.0.0.0"}, None)
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            with self.assertRaises(OSError):
+                guard["port_guard"](
+                    {"host_ip": "127.0.0.1", "published": sock.getsockname()[1]}, None
+                )
+
+
+if __name__ == "__main__":
+    unittest.main()

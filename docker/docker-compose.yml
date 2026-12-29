@@ -239,6 +239,10 @@ services:
       # Docker 栈默认与统一门户一致走 Casdoor 租户登录；回滚演示登录时须将前后端成对切到 legacy/false。
       # 认证模式构建期烘焙(Vite VITE_* 编译期内联)，issuer 需浏览器可达(容器化时勿用容器名)。
       args:
+        VITE_CONSOLE_FEATURES: "${VITE_CONSOLE_FEATURES:-}"
+        VITE_CONSOLE_BUILD: "${VITE_CONSOLE_BUILD:-}"
+        VITE_EXPERIENCE_SAMPLE_RATE: "${VITE_EXPERIENCE_SAMPLE_RATE:-0}"
+        VITE_GRAFANA_URL: "${VITE_GRAFANA_URL:-}"
         VITE_AUTH_MODE: ${CONSOLE_AUTH_MODE:-oidc}
         VITE_CASDOOR_ISSUER: ${CASDOOR_ISSUER:-http://localhost:8000}
         VITE_CASDOOR_CLIENT_ID: ${CASDOOR_CONSOLE_CLIENT_ID:-ragshared0client00000001-org-recsys}
@@ -254,7 +258,7 @@ services:
       #   RECSYS_GATEWAY=http://host.docker.internal:${GATEWAY_PORT:-8080}
       RECSYS_GATEWAY: ${RECSYS_GATEWAY:-http://gateway:8080}
     ports:
-      - "${RECSYS_UI_PORT:-9095}:80"
+      - "127.0.0.1:${RECSYS_UI_PORT:-9095}:80"
     restart: unless-stopped
     networks:
       - default
@@ -276,6 +280,14 @@ services:
     container_name: recsys-gateway
     profiles: ["apps"]
     environment:
+      JAVA_OPTS: "${RECSYS_GATEWAY_JAVA_OPTS:--XX:ActiveProcessorCount=2 -Xms48m -Xmx384m -Xss512k}"
+      RECSYS_INTERNAL_SECRET:
+      RECSYS_INTEGRATION_SCOPE: "${RECSYS_INTEGRATION_SCOPE:-}"
+      RECSYS_EXPERIMENT_VERSIONS_ENABLED: "${RECSYS_EXPERIMENT_VERSIONS_ENABLED:-false}"
+      RECSYS_EDGE_SECRET:
+      RECSYS_CONSOLE_EXPERIENCE_GATEWAYBATCHESPERMINUTE: "${RECSYS_CONSOLE_EXPERIENCE_GATEWAYBATCHESPERMINUTE:-0}"
+      AD_CATALOG_STRICT_HEADERS: "${AD_CATALOG_STRICT_HEADERS:-false}"
+      AD_CATALOG_ADMISSION: "${AD_CATALOG_ADMISSION:-false}"
       NACOS_ADDR: recsys-nacos:8848
       REDIS_HOST: recsys-redis
       NACOS_DISCOVERY: "true"
@@ -295,7 +307,7 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
-      - "${GATEWAY_PORT:-8080}:8080"   # 统一入口(前端 /api 反代到此;本机 8080 被占 → dev-local.env 覆盖 GATEWAY_PORT)
+      - "127.0.0.1:${GATEWAY_PORT:-8080}:8080"   # 统一入口(前端 /api 反代到此;本机 8080 被占 → dev-local.env 覆盖 GATEWAY_PORT)
     restart: unless-stopped
     networks:
       - default
@@ -312,6 +324,18 @@ services:
     container_name: recsys-rec-engine
     profiles: ["apps"]
     environment:
+      JAVA_OPTS: "${RECSYS_REC_ENGINE_JAVA_OPTS:--XX:ActiveProcessorCount=2 -Xms48m -Xmx640m -Xss512k}"
+      RECSYS_INTERNAL_SECRET:
+      RECSYS_INTEGRATION_SCOPE: "${RECSYS_INTEGRATION_SCOPE:-}"
+      AUTHZ_CLIENT_SERVERURL: "${AUTHZ_SERVER_URL:-http://host.docker.internal:8210}"
+      AUTHZ_CLIENT_TOKEN:
+      RECSYS_EXPERIMENT_VERSIONS_ENABLED: "${RECSYS_EXPERIMENT_VERSIONS_ENABLED:-false}"
+      RECSYS_EXPERIMENT_VERSIONS_INSTANCE: "${RECSYS_EXPERIMENT_VERSIONS_INSTANCE:-}"
+      RECSYS_EXPERIMENT_VERSIONS_BOOTSTRAP: "${RECSYS_EXPERIMENT_VERSIONS_BOOTSTRAP:-false}"
+      RECSYS_EXPERIMENT_VERSIONS_COMMANDS: "${RECSYS_EXPERIMENT_VERSIONS_COMMANDS:-false}"
+      RECSYS_RANK_EVIDENCEENABLED: "${RECSYS_RANK_EVIDENCEENABLED:-false}"
+      RECSYS_RANK_EVIDENCEBUILD: "${RECSYS_RANK_EVIDENCEBUILD:-}"
+      RECSYS_CACHE_RESULTENABLED: "${RECSYS_CACHE_RESULTENABLED:-true}"
       PG_HOST: recsys-postgres
       PG_USER: "${PG_USER:-recsys}"
       PG_PASSWORD: "${PG_PASSWORD:-recsys}"
@@ -353,6 +377,8 @@ services:
     container_name: recsys-ad-serving
     profiles: ["apps"]
     environment:
+      JAVA_OPTS: "${RECSYS_AD_SERVING_JAVA_OPTS:--XX:ActiveProcessorCount=2 -Xms48m -Xmx640m -Xss512k}"
+      RECSYS_INTERNAL_SECRET:
       PG_HOST: recsys-postgres
       PG_USER: "${PG_USER:-recsys}"
       PG_PASSWORD: "${PG_PASSWORD:-recsys}"
@@ -386,6 +412,8 @@ services:
     container_name: recsys-behavior
     profiles: ["apps"]
     environment:
+      JAVA_OPTS: "${RECSYS_BEHAVIOR_JAVA_OPTS:--XX:ActiveProcessorCount=2 -Xms48m -Xmx384m -Xss512k}"
+      RECSYS_INTERNAL_SECRET:
       PG_HOST: recsys-postgres
       REDIS_HOST: recsys-redis
       KAFKA_SERVERS: recsys-kafka:9092
@@ -409,6 +437,21 @@ services:
     container_name: recsys-advertiser
     profiles: ["apps"]
     environment:
+      JAVA_OPTS: "${RECSYS_ADVERTISER_JAVA_OPTS:--XX:ActiveProcessorCount=2 -Xms48m -Xmx640m -Xss512k}"
+      RECSYS_INTERNAL_SECRET:
+      RECSYS_INTEGRATION_SCOPE: "${RECSYS_INTEGRATION_SCOPE:-}"
+      AD_CATALOG_STRICT_HEADERS: "${AD_CATALOG_STRICT_HEADERS:-false}"
+      AD_CATALOG_ADMISSION: "${AD_CATALOG_ADMISSION:-false}"
+      AD_CATALOG_PAGES: "${AD_CATALOG_PAGES:-false}"
+      AD_CATALOG_PUBLISH: "${AD_CATALOG_PUBLISH:-false}"
+      AD_CATALOG_RELIABLE: "${AD_CATALOG_RELIABLE:-false}"
+      AD_CATALOG_WORKER: "${AD_CATALOG_WORKER:-false}"
+      AD_CATALOG_RELAY: "${AD_CATALOG_RELAY:-false}"
+      AD_CATALOG_RECOVERY: "${AD_CATALOG_RECOVERY:-false}"
+      AD_CATALOG_SOURCE_ID:
+      AD_CATALOG_WRITER_NAME:
+      CATALOG_WRITER_ID:
+      ADVERTISER_SHARDING_RESOURCE:
       PG_HOST: recsys-postgres    # 分库分表 sharding.yaml 的 $${PG_HOST::localhost} 走此环境变量
       PG_USER: "${PG_USER:-recsys}"
       PG_PASSWORD: "${PG_PASSWORD:-recsys}"
@@ -444,6 +487,23 @@ services:
     container_name: recsys-console-api
     profiles: ["apps"]
     environment:
+      JAVA_OPTS: "${RECSYS_CONSOLE_API_JAVA_OPTS:--XX:ActiveProcessorCount=2 -Xms48m -Xmx384m -Xss512k}"
+      RECSYS_INTERNAL_SECRET:
+      RECSYS_INTEGRATION_SCOPE: "${RECSYS_INTEGRATION_SCOPE:-}"
+      AUTHZ_CLIENT_SERVERURL: "${AUTHZ_SERVER_URL:-http://host.docker.internal:8210}"
+      AUTHZ_CLIENT_TOKEN:
+      RECSYS_CONSOLE_OBSERVATION_TRACES: "${RECSYS_CONSOLE_OBSERVATION_TRACES:-false}"
+      RECSYS_CONSOLE_OBSERVATION_SERIES: "${RECSYS_CONSOLE_OBSERVATION_SERIES:-false}"
+      RECSYS_CONSOLE_OBSERVATION_INCIDENTS: "${RECSYS_CONSOLE_OBSERVATION_INCIDENTS:-false}"
+      RECSYS_CONSOLE_OBSERVATION_ACTIONS: "${RECSYS_CONSOLE_OBSERVATION_ACTIONS:-false}"
+      RECSYS_CONSOLE_OBSERVATION_LOGS: "${RECSYS_CONSOLE_OBSERVATION_LOGS:-false}"
+      RECSYS_CONSOLE_OBSERVATION_COLLECT: "${RECSYS_CONSOLE_OBSERVATION_COLLECT:-false}"
+      RECSYS_CONSOLE_OBSERVATION_TEMPOURL: "${RECSYS_CONSOLE_OBSERVATION_TEMPOURL:-http://recsys-tempo:3200}"
+      RECSYS_CONSOLE_EXPERIENCE_ENABLED: "${RECSYS_CONSOLE_EXPERIENCE_ENABLED:-false}"
+      RECSYS_CONSOLE_EXPERIENCE_READ: "${RECSYS_CONSOLE_EXPERIENCE_READ:-false}"
+      RECSYS_CONSOLE_EXPERIENCE_SEND: "${RECSYS_CONSOLE_EXPERIENCE_SEND:-false}"
+      RECSYS_CONSOLE_EXPERIENCE_CLEANUP: "${RECSYS_CONSOLE_EXPERIENCE_CLEANUP:-false}"
+      RECSYS_CONSOLE_EXPERIMENTCONTEXT_ENABLED: "${RECSYS_CONSOLE_EXPERIMENTCONTEXT_ENABLED:-false}"
       PG_HOST: recsys-postgres
       REDIS_HOST: recsys-redis
       NACOS_ADDR: recsys-nacos:8848
@@ -475,6 +535,8 @@ services:
     container_name: recsys-content-service
     profiles: ["apps"]
     environment:
+      JAVA_OPTS: "${RECSYS_CONTENT_JAVA_OPTS:--XX:ActiveProcessorCount=2 -Xms48m -Xmx384m -Xss512k}"
+      RECSYS_INTERNAL_SECRET:
       PG_HOST: recsys-postgres
       NACOS_ADDR: recsys-nacos:8848
       NACOS_DISCOVERY: "true"
@@ -498,6 +560,8 @@ services:
     container_name: recsys-user-service
     profiles: ["apps"]
     environment:
+      JAVA_OPTS: "${RECSYS_USER_JAVA_OPTS:--XX:ActiveProcessorCount=2 -Xms48m -Xmx384m -Xss512k}"
+      RECSYS_INTERNAL_SECRET:
       PG_HOST: recsys-postgres
       NACOS_ADDR: recsys-nacos:8848
       NACOS_DISCOVERY: "true"
