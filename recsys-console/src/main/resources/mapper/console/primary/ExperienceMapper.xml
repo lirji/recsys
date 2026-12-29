@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.recsys.console.persistence.mapper.primary.ExperienceMapper">
+    <sql id="approved">
+        scope=#{scope} AND state='ACTIVE' AND threshold_unit='EVENTS'
+        AND valid_from &lt;= clock_timestamp() AND valid_until > clock_timestamp()
+    </sql>
+    <sql id="expiry">
+        LEAST(m.expires_at,p.delete_by,to_timestamp(m.minute_ms/1000)+
+              (p.retention_minutes::bigint+1)*interval '1 minute')
+    </sql>
+    <select id="lockApproved" resultType="com.recsys.console.persistence.mapper.primary.ExperienceMapper$Policy"
+            useCache="false" flushCache="true" timeout="2">
+        SELECT version,rate,byte_limit,build_limit,actor_limit,routes,metrics FROM experience_policy
+        WHERE <include refid="approved"/> AND build=#{build} FOR UPDATE
+    </select>
+    <select id="minute" resultType="long" useCache="false" flushCache="true">
+        SELECT (extract(epoch from date_trunc('minute',clock_timestamp()))*1000)::bigint
+    </select>
+    <select id="used" resultType="long" useCache="false">
+        SELECT COALESCE(sum(samples),0) FROM experience_minute
+        WHERE scope=#{scope} AND build=#{build} AND minute_ms=#{minute}
+    </select>
+    <insert id="add">
+        INSERT INTO experience_minute(scope,version,build,minute_ms,route_template,metric,value_bucket,
+            result_class,device_class,samples,expires_at)
+        SELECT scope,version,build,#{minute},#{bucket.routeTemplate},#{bucket.metric},#{bucket.valueBucket},
+            #{bucket.resultClass},#{bucket.deviceClass},#{count},
+            LEAST(delete_by,to_timestamp(#{minute}/1000)+(retention_minutes::bigint+1)*interval '1 minute')
+        FROM experience_policy WHERE <include refid="approved"/> AND build=#{bucket.build} AND version=#{version}
+        ON CONFLICT (scope,build,minute_ms,route_template,metric,value_bucket,result_class,device_class)
+        DO UPDATE SET samples=experience_minute.samples+EXCLUDED.samples,
+                      expires_at=LEAST(experience_minute.expires_at,EXCLUDED.expires_at)
+    </insert>
+    <select id="readable" resultType="string" useCache="false">
+        SELECT build FROM experience_policy WHERE scope=#{scope} AND can_read AND state!='REVOKED'
+            AND delete_by>clock_timestamp() AND valid_from&lt;=clock_timestamp() ORDER BY build LIMIT 33
+    </select>
+    <select id="summary" resultType="com.recsys.console.persistence.mapper.primary.ExperienceMapper$Row"
+            useCache="false" timeout="3">
+        SELECT m.build,m.route_template,m.metric,m.value_bucket,m.result_class,m.device_class,sum(m.samples)::bigint AS count
+        FROM experience_minute m JOIN experience_policy p USING(scope,version,build)
+        WHERE m.scope=#{scope} AND p.can_read AND p.state!='REVOKED'
+          AND m.build IN <foreach collection="builds" item="b" open="(" separator="," close=")">#{b}</foreach>
+          AND m.minute_ms>=#{from} AND m.minute_ms&lt;#{to} AND <include refid="expiry"/> > statement_timestamp()
+        GROUP BY m.build,m.route_template,m.metric,m.value_bucket,m.result_class,m.device_class,p.min_events
+        HAVING sum(m.samples)>=p.min_events ORDER BY 1,2,3,4,5,6 LIMIT 501
+    </select>
+    <select id="overdue" resultType="boolean" timeout="2" useCache="false">
+        SELECT EXISTS (SELECT 1 FROM experience_minute m JOIN experience_policy p USING(scope,version,build)
+        WHERE m.scope=#{scope} AND <include refid="expiry"/> + p.purge_grace_minutes*interval '1 minute' &lt; statement_timestamp())
+    </select>
+    <select id="purge" timeout="5" affectData="true" flushCache="true" useCache="false"
+            resultType="com.recsys.console.persistence.mapper.primary.ExperienceMapper$Purge">
+        WITH batch AS (
+            SELECT m.ctid AS row_id,<include refid="expiry"/> AS deadline FROM experience_minute m JOIN experience_policy p USING(scope,version,build)
+            WHERE m.scope=#{scope} AND (<include refid="expiry"/> &lt;= statement_timestamp() OR p.state='REVOKED')
+            ORDER BY m.expires_at LIMIT 1000 FOR UPDATE OF m SKIP LOCKED)
+        , removed AS (
+            DELETE FROM experience_minute m USING batch b WHERE m.ctid=b.row_id
+            RETURNING m.version,b.deadline
+        )
+        SELECT version,(extract(epoch FROM min(deadline))*1000)::bigint AS earliest_expiry_ms,
+               count(*)::integer AS deleted FROM removed GROUP BY version
+    </select>
+</mapper>

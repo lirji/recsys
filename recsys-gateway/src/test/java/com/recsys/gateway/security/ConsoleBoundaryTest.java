@@ -64,4 +64,18 @@ class ConsoleBoundaryTest {
         open.post().uri("/api/experiment/commands").header(cmd,id).exchange().expectStatus().isBadRequest();
         catalog(true,false).post().uri("/api/advertiser").header(cmd,id).exchange().expectStatus().isEqualTo(503);
     }
+
+    @Test void versionSwitchAndExperienceGate() {
+        var filter=new ConsoleWriteFilter(true,2,errors);
+        var client=WebTestClient.bindToWebHandler(x->filter.filter(x,e->
+                e.getResponse().writeWith(e.getRequest().getBody()))).build();
+        client.post().uri("/api/experiment/enabled").exchange().expectStatus().isEqualTo(409);
+        client.delete().uri("/api/experiment/override").exchange().expectStatus().isEqualTo(409);
+        client.post().uri("/api/experiment/commands").bodyValue("same")
+                .exchange().expectStatus().isOk().expectBody(String.class).isEqualTo("same");
+        var path="/api/console/experience/batches";
+        client.post().uri(path).contentType(org.springframework.http.MediaType.APPLICATION_JSON).bodyValue("x".repeat(32769)).exchange().expectStatus().isBadRequest();
+        client.post().uri(path).contentType(org.springframework.http.MediaType.APPLICATION_JSON).bodyValue("ok").exchange().expectStatus().isOk();
+        client.post().uri(path).contentType(org.springframework.http.MediaType.APPLICATION_JSON).bodyValue("limited").exchange().expectStatus().isEqualTo(429);
+    }
 }
