@@ -267,6 +267,11 @@ def port_guard(mapping, actual):
             sock.bind(("127.0.0.1", host))
 
 
+def container_env(entries):
+    # Compose 传递未设置的可选键时，Docker inspect 可保留裸键。它与显式空值不同。
+    return dict(entry.split("=", 1) for entry in entries if "=" in entry)
+
+
 def inspect_stack(app, infra, stage):
     switches(app["services"])
     names = set(docker("ps", "-a", "--format", "{{.Names}}").splitlines())
@@ -370,7 +375,7 @@ def inspect_stack(app, infra, stage):
             )
             if core or name == "console":
                 continue
-            env = dict(x.split("=", 1) for x in c["Config"]["Env"])
+            env = container_env(c["Config"]["Env"])
             require(
                 env.get("JAVA_OPTS") == spec["environment"].get("JAVA_OPTS"),
                 name + " JVM 参数漂移",

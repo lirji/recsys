@@ -80,6 +80,12 @@ class DeploymentTest(unittest.TestCase):
         with self.assertRaisesRegex(Rejected, "摘要"):
             check(self.services)
 
+    def test_optional_environment(self):
+        self.assertEqual(
+            guard["container_env"](["UNSET", "EMPTY=", "JAVA_OPTS=-Xmx1g -Da=b"]),
+            {"EMPTY": "", "JAVA_OPTS": "-Xmx1g -Da=b"},
+        )
+
     def test_port(self):
         with self.assertRaises(Rejected):
             guard["port_guard"]({"host_ip": "0.0.0.0"}, None)
