@@ -131,6 +131,9 @@ class CampaignPostgresTest {
         assertFalse(state.effective());
         assertEquals(List.of("CAMPAIGN_PAUSED"),state.restrictions());
         assertEquals(State.ACTIVE,((Group)state.item()).state());
+        assertEquals(state,service.page(3,Kind.GROUP,11L,21L,null,0,1,true).items().getFirst());
+        assertThrows(PublicErrorException.class,()->service.page(3,Kind.GROUP,12L,21L,null,0,1,true));
+        assertThrows(PublicErrorException.class,()->service.page(3,Kind.GROUP,11L,22L,null,0,1,true));
         submit(3,new Request(Action.PAUSE,Kind.GROUP,21,11L,2,3L,null,null));
         submit(3,state(11,Action.ACTIVATE,3));
         assertTrue(service.effective(3,8).effective(201,Charge.CPC,null,1000,5).isEmpty());

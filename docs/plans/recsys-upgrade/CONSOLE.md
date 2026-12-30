@@ -117,3 +117,12 @@ main.tsx / AuthProvider / GlobalUserProvider / BrowserRouter
 **样图。** 只允许服务端清单列出的合成图。点选可预览，取消不发上传请求，明确确认才发送原始图片字节。浏览器撤销本地预览，移除向服务端发送删除指令，响应丢失显示待核对并读回状态。图文可组合，真实图片不开放。服务端适用 [图片试验的限额与过期约束](PRODUCT.md#image-lab)。
 
 **复验。** `npm run test:e2e:personal` 对输入法、候选选择、原词恢复、偏好返回、慢响应、纠错确认、图片选择、上传和删除回查做交互检查。跨浏览器指定 `CONSOLE_CROSS_BROWSER=1`。真实登录另由 [授权码联调](INTEGRATION.md#authorized-browser) 负责。
+
+## 42～45 实施细化与决策记录
+
+沿用已批准的第 1～4 节。目标为广告主和管理员在隔离域核对投放配置、模拟结果、回传阶段、资金和审批。禁止浏览器代交渠道结果、自动重发、真实付款和开通共享环境。比较单一大页与按既有子路由延迟挂载，选后者，避免进入一个域就查询其他域。组详情在客户端遍历全部游标会读取无关记录，选用服务端已有父级加资源查询，错配返回查无记录。仅假设使用原有隔离身份与策略，未提供的渠道明细时间和真实迁移清单保持缺口。
+
+1. 在 CampaignController 补 GET campaigns/{plan}/groups/{group}，沿用 CampaignService.page，核对父级、权限、版本。按 PilotHttp 使用字符串长整数、原号 PUT 与 GET、200 和 202，路径均在 /api/advertiser/{owner} 下。
+2. console/src/config/features.ts 增加默认关闭的域开关及独立写开关。api/pilot.ts 复用 scopedGet、身份代和响应校验。router.tsx 与 pages/adv/AdvertiserDetail.tsx 挂载 ScopedPanel → operation-access → 受权入口或页头、原号回查和各域组件。未授权不挂载，403 或切换身份清数据。空、加载、错误可辨，确认锁定对象、版本与金额，未知先查原号，冲突重读，禁自动补发。
+3. pages/adv/pilot 下按第 1 节路由拆分。Campaigns 核对 campaigns → 计划 → groups → 组 → ads → 广告，campaign-commands 附双命令头。Simulation 用 simulations/inputs、simulations 和 simulation-commands 冻结、取消及核对区间。Conversions 用 conversion-events 时间窗和管理号只读。Finance 用 finance/accounts、commands、entries、statements 分权核查，禁止自审，审批回查原申请。游标与焦点按来源恢复，缺少服务端事实不推算。
+4. 在 playwright.extensions.config.ts 隔离开启，e2e-extensions 按六个断点测拒绝、错误归属、传播与有效、重复提交、超时与 404、原号恢复、无回传写、跨页返回、区间和金额。令牌、类型、单元、构建与对应后端验证分别登记。验收要求跨户详情和越权写为零、错误数据不能触发写、版本与阶段一致。若出现版本混用或错误回执立即关闭对应写开关，仍保留原号查询，关闭域入口可回退原页面。后续 46～48 继续按前述版本与证据契约执行。

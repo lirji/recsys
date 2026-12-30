@@ -70,6 +70,14 @@ public final class CampaignController {
         return page(owner,Kind.GROUP,plan,null,state,cursor,limit,request);
     }
 
+    /** 深链必须在同一广告主、同一计划下核验组归属，不能用其他计划的组拼接详情。 */
+    @GetMapping("/campaigns/{plan}/groups/{group}")
+    public ResponseEntity<JsonNode> group(@PathVariable long owner,@PathVariable long plan,
+            @PathVariable long group,HttpServletRequest request) {
+        noQuery(request);
+        return page(owner,Kind.GROUP,plan,group,null,0,1,request);
+    }
+
     /** 绑定只暴露已核对过的目录版本。 */
     @GetMapping("/groups/{group}/ads")
     public ResponseEntity<JsonNode> ads(@PathVariable long owner,@PathVariable long group,
