@@ -9,10 +9,12 @@
 
 ### 基础回归
 
-`component` 只表示既有组件及当前新增用例通过。运行器读取 [固定套件](../../../../scripts/batch2_suites.json)，按编号去重，共 82 个 Java 套件。只接受计划内的套件，运行前冻结提交及测试方法。跨进程专项按下文单独执行。仅选 08 的冷启单测无需 Docker。逐方法报告去除环境变量、系统属性和日志后在本地复验，摘要不提供外部签名。运行器中的 74 项场景状态保持 NOT_RUN，未实现的场景参数一律拒绝。汇总文件不授予验收或发布资格。
+`component` 只表示既有组件及当前新增用例通过。运行器读取 [固定套件](../../../../scripts/batch2_suites.json)，按编号去重，共 83 个 Java 套件，参数化输入逐个计数。只接受计划内的套件，运行前冻结提交及测试方法。跨进程专项按下文单独执行。仅选 08 的冷启单测无需 Docker。逐方法报告去除环境变量、系统属性和日志后在本地复验，摘要不提供外部签名。运行器中的 74 项场景状态保持 NOT_RUN，未实现的场景参数一律拒绝。汇总文件不授予验收或发布资格。
 
 ```bash
 umask 077
+export NACOS_DISCOVERY=false NACOS_ADDR=127.0.0.1:1
+export JAVA_TOOL_OPTIONS="-XX:ActiveProcessorCount=2 -Xmx768m"
 BASE=$(mktemp -d)
 BASE=$(cd "$BASE" && pwd -P)
 ID=$(python3 -c 'import uuid; print(uuid.uuid4())')
@@ -28,7 +30,7 @@ python3 -B scripts/batch2.py verify --plan "$PLAN" --root "$ROOT"
 python3 -B scripts/batch2.py close --plan "$PLAN" --root "$ROOT"
 ```
 
-省略 init 的全部 `--item` 才选 21 项。04 要求已核对的 `BATCH2_MIND` 文件。11 需要 `BATCH2_DFM` 指向合成训练目录，`BATCH2_DFM_PIN` 取事先复核的训练清单摘要。不要现场从待验模型生成准入摘要。目录创建后不会复用，失败用 inspect 和受限日志定位，重新执行需另起 UUID。close 只写封存标记。容器由各测试自行回收，异常退出不能按端口或名称猜测归属。
+省略 init 的全部 `--item` 才选 21 项。04 要求已核对的 `BATCH2_MIND` 文件。11 需要 `BATCH2_DFM` 指向合成训练目录，`BATCH2_DFM_PIN` 取事先复核的训练清单摘要。不要现场从待验模型生成准入摘要。目录创建后不会复用，失败用 inspect 和受限日志定位，重新执行需另起 UUID。inspect、verify、close 可省略 --plan，使用批次内的计划。verify 从 Git 原始提交重新读取测试方法，旧提交必须在本地可读。close 只写封存标记。容器由各测试自行回收，异常退出不能按端口或名称猜测归属。
 
 ### 扩展专项
 
@@ -57,13 +59,13 @@ python3 -B scripts/batch2_experiment.py "$BASE/experiment"
 
 ### 流窗口与网关
 
-单独使用空闲的本机 Docker 环境。22 用两个 Kafka 分区、2,000 条点击和 54 条重复事件校验窗口、绝对过期时间和空窗清理。08 必须先打包网关，独占本机启动的进程，每 500 毫秒计划一个新用户，连续 600 次，最多 16 个在途。用例失败仍要核对已落盘的账，不补发缺位。仅测固定冷用户流量，未覆盖完整混合负载与超载。
+单独使用空闲的本机 Docker 环境。22 用两个 Kafka 分区、2,000 条点击和 54 条重复事件校验窗口、绝对过期时间和空窗清理。08 必须先打包网关，独占本机启动的进程，每 500 毫秒计划一个新用户，连续 600 次，最多 16 个在途。用例失败仍要核对已落盘的账，不补发缺位。仅测固定冷用户流量，未覆盖完整混合负载与超载。对照轮另加 `-Drecsys.recall.cache-budget.share-hot=true`，输出改用新文件。保留两轮结果和各自后台负载，禁止据此单独归因。
 
 ```bash
 mvn -o -B -pl recsys-streaming -am test -Dsurefire.failIfNoSpecifiedTests=false \
   -Dtest=FeatureRecoveryTest#twoPartitionsMatchFrozenWindowAndClearAllUsers
 mvn -o -B -pl recsys-rec-engine -am test -Dsurefire.failIfNoSpecifiedTests=false \
-  -Dtest=RecallGatewayProbe#compare -Dprobe.initialize=true \
+  -Dtest=RecallGatewayProbe#compare -Dprobe.initialize=true -Drecsys.behavior.seen-source=db \
   -Dprobe.gateway="$PWD/recsys-gateway/target/recsys-gateway-1.0.0-SNAPSHOT.jar" \
   -Dbatch2.gateway="$BASE/window.json"
 python3 -B scripts/check_isolated_feed_load.py "$BASE/window.json"
@@ -76,6 +78,32 @@ python3 -B scripts/check_isolated_feed_load.py "$BASE/window.json"
 - pool 使用字符串 queryId、familyId、snapshot、group，布尔 positive 和 grades（许可物品号字符串到 0～3 的映射）。每个正例必须有至少一个等级 ≥2 的物品。snapshot 需绑定数据、词典、模型和权限版本。
 - arms 使用相同 queryId、snapshot、排序后的字符串数组 items、非负整数微秒 us、arm（english、lexical、semantic、fusion、rerank）、status（ok、fallback、timeout、refused、error）。未实际使用目标模型的降级必须标 fallback。每个查询五臂各一行，失败保留空数组。
 - 输出全口径和实际成功子集的 NDCG、MRR、Recall（均截断到 10，相关阈值 2），同一词族整组重采样 2,000 次。少于两族不生成区间。失败不计作合法空结果。该工具只做计分，未证明输入来自真实模型或满足盲评要求。
+
+### 身份、目录、计费与实验
+
+以下为显式定向回归，检查每个点名套件的 XML，容器不可用时跳过不计通过。14 使用两套组织配置和同一合成主体，15 重建回执服务，17 由模拟授权引擎提供集合，18 使用隔离 PostgreSQL 和受控时钟，20 从旧覆盖生成首版内容后序列化还原。均未代替多服务端到端演练。
+
+```bash
+mvn -o -B -pl recsys-gateway,recsys-behavior,recsys-advertiser,recsys-ad,recsys-rec-engine -am test \
+  -Dsurefire.failIfNoSpecifiedTests=false \
+  -Dtest=GatewaySecurityConfigTest,PersonalEdgeTest,VerifiedReceiptPostgresTest,AdvertiserAuthzTest,PilotDeliveryPostgresTest,ExperimentVersionCacheTest
+```
+
+### 19 同期指标离线核对
+
+`python3 -B scripts/batch2_observation.py "$BASE/metrics.json"` 只复算完整 900 秒、15 秒等间隔的两实例累计计数。输入 instances 为两个不同实例名，release 为固定构建号，fromMs、toMs 为窗口两端，boundsMs 为递增有限正桶上界。samples 为每个实例含首尾共 61 条的数组，行字段为 instance、atMs、release、errors 和 buckets。errors 为累计错误数，buckets 为累计直方图并含末尾正无穷桶。observed 填同窗原始 requests、qps、errorRate、p95、p99，分位用毫秒。缺样、计数重置、重发、构建变化时拒绝出结论。零流量时错误率与分位必须是 null。不要传入不同时间窗的平滑速率或前端舍入值。
+
+### 13 双模式恢复快照复核
+
+`python3 -B scripts/batch2_recovery.py "$BASE/recovery.json"` 在[原快照](RECOVERY.md#item-13)基础上要求以下额外字段。仅用于离线核对，真实来源、目标审批和切换动作需另行验证。无目标时输出 withinTargets=null，工具始终返回 switchAuthorized=false。
+
+- 各模式 runId、账户、资格与事件身份分开。每计费族需有已扣、待扣转已扣、释放三类。ledger 行附事件原始字节的 sha256。每模式 copies 逐份记录 event、stage（outboxPublished、inbox、projection）、copy（物理副本字符串编号）及实际 sha256。
+- 每域 expected 与 restored 是独立提取的全量行，字段为 mode、key、fields。fields 为非空对象。按模式、业务键排序，JSON 键排序、UTF-8、紧凑编码、不转义中文，核对两端摘要。
+- 每域 journal 需有独立、有序的提交记录。seq 从 1 连续编号，另含 mode、commitId、atMs 和回放前 recoverable 布尔值。首个缺口后停止推进连续水位，首条即缺且无已知恢复点时拒绝。独立复核联合及各模式 RPO，单模式超标不能通过。
+
+```bash
+(cd scripts && python3 -B -m unittest test_batch2 test_batch2_search test_batch2_observation test_batch2_recovery test_recovery_evidence test_isolated_feed_load test_cvr_rollout test_local_authz)
+```
 
 <a id="bootstrap"></a>
 ## W0 的第一笔提交
@@ -114,7 +142,7 @@ mvn -B -pl "$MODULES" -am test -Dsurefire.failIfNoSpecifiedTests=false "-Dtest=$
 
 ### 拟增命令契约
 
-以下为**待实现接口**，不属于当前仓库命令。`ROOT` 指向受限工作目录，`PLAN` 是本轮冻结输入文件。`check` 只检查工具、文件和本地 Docker 上下文，`run` 在通过预检后创建独占资源，`verify` 断网读取证据。`inspect` 只查询归属与未决，`close` 做上述有条件清理。
+下方为专项目标接口。当前已有 component 和离线核验命令，见[可运行入口](#implemented)。two-org 等专项选择尚未接通。`ROOT` 指向受限工作目录，`PLAN` 是本轮冻结输入文件。`check` 只检查工具、文件和本地 Docker 上下文，`run` 在通过预检后创建独占资源，`verify` 断网读取证据。`inspect` 只查询归属与未决，`close` 做上述有条件清理。
 
 ```bash
 python3 -B scripts/batch2.py check --plan "$PLAN" --root "$ROOT"
