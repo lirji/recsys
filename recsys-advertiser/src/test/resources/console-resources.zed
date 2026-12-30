@@ -76,3 +76,18 @@ definition ad_operations {
     relation grant_finance_review: user
     permission finance_review = grant_finance_review
 }
+
+definition registry {
+    relation grant_view: user
+    permission view = grant_view
+    relation grant_validate: user
+    permission validate = grant_validate
+    relation grant_approve: user
+    permission approve = grant_approve
+    relation grant_promote: user
+    permission promote = grant_promote
+    relation grant_rollback: user
+    permission rollback = grant_rollback
+    relation grant_retire: user
+    permission retire = grant_retire
+}

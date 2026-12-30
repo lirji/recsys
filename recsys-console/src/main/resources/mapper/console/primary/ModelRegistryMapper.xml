@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.recsys.console.persistence.mapper.primary.ModelRegistryMapper">
+    <sql id="entry">
+        SELECT resource,version,strategy,target,state,revision,
+          encode(sha256(convert_to(manifest,'UTF8')),'hex') AS digest,manifest,validator,reviewer,approval,previous,
+          proof,encode(sha256(convert_to(proof,'UTF8')),'hex') AS policy_ref,
+          coalesce(NOT revoked AND expires_at>clock_timestamp(),false) AS fresh
+        FROM ml_version LEFT JOIN ml_evidence USING(scope,kind,resource,version)
+    </sql>
+    <select id="list" resultType="com.recsys.console.persistence.mapper.primary.ModelRegistryMapper$Entry">
+        <include refid="entry"/> WHERE scope=#{scope} AND kind=#{kind}
+        AND (resource||'/'||version) COLLATE "C" > #{cursor}
+        <if test="state != null">AND state=#{state}</if>
+        <if test="version != null">AND version=#{version}</if>
+        ORDER BY (resource||'/'||version) COLLATE "C" LIMIT 26
+    </select>
+    <select id="read" resultType="com.recsys.console.persistence.mapper.primary.ModelRegistryMapper$Entry">
+        <include refid="entry"/> WHERE scope=#{scope} AND kind=#{kind} AND resource=#{resource} AND version=#{version}
+    </select>
+    <select id="lane" resultType="com.recsys.console.persistence.mapper.primary.ModelRegistryMapper$Entry">
+        <include refid="entry"/> WHERE scope=#{key.scope} AND kind=#{key.kind}
+        AND strategy=#{strategy} AND target=#{target} AND state IN ('ACTIVE','SHADOW','CANARY','BACKFILLED','COMPARED')
+    </select>
+    <select id="lockScope" resultType="boolean" flushCache="true">
+        SELECT true FROM pg_advisory_xact_lock(hashtextextended('registry/'||#{scope},0))
+    </select>
+    <select id="receipt" resultType="com.recsys.console.persistence.mapper.primary.ModelRegistryMapper$Receipt">
+        SELECT command_id,actor,kind,payload,state,revision FROM ml_command WHERE scope=#{scope} AND command_id=#{command}
+    </select>
+    <insert id="record">
+        INSERT INTO ml_command(scope,command_id,actor,kind,payload,state,revision)
+        VALUES(#{scope},#{receipt.commandId},#{receipt.actor},#{receipt.kind},#{receipt.payload},
+               #{receipt.state},#{receipt.revision})
+    </insert>
+    <update id="change">
+        UPDATE ml_version SET state=#{next},revision=revision+1,previous=#{previous},approval=#{approval},
+          validator=CASE WHEN #{next}='VALIDATED' OR #{next}='COMPARED' THEN #{actor} ELSE validator END,
+          reviewer=CASE WHEN #{next}='APPROVED' THEN #{actor} ELSE reviewer END
+        WHERE scope=#{key.scope} AND kind=#{key.kind} AND resource=#{key.resource}
+          AND version=#{key.version} AND revision=#{revision}
+        <if test="policyRef != null">
+          AND EXISTS (SELECT 1 FROM ml_evidence WHERE scope=#{key.scope} AND kind=#{key.kind}
+            AND resource=#{key.resource} AND version=#{key.version} AND NOT revoked
+            AND expires_at>clock_timestamp() AND encode(sha256(convert_to(proof,'UTF8')),'hex')=#{policyRef})
+        </if>
+    </update>
+    <select id="referenced" resultType="boolean">
+        SELECT EXISTS(SELECT 1 FROM ml_version WHERE scope=#{scope} AND kind='models' AND state!='RETIRED'
+            AND manifest::jsonb->>'featureId'=#{resource} AND manifest::jsonb->>'featureVersion'=#{version})
+    </select>
+    <select id="uniqueDigest" resultType="boolean">
+        SELECT count(*)=1 FROM ml_version WHERE scope=#{key.scope} AND kind=#{key.kind}
+         AND strategy=#{strategy} AND target=#{target} AND encode(sha256(convert_to(manifest,'UTF8')),'hex')=#{digest}
+    </select>
+</mapper>

@@ -1,3 +1,4 @@
+import { features } from '../config/features';
 import { personalEnabled, personalSearch } from '../config/personal';
 
 // 轻量导航 holder(类比 notify.ts):让「非 React」模块(client.ts 的 401 拦截器)能触发跳转到登录页。
@@ -64,6 +65,10 @@ export const NAV_DESTINATIONS: NavDestination[] = [
   { path: '/observability', label: '链路观测', group: '平台运维', keywords: 'trace tempo grafana 链路追踪 可观测性 metrics', roles: ['ADMIN'] },
   { path: '/diagnosis', label: '一键诊断', group: '平台运维', keywords: 'diagnosis health check zhenduan tijian', roles: ['ADMIN'] },
   { path: '/alerts', label: '告警面板', group: '平台运维', keywords: 'alerts alarm gaojing', roles: ['ADMIN'] },
+  ...(features.registry ? [
+    { path: '/features', label: '特征管理', group: '平台运维', roles: ['ADMIN'] },
+    { path: '/models', label: '模型管理', group: '平台运维', roles: ['ADMIN'] },
+  ] satisfies NavDestination[] : []),
   { path: '/ops', label: '热配置 / 作业', group: '平台运维', keywords: 'ops tuning jobs nacos redis zuoye', roles: ['ADMIN'] },
 ];
 

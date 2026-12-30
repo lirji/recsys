@@ -170,3 +170,11 @@ mvn -B -DuseFilter=true -pl recsys-advertiser,recsys-offline -am test \
   -Dtest=SimulationWorkerFlowIT,SimulationCatalogPostgresTest,AdSimulationPostgresTest,SimulationReplayTest \
   -Dsurefire.failIfNoSpecifiedTests=false
 ```
+
+### 46、47 隔离版本登记与回执
+
+仅在独占 PostgreSQL 主源执行 recsys-console 的 db/registry/V001__registry.sql。清单导入者仅有 ml_version 的 scope、kind、resource、version、strategy、target、manifest 列 INSERT。核验方独享 ml_evidence 的写权限，任何撤权或证据变更必须与命令一样先在同一事务获取 pg_advisory_xact_lock(hashtextextended('registry/'||scope,0))。控制台仅有三表 SELECT、ml_command INSERT、ml_version 的 state、revision、validator、reviewer、previous、approval 列 UPDATE。三方均不可修改已登记清单或清除历史。禁止把该角色配成表所有者。锁覆盖整范围，牺牲同一范围不同目标的并行度以串行检查跨目录引用。
+
+清单及证据按 ModelRegistryController 的 Manifest、Proof 记录反序列化，UTF-8 原文分别产生 digest、policyRef。登记前应按批准目标核对成员清单。所有阶段均须有独立执行方提供的实际证据、当前修订、前序生效摘要、非空样本和零差异。禁止把样例或自报成功当作真实环境的测量。成员必须逐一匹配，不允许重复、漏报、错版或缺少容量、时延与推理确认。部分失败保留上次核对阶段并阻断写入，未增加隐式状态变更。模型引用需与当前有效特征及其顺序、依赖和消费者完全一致。校验与批准分人，批准号后续固定。替换前版时原记录保留为 STANDBY，回切仅接受直接前版和新证据，旧特征仍被引用时不能退役。不回收文件。
+
+服务端 recsys.console.registry.enabled、commands 与前端 registry、registry-writes 均默认关闭。registry 资源按部署及 models、features 整类授权，使用 view、validate、approve、promote、rollback、retire。入口为 /models、/features，命令 PUT 与回执 GET 使用 /api/console/model-commands/{uuid} 或 feature-commands。scopeRef 固定为策略/目标。关闭写开关保留回查。ModelRegistryPostgresTest 与独占 SpiceDB 核验接口和权限，浏览器使用受控 HTTP。没有部署执行器写权限，也没有真实签发端或线上流量验证。

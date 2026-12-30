@@ -10,6 +10,8 @@ export function consoleFeatures(keys = '', build = '', rate = '') {
     personalSearch: has('personal') && has('personal-search'),
     personalSuggestions: has('personal') && has('personal-search') && has('personal-suggestions'),
     personalImages: has('personal') && has('personal-search') && has('personal-images'),
+    registry: has('registry'),
+    registryWrites: has('registry') && has('registry-writes'),
     readiness: has('readiness'),
     jobRuns: has('job-runs'),
     jobCommands: has('job-runs') && has('job-commands'),

@@ -1,3 +1,4 @@
+import { features } from './config/features';
 import { lazyPage } from './utils/lazyPage';
 import { Suspense, useEffect, type ReactNode } from 'react';
 import { Spin } from 'antd';
@@ -32,6 +33,7 @@ const ExperimentConsole = lazyPage(() => import('./pages/online/ExperimentConsol
 const BucketBoard = lazyPage(() => import('./pages/experiment/BucketBoard'));
 const ColdStartInterests = lazyPage(() => import('./pages/online/ColdStartInterests'));
 const AdvertiserList = lazyPage(() => import('./pages/adv/AdvertiserList'));
+const Registry = lazyPage(() => import('./pages/ml/Registry'));
 const Operations = lazyPage(() => import('./pages/adv/pilot/Operations'));
 const AdvertiserDetail = lazyPage(() => import('./pages/adv/AdvertiserDetail'));
 const AdList = lazyPage(() => import('./pages/adv/AdList'));
@@ -92,6 +94,10 @@ export default function AppRoutes() {
         <Route path="/diagnosis" element={<RequireRole roles={['ADMIN']}><Diagnosis /></RequireRole>} />
         <Route path="/alerts" element={<RequireRole roles={['ADMIN']}><AlertsPanel /></RequireRole>} />
         <Route path="/ops/runs/:runId" element={<RequireRole roles={['ADMIN']}><JobDetail /></RequireRole>} />
+        {features.registry && (['features', 'models'] as const).flatMap(kind =>
+          ['/' + kind, '/' + kind + '/:id/versions/:version'].map(path =>
+            <Route key={path} path={path} element={<RequireRole roles={['ADMIN']}><Registry kind={kind} /></RequireRole>} />
+          ))}
         <Route path="/ops" element={<RequireRole roles={['ADMIN']}><OpsConsole /></RequireRole>} />
 
         <Route path="/recommend" element={<RecommendConsole />} />
