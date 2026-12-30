@@ -176,8 +176,11 @@ class RecallResourceTest {
 
     /** 双路异常不能伪装成空目录；合法空集、其他路有结果和未开启策略仍按原约定。 */
     @Test void feedRejectsOnlyWhenBothFallbacksFail() throws Exception {
-        // 测试夹具的快池只有一线程一队列，分开两路以免本例误测到第三路排队拒绝。
-        properties.getParallel().setSlowChannels("COLD");
+        // 仅本例一次提交三路，使用独立三槽队列；过载实验仍使用原单槽夹具。
+        execution.close();
+        properties.getParallel().setFastQueueCapacity(3);
+        execution = new RecallExecution(properties, meters);
+        ready(execution.fast);
         var unavailable=service(List.of(channel(RecallChannel.HOT,c->null),channel(RecallChannel.COLD,c->null),
                 channel(RecallChannel.TAG,c->List.of())),UNUSED_SEEDS);
         assertTrue(unavailable.recall(new RecallContext(901,3,"feed")).isEmpty());
