@@ -16,6 +16,7 @@
   "08": [
     "ColdCatalogInitializationTest",
     "SharedHotReadTest",
+    "TimedHotRefreshTest",
     "HotReadFailureTest"
   ],
   "10": [

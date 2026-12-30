@@ -31,7 +31,7 @@ public class RecallProperties {
         private long snapshotTtlMs = 1000;
         // 仅合并热门读取时启用。0 保持到期后按需回源，不改变快照有效期。
         private long refreshAheadMs;
-        /** 仅给实际访问过的快照安排一次延时刷新，默认仍由下一次访问触发。 */
+        /** 为活跃热榜安排有界的延时刷新，默认仍由下一次访问触发。 */
         private boolean timedRefresh;
         public boolean isTimedRefresh() { return timedRefresh; }
         public void setTimedRefresh(boolean value) { timedRefresh = value; }

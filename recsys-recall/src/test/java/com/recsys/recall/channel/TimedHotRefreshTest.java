@@ -80,4 +80,44 @@ class TimedHotRefreshTest {
             assertEquals(1,calls.get());
         } finally { meters.close(); }
     }
+
+    /** 活跃时请求可能紧邻定时任务。即使下一次访问迟到，也要在有效期内再刷新一代。 */
+    @Test void activeDemandBridgesMissedTurnThenDrains() throws Exception {
+        var config=new RecallProperties().getCacheBudget();
+        config.setShareHot(true);
+        config.setTimedRefresh(true);
+        config.setRefreshAheadMs(500);
+        var calls=new AtomicInteger();
+        var rows=List.of(new RecallItem(1L,1,RecallChannel.HOT));
+        var meters=new SimpleMeterRegistry();
+        java.util.function.Supplier<List<RecallItem>> load=()->{ calls.incrementAndGet(); return rows; };
+        try(var budget=new HotReadBudget(config,meters)) {
+            assertEquals(rows,budget.shared(5,List::of,load,deadline()));
+            Thread.sleep(250);
+            assertEquals(rows,budget.shared(5,List::of,load,deadline()));
+            Thread.sleep(1400);
+            assertEquals(3,calls.get(),"两次访问后最多补两代，且必须停止");
+            assertEquals(rows,budget.shared(5,List::of,List::of,deadline()));
+        } finally { meters.close(); }
+    }
+
+    /** 命中恰好先于唤醒时，第一份额度立刻消耗。两次 400ms 间隔覆盖不了整个活跃周期。 */
+    @Test void nearAlarmHitRetainsCoverageForAnActiveTtl() throws Exception {
+        var config=new RecallProperties().getCacheBudget();
+        config.setShareHot(true);
+        config.setTimedRefresh(true);
+        config.setRefreshAheadMs(600);
+        var loads=new AtomicInteger();
+        var rows=List.of(new RecallItem(2L,1,RecallChannel.HOT));
+        var meters=new SimpleMeterRegistry();
+        java.util.function.Supplier<List<RecallItem>> load=()->{ loads.incrementAndGet(); return rows; };
+        try(var budget=new HotReadBudget(config,meters)) {
+            assertEquals(rows,budget.shared(5,List::of,load,deadline()));
+            Thread.sleep(300);
+            assertEquals(rows,budget.shared(5,List::of,load,deadline()));
+            Thread.sleep(1650);
+            assertEquals(4,loads.get());
+            assertEquals(rows,budget.shared(5,List::of,List::of,deadline()));
+        } finally { meters.close(); }
+    }
 }

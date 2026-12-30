@@ -25,6 +25,9 @@ final class HotReadBudget implements AutoCloseable {
     private final ScheduledThreadPoolExecutor timer;
     private ScheduledFuture<?> alarm;
     private Snapshot armed;
+    // 只在 lock 内更新。首次穿透仅给一次提前量，持续命中时最多允许三次唤醒，绝不累加。
+    private int refreshCredits;
+    private final int activeCredits;
     private volatile boolean closed;
     private final AtomicReference<Batch> batch=new AtomicReference<>();
     private record Batch(int limit,CompletableFuture<List<RecallItem>> done) {}
@@ -38,6 +41,9 @@ final class HotReadBudget implements AutoCloseable {
             throw new IllegalArgumentException(ErrorCode.VALIDATION_FAILED.displayMessage());
         if (config.isTimedRefresh() && (!config.isShareHot() || config.getRefreshAheadMs() == 0))
             throw new IllegalArgumentException(ErrorCode.VALIDATION_FAILED.displayMessage());
+        // 按一份 TTL 内的刷新周期数给活跃读分配额度。临近唤醒的命中可能立即消耗一次。
+        long interval = config.getSnapshotTtlMs() - config.getRefreshAheadMs();
+        activeCredits = (int) Math.min(3L, Math.ceilDiv(config.getSnapshotTtlMs(), interval));
         timer = config.isTimedRefresh() ? new ScheduledThreadPoolExecutor(1,
                 Thread.ofPlatform().daemon().inheritInheritableThreadLocals(false).name("hot-refresh").factory()) : null;
         if (timer != null) timer.setRemoveOnCancelPolicy(true);
@@ -105,7 +111,10 @@ final class HotReadBudget implements AutoCloseable {
             try {
                 redisPool.execute(task);
                 var result = task.get(remaining(deadline,config.getRedisWaitMs()), TimeUnit.NANOSECONDS);
-                if (!result.isEmpty()) return result;
+                if (!result.isEmpty()) {
+                    if (timer != null) synchronized (lock) { refreshCredits = 0; }
+                    return result;
+                }
             } catch (InterruptedException interrupted) {
                 task.cancel(true); Thread.currentThread().interrupt(); count("interrupted"); return List.of();
             } catch (ExecutionException | TimeoutException | RejectedExecutionException failure) {
@@ -126,8 +135,7 @@ final class HotReadBudget implements AutoCloseable {
         Snapshot cached = snapshot;
         long lead = deadline != Long.MAX_VALUE && config.isShareHot()
                 ? TimeUnit.MILLISECONDS.toNanos(config.getRefreshAheadMs()) : 0;
-        if (cached != null && cached.limit == limit && cached.validUntil - System.nanoTime() > lead) {
-            if (timer != null && lead > 0) arm(cached, database);
+        if (timer == null && cached != null && cached.limit == limit && cached.validUntil - System.nanoTime() > lead) {
             count("snapshot_hit");
             return cached.items;
         }
@@ -138,6 +146,11 @@ final class HotReadBudget implements AutoCloseable {
             long remaining = cached != null && cached.limit == limit ? cached.validUntil - System.nanoTime() : 0;
             boolean hit = remaining > 0;
             current = pending;
+            if (timer != null && lead > 0) {
+                // 到达召回的间隔还包含前序处理。按周期重置额度，不延长任一快照。
+                refreshCredits = hit ? activeCredits : 1;
+                if (remaining > lead) arm(cached, database);
+            }
             if (hit) {
                 count("snapshot_hit");
                 if (remaining > lead || attempted == cached || current != null) return cached.items;
@@ -188,11 +201,11 @@ final class HotReadBudget implements AutoCloseable {
                 if (!requested && timer != null) count("refresh_failed");
                 throw error;
             }
-            // 空目录不能阻挡后续复灌。定时触发的查询不自我续订，停流后自然停止。
+            // 空目录不能阻挡后续复灌。后台查询只能消耗现有额度，不能给自己补充额度。
             var loaded = rows.isEmpty() ? null : new Snapshot(limit,
                     System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(config.getSnapshotTtlMs()), rows);
             snapshot = loaded;
-            if (requested && timer != null && loaded != null) arm(loaded, database);
+            if (timer != null && loaded != null) arm(loaded, database);
             return rows;
         }, () -> { synchronized (lock) { if (pending == reference.get()) pending = null; } });
         reference.set(task);
@@ -205,14 +218,16 @@ final class HotReadBudget implements AutoCloseable {
     /** 仅保留当前代的一次唤醒。与请求触发共用 attempted，迟到或已换代时不再回源。 */
     private void arm(Snapshot target, Supplier<List<RecallItem>> database) {
         synchronized (lock) {
-            if (closed || target != snapshot || armed == target || attempted == target) return;
+            if (closed || refreshCredits == 0 || target != snapshot || armed == target || attempted == target) return;
             if (alarm != null) alarm.cancel(false);
             armed = target;
             long delay = target.validUntil - System.nanoTime() - TimeUnit.MILLISECONDS.toNanos(config.getRefreshAheadMs());
             alarm = timer.schedule(() -> {
                 synchronized (lock) {
-                    if (closed || snapshot != target || attempted == target || pending != null
+                    if (armed == target) armed = null;
+                    if (closed || refreshCredits == 0 || snapshot != target || attempted == target || pending != null
                             || System.nanoTime() >= target.validUntil) return;
+                    refreshCredits--;
                     attempted = target;
                     count("timed_refresh");
                     try { submitLoad(target.limit, database, target.validUntil, false); }
