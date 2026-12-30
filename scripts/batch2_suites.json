@@ -71,6 +71,7 @@
     "SeenRecoveryKafkaRedisTest"
   ],
   "17": [
+    "AdvertiserAuthzTest",
     "CatalogApplicationTest",
     "CatalogPhysicalTransactionTest",
     "CatalogWireKafkaTest",
