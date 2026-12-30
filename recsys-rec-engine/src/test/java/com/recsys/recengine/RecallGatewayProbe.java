@@ -122,7 +122,7 @@ class RecallGatewayProbe extends RecommendIntegrationTest {
         return page;
     }
 
-    record Sample(int seq,long planUs,long sentUs,long endUs,String status,int items,int distinct,int newExposures) {}
+    record Sample(int seq,long planUs,long sentUs,long endUs,String status,int httpCode,int items,int distinct,int newExposures) {}
 
     /** 正式窗只请求当前进程创建的回环网关。错主体、重复曝光和未知返回都不得缩小分母。 */
     private void measure(Process edge,HttpClient client,int target,Path output,HashSet<String> issued) throws Exception {
@@ -139,7 +139,7 @@ class RecallGatewayProbe extends RecommendIntegrationTest {
                 assertTrue(edge.isAlive());
                 if(!permits.tryAcquire()) {
                     calls.add(java.util.concurrent.CompletableFuture.completedFuture(
-                            new Sample(seq,due,-1,(System.nanoTime()-start)/1000,"notSent",0,0,0)));
+                            new Sample(seq,due,-1,(System.nanoTime()-start)/1000,"notSent",0,0,0,0)));
                     continue;
                 }
                 calls.add(workers.submit(()->{
@@ -148,27 +148,30 @@ class RecallGatewayProbe extends RecommendIntegrationTest {
                             "/api/recommend?userId="+user+"&size=3")).timeout(Duration.ofSeconds(10)).GET().build();
                     long sent=(System.nanoTime()-start)/1000;
                     String status="error";
-                    int size=0,unique=0,fresh=0;
+                    int code=0,size=0,unique=0,fresh=0;
                     try {
                         var response=client.send(req,HttpResponse.BodyHandlers.ofByteArray());
-                        if(response.statusCode()==200) {
+                        code=response.statusCode();
+                        if(code==200) {
                             var page=objectMapper.readValue(response.body(),RecommendResponse.class);
+                            if(page==null || page.items()==null) throw new java.io.IOException("invalid page");
                             assertEquals(user,page.userId());
                             size=page.items().size();
                             unique=(int)page.items().stream().map(x->x.itemId()).distinct().count();
                             synchronized(issued) {
                                 for(var item:page.items()) if(item.exposureId()!=null && issued.add(item.exposureId())) fresh++;
                             }
-                            if(size==3 && unique==3 && fresh==3) status="success";
-                        } else if(response.statusCode()==429 || response.statusCode()==503) status="refused";
+                            status=size==0?"empty":size!=3?"wrongSize":unique!=3?"duplicate":
+                                    fresh!=3?"exposure":"success";
+                        } else status=code==429 || code==503?"refused":"httpError";
                     } catch(java.net.http.HttpTimeoutException timeout) {
                         status="timeout";
                     } catch(java.io.IOException failed) {
-                        status="error";
+                        status=code==200?"malformed":"transport";
                     } finally {
                         permits.release();
                     }
-                    return new Sample(seq,due,sent,(System.nanoTime()-start)/1000,status,size,unique,fresh);
+                    return new Sample(seq,due,sent,(System.nanoTime()-start)/1000,status,code,size,unique,fresh);
                 }));
             }
             var rows=new java.util.ArrayList<Sample>();
