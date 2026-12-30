@@ -2,6 +2,7 @@
 """本机部署检查。Compose 展开值和容器环境只在内存中比较。"""
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -9,6 +10,7 @@ import socket
 import subprocess
 import sys
 import time
+from pathlib import Path
 from urllib.parse import urlencode
 from urllib.request import urlopen
 
@@ -77,6 +79,39 @@ def configs(args):
         "网络不一致",
     )
     return a, b
+
+
+def check_recall_bundle(service):
+    """仅校验显式发布的只读召回目录，避免进程存活却因缺文件降级。"""
+    env = service["environment"]
+    if env.get("RECSYS_RECALL_BUNDLE_ENABLED") != "true":
+        return
+    target = env.get("RECSYS_RECALL_BUNDLE_DIRECTORY")
+    binds = [
+        v for v in service.get("volumes", [])
+        if v.get("target") == target and v["type"] == "bind" and v.get("read_only")
+    ]
+    require(len(binds) == 1, "召回目录必须只读挂载")
+    root = Path(binds[0]["source"])
+    require(root.is_dir() and not root.is_symlink(), "召回目录不可用")
+
+    def verified(name, expected, size):
+        path = root / name
+        require(
+            not path.is_symlink() and path.is_file() and 0 < path.stat().st_size <= size,
+            "召回文件不可用 " + name,
+        )
+        raw = path.read_bytes()
+        require(hashlib.sha256(raw).hexdigest() == expected, "召回文件摘要不符 " + name)
+        return raw
+
+    data = json.loads(verified("manifest.json", env.get("RECSYS_RECALL_BUNDLE_SHA256"), 32768))
+    require(data.get("host") == "rec-engine" and data.get("schemaVersion") == 1, "召回清单不匹配")
+    for name in (
+        "user_tower.onnx", "tower_schema.json", "mind_user.onnx", "mind_schema.json",
+        "mind_item_vocab.csv", "tiger.onnx", "tiger_schema.json", "lightgcn_schema.json",
+    ):
+        verified(name, data["files"].get(name), 65536 if name.endswith(".json") else 64 << 20)
 
 
 def switches(services):
@@ -153,6 +188,7 @@ def switches(services):
             and engine.get("RECSYS_EXPERIMENT_VERSIONS_BOOTSTRAP") != "true",
             "实验写入依赖不完整",
         )
+    check_recall_bundle(services["rec-engine"])
     mode = engine.get("AD_SERVING_MODE", "grpc")
     require(mode in {"grpc", "in-process"}, "未知广告宿主模式")
     for name in ("rec-engine", "ad-serving"):
@@ -395,6 +431,18 @@ def inspect_stack(app, infra, stage):
             if core or name == "console":
                 continue
             env = container_env(c["Config"]["Env"])
+            if name == "rec-engine":
+                wanted = spec["environment"]
+                key = "RECSYS_RECALL_BUNDLE_ENABLED"
+                require(env.get(key, "false") == wanted.get(key, "false"), "召回发布开关漂移")
+                if wanted.get(key) == "true":
+                    target = wanted["RECSYS_RECALL_BUNDLE_DIRECTORY"]
+                    require(
+                        any(m["Destination"] == target and not m["RW"] for m in c["Mounts"]),
+                        "运行中的召回目录未只读挂载",
+                    )
+                    actual = docker("exec", cname, "sha256sum", target + "/manifest.json")
+                    require(actual.split()[0] == wanted["RECSYS_RECALL_BUNDLE_SHA256"], "运行中的召回清单漂移")
             require(
                 env.get("JAVA_OPTS") == spec["environment"].get("JAVA_OPTS"),
                 name + " JVM 参数漂移",
@@ -417,6 +465,8 @@ def inspect_stack(app, infra, stage):
                         "AD_SERVING_MODE",
                         "RECSYS_RANK_EVIDENCE",
                         "RECSYS_RECALL_INITIALIZECATALOG",
+                        "RECSYS_RECALL_BUNDLE_",
+                        "DERIVED_PG_",
                         "NACOS_GROUP",
                         "NACOS_NAMESPACE",
                     )

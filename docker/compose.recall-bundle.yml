@@ -1,0 +1,23 @@
+# 接入已发布的学习型召回索引。内容向量提供方、登录模式和实验分流由原部署决定。
+services:
+  rec-engine:
+    environment:
+      DERIVED_PG_DB: "${DERIVED_PG_DB:?missing published database}"
+      DERIVED_PG_USER: "${DERIVED_PG_USER:?missing read-only user}"
+      DERIVED_PG_PASSWORD_FILE: /run/secrets/recsys-derived-password
+      RECSYS_RECALL_BUNDLE_ENABLED: "true"
+      RECSYS_RECALL_BUNDLE_DIRECTORY: /opt/recsys/recall
+      RECSYS_RECALL_BUNDLE_SHA256: "${RECALL_BUNDLE_SHA256:?missing recall digest}"
+    volumes:
+      - type: bind
+        source: "${RECALL_BUNDLE_DIR:?missing immutable recall directory}"
+        target: /opt/recsys/recall
+        read_only: true
+        bind:
+          create_host_path: false
+    secrets:
+      - recsys-derived-password
+
+secrets:
+  recsys-derived-password:
+    file: "${DERIVED_PG_PASSWORD_FILE:?missing reader password file}"

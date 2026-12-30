@@ -1,6 +1,9 @@
 """验证错误配置在启动容器前被拒绝。"""
 
+import hashlib
+import json
 import runpy
+import tempfile
 import socket
 import unittest
 from pathlib import Path
@@ -92,6 +95,36 @@ class DeploymentTest(unittest.TestCase):
         engine["AD_SERVING_MODE"] = "in-process"
         with self.assertRaisesRegex(Rejected, "摘要"):
             check(self.services)
+
+    def test_recall_bundle_requires_immutable_matching_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            names = ("user_tower.onnx", "tower_schema.json", "mind_user.onnx", "mind_schema.json",
+                     "mind_item_vocab.csv", "tiger.onnx", "tiger_schema.json", "lightgcn_schema.json")
+            for name in names:
+                (root / name).write_bytes(b"content")
+            manifest = json.dumps({
+                "host": "rec-engine", "schemaVersion": 1,
+                "files": {n: hashlib.sha256(b"content").hexdigest() for n in names},
+            }).encode()
+            (root / "manifest.json").write_bytes(manifest)
+            engine = self.services["rec-engine"]
+            engine["environment"].update(
+                RECSYS_RECALL_BUNDLE_ENABLED="true", RECSYS_RECALL_BUNDLE_DIRECTORY="/recall",
+                RECSYS_RECALL_BUNDLE_SHA256=hashlib.sha256(manifest).hexdigest(),
+            )
+            bind = dict(type="bind", source=directory, target="/recall")
+            engine["volumes"] = [bind]
+            with self.assertRaisesRegex(Rejected, "只读"):
+                check(self.services)
+            bind["read_only"] = True
+            check(self.services)
+            (root / "tiger.onnx").write_bytes(b"other")
+            with self.assertRaisesRegex(Rejected, "摘要不符"):
+                check(self.services)
+            (root / "tiger.onnx").unlink()
+            with self.assertRaisesRegex(Rejected, "不可用"):
+                check(self.services)
 
     def test_optional_environment(self):
         self.assertEqual(

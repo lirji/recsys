@@ -10,6 +10,9 @@ import org.springframework.core.env.Environment;
 import org.springframework.jdbc.datasource.SimpleDriverDataSource;
 
 import javax.sql.DataSource;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 
 /**
  * 宿主四路数据源的所有权与连接设置集中于此，Mapper工厂复用实际DataSource对象。
@@ -87,12 +90,42 @@ public class AdShardingConfig {
         String db = env("DERIVED_PG_DB", env("PG_DB", "recsys"));
         HikariDataSource ds = new HikariDataSource();
         ds.setJdbcUrl(pgUrl(env("PG_HOST", "localhost"), env("PG_PORT", "5432"), db));
-        ds.setUsername(env("PG_USER", "recsys"));
-        ds.setPassword(env("PG_PASSWORD", "recsys"));
+        // 只读发布使用独立凭据。任一参数已配置时，禁止缺件后退回业务库账号。
+        String reader = environment.getProperty("DERIVED_PG_USER");
+        String file = environment.getProperty("DERIVED_PG_PASSWORD_FILE");
+        if (reader == null && file == null) {
+            ds.setUsername(env("PG_USER", "recsys"));
+            ds.setPassword(env("PG_PASSWORD", "recsys"));
+        } else {
+            if (reader == null || reader.isBlank() || file == null || file.isBlank()
+                    || env("DERIVED_PG_DB", "").isBlank()) {
+                throw new IllegalStateException("派生库只读连接配置不完整");
+            }
+            ds.setUsername(reader);
+            ds.setPassword(readerPassword(file));
+            ds.setReadOnly(true);
+        }
         ds.setDriverClassName("org.postgresql.Driver");
         ds.setConnectionInitSql(annInitSql());   // item_* pgvector ANN 检索宽度 + 服务端 statement_timeout
         ds.setMaximumPoolSize(Integer.parseInt(env("DERIVED_DB_POOL_MAX", "20")));
         return ds;
+    }
+
+    /** 只从挂载的密码文件读取单行凭据，避免凭据出现在 Compose 环境中。 */
+    private static String readerPassword(String file) {
+        Path path = Path.of(file);
+        try {
+            if (!path.isAbsolute() || !Files.isRegularFile(path) || Files.size(path) > 4096) {
+                throw new IllegalStateException("派生库密码文件无效");
+            }
+            String value = Files.readString(path).replaceFirst("\\r?\\n$", "");
+            if (value.isBlank() || value.contains("\n") || value.contains("\r")) {
+                throw new IllegalStateException("派生库密码文件内容无效");
+            }
+            return value;
+        } catch (IOException ex) {
+            throw new IllegalStateException("派生库密码文件不可读", ex);
+        }
     }
 
     /**

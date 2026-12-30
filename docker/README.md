@@ -63,3 +63,12 @@ scripts/dev-local.sh infra-stop  # 只停 recsys 基础设施，保留数据卷
 ## 与 k8s 的关系
 
 `deploy/k8s/` 是生产部署模板(kustomize),复用同一个 `docker/Dockerfile` 构建的镜像。CI 见 `.github/workflows/release.yml`(打 tag 时用 `docker/Dockerfile` 为每个 app 构镜像推 GHCR)。
+
+## 接入已发布的学习型召回
+
+已有目录和行为仍从主库读取。只为推荐引擎加载双塔、MIND、TIGER 与配套图索引时，使用 [compose.recall-bundle.yml](compose.recall-bundle.yml)。该覆盖文件独立于内容向量提供方。需要同时启用 BGE 时参照 [向量和召回发布流程](../docs/plans/recsys-upgrade/SERVING.md#published-indexes)。
+
+1. 确认当前物品编号与模型所属目录一致。按上述发布流程在同一 PostgreSQL 实例的独立库执行 V001 到 V003，使用独立导入账号执行 dataset-import 和 dataset-recall。核对已发布的范围、数据集、清单摘要及各路条数。原有内容向量仍由派生库读取，切换前按 [派生库迁移脚本](../recsys-offline/sql/15_derived_db.sql) 准备 item_embedding 和 user_embedding 并核对原有数据。
+2. 为在线读取单设账号，只授予目标库连接、相应 schema 使用权和两张内容向量表、training_v1.recall_release 及五张 recall 索引表的 SELECT。密码使用独立的单行文件，确保容器内 UID 1001 可读。模型目录只放 manifest.json、三份 ONNX、四份 schema 和 mind_item_vocab.csv，禁止挂载训练原始数据。
+3. 在本机 scripts/dev-local.env 中配置 RECSYS_COMPOSE_OVERRIDE 指向本目录 compose.recall-bundle.yml 的绝对路径。设置 DERIVED_PG_DB、DERIVED_PG_USER、DERIVED_PG_PASSWORD_FILE、RECALL_BUNDLE_DIR、RECALL_BUNDLE_SHA256。两个文件系统路径均使用绝对路径，摘要须固定到已核对的发布记录。密码文件置于仓库外。切换前保留原配置和镜像。
+4. 先执行 `bash scripts/dev-local.sh check preflight`。确认镜像包含独立只读账号支持后，用 `bash scripts/dev-local.sh up --no-build --no-deps rec-engine` 切换，执行 `bash scripts/dev-local.sh check live`。检查引擎日志中三路模型加载成功，再对有正反馈历史的请求核对各通道实际返回。回退时恢复上一组配置、目录和镜像，重建推荐引擎并复验，保留原库与新库。
