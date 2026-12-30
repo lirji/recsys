@@ -68,6 +68,8 @@ public final class ReleaseAuditJob implements OfflineJob {
         var audit = ReleaseAuditPlan.read(directory,id);
         require(audit.scope().equals(scope) && Set.of("REGISTER","VALIDATE","RUN","RESUME","CANCEL").contains(action)
                 && (Set.of("RESUME","CANCEL").contains(action) ? version>0 : version==0));
+        if (audit.schemaVersion()==2 && Set.of("VALIDATE","REGISTER").contains(action))
+            require(FeatureParityJob.verify(directory,audit).passed());
         JobRunService.validate(ReleaseAuditWork.STEPS);
         var log = LoggerFactory.getLogger(ReleaseAuditJob.class);
         if (action.equals("VALIDATE")) {

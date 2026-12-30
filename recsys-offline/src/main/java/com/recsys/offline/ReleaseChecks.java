@@ -132,7 +132,10 @@ final class ReleaseChecks {
                 return now+remaining;
             }
             // 逐字段复算成功后才允许以来源非空的实体计入覆盖，合法零值不会被当作缺失。
-            counts.put("PARITY/ALL",new Count(1,1));
+            if (plan.schemaVersion()==2) {
+                var result=FeatureParityJob.verify(directory,plan);
+                counts.put("PARITY/ALL",new Count(result.passed()?1:0,1));
+            } else counts.put("PARITY/ALL",new Count(1,1));
             counts.put("ITEM_NONDEFAULT/ALL",new Count(expected.items().size(),ds.movies()));
             counts.put("USER_NONDEFAULT/ALL",new Count(expected.users().size(),ds.users()));
             var idx = expected.indexes();

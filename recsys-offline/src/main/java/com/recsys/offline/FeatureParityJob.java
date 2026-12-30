@@ -14,6 +14,19 @@ public final class FeatureParityJob {
         public boolean passed() { return samples>0 && mismatches.isEmpty(); }
     }
 
+    record Golden(String scope,String datasetId,String featureRelease,String featureSha,
+                  FeatureSchema schema,List<Sample> samples) {}
+
+    /** 只接受计划按摘要锁定的同代样本。源快照可含晚到事件，决策时刻不能越过冻结截点。 */
+    static Report verify(java.nio.file.Path directory,ReleaseAuditPlan plan) throws Exception {
+        var batch=ReleaseAuditPlan.JSON.readValue(ReleaseAuditPlan.bytes(directory,plan.paritySha()),Golden.class);
+        ReleaseAuditPlan.require(plan.scope().equals(batch.scope()) && plan.datasetId().equals(batch.datasetId())
+                && plan.featureRelease().equals(batch.featureRelease()) && plan.featureSha().equals(batch.featureSha())
+                && !batch.samples().isEmpty() && batch.samples().stream().allMatch(s ->
+                    s.decisionMs()<=Math.multiplyExact(plan.cutoff(),1000L) && s.deletions().stream().allMatch(t->t>=0)));
+        return compare(batch.schema(),batch.samples());
+    }
+
     /** 按事件时间取最新值，同一事件按修订号决胜；晚到的旧事件不能越过墓碑。 */
     public static Report compare(FeatureSchema schema, Iterable<Sample> samples) {
         long count = 0;

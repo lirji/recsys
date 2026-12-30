@@ -18,7 +18,16 @@ import java.nio.file.Path;
 record ReleaseAuditPlan(int schemaVersion, String pipeline, String scope, String target, long businessWindow,
                         int revision, String policy, String datasetId, long cutoff, String featureRelease,
                         String featureSha, String observationsSha, String vectorVersion, String recallVersion,
-                        String rankSha, String runtimeSha) {
+                        String rankSha, String runtimeSha, String paritySha) {
+    /** 原版调用方没有黄金样本引用，保持原有运行键。 */
+    ReleaseAuditPlan(int schemaVersion,String pipeline,String scope,String target,long businessWindow,
+                     int revision,String policy,String datasetId,long cutoff,String featureRelease,
+                     String featureSha,String observationsSha,String vectorVersion,String recallVersion,
+                     String rankSha,String runtimeSha) {
+        this(schemaVersion,pipeline,scope,target,businessWindow,revision,policy,datasetId,cutoff,featureRelease,
+                featureSha,observationsSha,vectorVersion,recallVersion,rankSha,runtimeSha,"none");
+    }
+
     static final JsonMapper JSON = JsonMapper.builder()
             .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
@@ -30,8 +39,11 @@ record ReleaseAuditPlan(int schemaVersion, String pipeline, String scope, String
 
     static ReleaseAuditPlan read(Path directory, String id) {
         try {
-            var p = JSON.readValue(bytes(directory, id), ReleaseAuditPlan.class);
-            require(p.schemaVersion == 1 && p.pipeline.equals("RELEASE_AUDIT") && p.policy.equals(POLICY)
+            var raw = JSON.readValue(bytes(directory, id), com.fasterxml.jackson.databind.node.ObjectNode.class);
+            if (raw.path("schemaVersion").asInt()==1 && !raw.has("paritySha")) raw.put("paritySha","none");
+            var p = JSON.treeToValue(raw,ReleaseAuditPlan.class);
+            require(((p.schemaVersion==1 && "none".equals(p.paritySha)) || (p.schemaVersion==2 && sha(p.paritySha)))
+                    && p.pipeline.equals("RELEASE_AUDIT") && p.policy.equals(POLICY)
                     && p.target.matches("[a-zA-Z0-9_-]{1,48}") && p.businessWindow >= p.cutoff
                     && p.cutoff > 0 && p.revision > 0 && sha(p.datasetId) && sha(p.featureSha)
                     && FeatureRelease.parse(p.featureRelease).scope().equals(p.scope)
@@ -48,6 +60,7 @@ record ReleaseAuditPlan(int schemaVersion, String pipeline, String scope, String
     Plan key(String id) {
         String identity = String.join("|", pipeline, scope, target, policy, datasetId, Long.toString(cutoff), featureRelease,
                 featureSha, observationsSha, vectorVersion, recallVersion, rankSha, runtimeSha);
+        if (schemaVersion==2) identity+="|parity|"+paritySha;
         return new Plan(id, scope, pipeline, businessWindow, datasetId,
                 JobRunService.hash(identity.getBytes(StandardCharsets.UTF_8)), revision);
     }
