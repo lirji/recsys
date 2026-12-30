@@ -53,10 +53,42 @@ def read(path):
     return json.loads(path.read_text())
 
 
-def manifest(items, run_id, revision):
+MIND_SHA = '7f6ce7345ce8460ac27f771e4f71c2f13f10653314de112a20519c58247c817f'
+
+
+def mind_input():
+    default = PROJECT / 'recsys-recall/src/main/resources/model/mind_user.onnx'
+    model = Path(os.environ.get('BATCH2_MIND', default)).absolute()
+    require(model.is_file() and not model.is_symlink() and model.stat().st_size <= 64 << 20
+            and digest(model) == MIND_SHA, '04 缺少已冻结的 MIND 模型，请检查 BATCH2_MIND')
+    return model
+
+
+def dfm_input(pin):
+    folder = Path(os.environ.get('BATCH2_DFM', ''))
+    require(folder.is_absolute() and folder.resolve() == folder and folder.is_dir(), '11 需要独占 BATCH2_DFM 目录')
+    path = folder / 'manifest.json'
+    bundle = read(path)
+    require(bundle['mode'] == 'SYNTHETIC' and digest(path) == pin, '11 仅允许已冻结的合成 DFM')
+    require(set(bundle['files']) == {'dfm_cvr_category_vocab.json', 'dfm_cvr_schema.json',
+                                    'model_dfm_cvr.onnx'}, 'DFM 清单不完整')
+    for name, expected in bundle['files'].items():
+        file = folder / name
+        require(file.is_file() and not file.is_symlink() and file.stat().st_size < 64 << 20
+                and digest(file) == expected, 'DFM 组件不匹配')
+    return folder
+
+
+def manifest(items, run_id, revision, dfm_pin=None):
     require(set(CASES) == set(SUITES) and sum(map(len, CASES.values())) == 74, '场景目录不完整')
     require(items and items == sorted(set(items)) and set(items) <= set(SUITES), '编号不合法')
     require(str(uuid.UUID(run_id)) == run_id, '运行号不合法')
+    inputs = {}
+    if '04' in items:
+        inputs['mind'] = MIND_SHA
+    if '11' in items:
+        require(re.fullmatch('[a-f0-9]{64}', dfm_pin or ''), '提供 BATCH2_DFM_PIN 锁定合成训练清单')
+        inputs['dfm'] = dfm_pin
     required = set(s for n in items for s in SUITES[n])
     suites = {}
     for file in command('git', 'ls-files', '*/src/test/java/*.java').splitlines():
@@ -71,12 +103,14 @@ def manifest(items, run_id, revision):
         suites[path.stem] = dict(module=module, name=name.replace('/', '.'), methods=sorted(methods))
     require(set(suites) == required, '缺少测试源码')
     return dict(schema=1, runId=run_id, revision=revision, items=items, suites=suites,
-                profile='component', scenarios={n: CASES[n] for n in items}, scope='b2-' + run_id)
+                profile='component', inputs=inputs,
+                scenarios={n: CASES[n] for n in items}, scope='b2-' + run_id)
 
 
 def preflight(plan):
     require(not command('git', 'status', '--porcelain'), '工作树不干净')
-    require(plan == manifest(plan['items'], plan['runId'], command('git', 'rev-parse', 'HEAD')), '计划漂移')
+    require(plan == manifest(plan['items'], plan['runId'], command('git', 'rev-parse', 'HEAD'),
+                             plan.get('inputs', {}).get('dfm')), '计划漂移')
     for key in ('DOCKER_HOST', 'DOCKER_CONTEXT', 'TESTCONTAINERS_HOST_OVERRIDE',
                 'TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE'):
         require(not os.getenv(key), '拒绝 Docker 覆盖 ' + key)
@@ -88,6 +122,10 @@ def preflight(plan):
         for line in config.read_text().splitlines():
             if re.match(r'^\s*docker[.]host\b', line):
                 require(line.partition('=')[2].strip().replace(chr(92), '') == host, '测试端点不一致')
+    if '04' in plan['items']:
+        mind_input()
+    if '11' in plan['items']:
+        dfm_input(plan['inputs']['dfm'])
     java = command('mvn', '-v')
     require('Java version: 21.' in java, '需要 JDK 21')
     return dict(runId=plan['runId'], scope=plan['scope'], docker=command('docker', 'info', '--format', '{{.ID}}'),
@@ -148,14 +186,23 @@ def run(root, plan, resources):
         if code:
             return 1
     modules = sorted(set(s['module'] for s in plan['suites'].values()))
+    flags = []
+    if '04' in plan['items']:
+        flags.append('-Dbatch2.mind=' + str(mind_input()))
+    if '11' in plan['items']:
+        flags.append('-Ddfm.test.bundle=' + str(dfm_input(plan['inputs']['dfm'])))
     since = time.time_ns()
     code = launch(['mvn', '-o', '-B', '-fae', '-am', '-pl', ','.join(modules),
-                   '-Dsurefire.failIfNoSpecifiedTests=false', '-Dtest=' + ','.join(sorted(plan['suites'])),
+                   '-Dsurefire.failIfNoSpecifiedTests=false', '-Dtest=' + ','.join(sorted(plan['suites'])), *flags,
                    'test'], root / 'build.log', 3600)
     write(root / 'exit.json', dict(runId=plan['runId'], code=code))
     if code:
         return 1
-    methods = collect(plan, since)
+    try:
+        methods = collect(plan, since)
+    except ValueError as error:
+        write(root / 'blocked.json', dict(runId=plan['runId'], reason=str(error)))
+        raise
     require(preflight(plan) == resources, '执行期间环境改变')
     write(root / 'methods.json', dict(runId=plan['runId'], scope=plan['scope'], methods=methods))
     write(root / 'summary.json', summary(root, plan))
@@ -167,7 +214,7 @@ def summary(root, plan):
     for key in ('resources', 'intent', 'methods', 'exit'):
         row = read(root / (key + '.json'))
         require(row['runId'] == plan['runId'], '跨批次证据')
-    require(row['code'] == 0, '构建失败')
+    require(read(root / 'exit.json')['code'] == 0, '构建失败')
     record = read(root / 'methods.json')
     methods = record['methods']
     require(record['scope'] == plan['scope'] == read(root / 'resources.json')['scope'], '范围漂移')
@@ -198,8 +245,10 @@ def main():
     root = args.root.absolute()
     require(root.resolve() == root and not root.is_relative_to(PROJECT), '证据目录必须在仓库外且无链接')
     if args.action == 'init':
+        require(args.case == 'component', '该专项不可通过组件回归初始化')
         items = sorted(args.item or SUITES)
-        write(args.plan, manifest(items, root.name, command('git', 'rev-parse', 'HEAD')))
+        write(args.plan, manifest(items, root.name, command('git', 'rev-parse', 'HEAD'),
+                                  os.getenv('BATCH2_DFM_PIN')))
         return 0
     plan = read(args.plan)
     require(not args.item or sorted(args.item) == plan['items'], '选择与冻结分母不符')
@@ -214,9 +263,12 @@ def main():
                 return run(root, plan, resources)
         return 0
     require(read(root / 'plan.json') == plan, '运行计划不符')
+    require(root.name == plan['runId'], '跨目录复用')
     if args.action == 'inspect':
         print(plan['runId'], sorted(p.name for p in root.iterdir()))
         return 0
+    require(plan == manifest(plan['items'], plan['runId'], plan['revision'], plan['inputs'].get('dfm')),
+            '测试分母与源码不符')
     expected = summary(root, plan)
     require(read(root / 'summary.json') == expected, '报告不一致')
     if args.action == 'close':
