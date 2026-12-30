@@ -29,4 +29,34 @@ class SearchFusionTest {
         assertThrows(IllegalArgumentException.class,()->SearchFusion.rerank(before,2,List.of(.5)));
         assertThrows(IllegalArgumentException.class,()->SearchFusion.rerank(before,2,List.of(.5,Double.NaN)));
     }
+
+    /** 用三路原始列表独立复算生产权重，验证限额在去重后生效，精排不触碰尾段。 */
+    @Test void fullWidthFusionAndProtectedHead() {
+        var policy=new SearchFusion.Policy(60,1,.8,1,100,32);
+        var lexical=new java.util.ArrayList<Long>();
+        var semantic=new java.util.ArrayList<Long>();
+        var visual=new java.util.ArrayList<Long>();
+        for(long i=1;i<=120;i++) {
+            lexical.add(i);
+            lexical.add(i);
+            semantic.add(151-i);
+            visual.add(i+80);
+        }
+        var rows=SearchFusion.combine(policy,lexical,semantic,visual);
+        var scores=new java.util.HashMap<Long,Double>();
+        for(long id=1;id<=180;id++) {
+            double expected=(id<=100?1d/(60+id):0)+(id>=51 && id<=150?.8/(211-id):0)
+                    +(id>=81?1d/(id-20):0);
+            scores.put(id,expected);
+        }
+        var order=scores.keySet().stream().sorted(java.util.Comparator
+                .<Long>comparingDouble(scores::get).reversed().thenComparingLong(Long::longValue)).toList();
+        assertEquals(order,rows.stream().map(SearchFusion.Candidate::itemId).toList());
+        rows.forEach(row->assertEquals(scores.get(row.itemId()),row.score(),1e-12));
+        var sorted=SearchFusion.rerank(rows,32,java.util.stream.IntStream.range(0,32)
+                .mapToObj(i->i/32d).toList(),java.util.Set.of(order.get(0)));
+        assertEquals(rows.getFirst(),sorted.getFirst());
+        assertEquals(rows.subList(1,32).reversed(),sorted.subList(1,32));
+        assertEquals(rows.subList(32,180),sorted.subList(32,180));
+    }
 }
