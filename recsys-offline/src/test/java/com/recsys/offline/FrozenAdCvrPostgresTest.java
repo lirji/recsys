@@ -99,6 +99,67 @@ class FrozenAdCvrPostgresTest {
                 "--cvr-batch=2"),source);
     }
 
+    /** 10 扩容批与原有错误批共用独占库。两来源逐行对账完成后再清掉本批行。 */
+    private void largeParity(JdbcTemplate db,CvrSnapshotExportJob exporter,FrozenAdCvrSamples job,
+                             Map<String,String> checks,Path output) throws Exception {
+        List<Row> rows=new ArrayList<>();
+        for(int i=1;i<=12000;i++) {
+            int offset=i<=8000?i:i-8000;
+            Instant click=BASE.plusSeconds((i<=8000?0:864000L)+offset*60L);
+            String category=i>8000 && i%7==0?"only-valid":"group"+(i%3);
+            var feature=new Feature("v1",BASE,click,1+i%251,category,
+                    List.of(i%101/100d,i%13/12d,i%19/18d,i%23/22d,i%17/16d));
+            rows.add(new Row(i*2L,"CLICK","op"+i,(long)i,9L,click,click,feature));
+            if(i%4==0) {
+                var conversion=click.plusSeconds(1+i%3600);
+                rows.add(new Row(i*2L+1,"CONVERSION","op"+i,(long)i,9L,conversion,conversion,null));
+            }
+        }
+        rows.sort(Comparator.comparing(Row::at).thenComparingLong(Row::id));
+        var events=new ArrayList<Evidence>();
+        for(var r:rows) events.add(new Evidence(r.id(),CvrSnapshotExportJob.rowHash(r),r.visibleAt(),
+                r.feature(),2,900L+events.size()));
+        var end=BASE.plusSeconds(1728000);
+        Path first=null;
+        for(var source:AdEventSource.values()) {
+            String table=source.code();
+            db.batchUpdate("INSERT INTO "+table+"(id,event_type,request_id,user_id,ad_id,ts) VALUES (?,?,?,?,?,?)",
+                    rows,500,(ps,r)->{
+                        ps.setLong(1,r.id());
+                        ps.setString(2,r.kind());
+                        ps.setString(3,r.requestId());
+                        ps.setLong(4,r.userId());
+                        ps.setLong(5,r.adId());
+                        ps.setObject(6,LocalDateTime.ofInstant(r.at(),ZoneOffset.ofHours(8)));
+                    });
+            var window=new Window(table,"fixture","v1","+08:00",BASE,BASE.plusSeconds(864000),end,end,86400,List.of());
+            var proof=new Proof(1,"SYNTHETIC","lab",DB.getDatabaseName(),"public",end.plusSeconds(60),window,
+                    FeatureAssembler.FEATURE_ORDER,checks,List.of(new Slice(2,900,15900)),events);
+            var root=Files.createTempDirectory(dir,"large");
+            var file=Files.write(root.resolve("proof.json"),json.writeValueAsBytes(proof));
+            var clock=Clock.fixed(end.plusSeconds(10),ZoneOffset.UTC);
+            var receipt=exporter.export(root,FrozenAdCvrSamples.digest(Files.readAllBytes(file)),"fixture",clock);
+            assertEquals(15000,receipt.events());
+            for(int page:List.of(1000,5000)) {
+                Path target=root.resolve("page"+page);
+                job.generate(new DefaultApplicationArguments("--cvr-snapshot="+root.resolve("frozen/snapshot.json"),
+                        "--cvr-snapshot-sha256="+receipt.snapshotSha256(),"--cvr-output="+target,"--cvr-batch="+page),source);
+                var q=json.readTree(FrozenAdCvrSamples.quality(target));
+                assertEquals(2000,q.required("trainPositive").asInt());
+                assertEquals(6000,q.required("trainNegative").asInt());
+                assertEquals(1000,q.required("validPositive").asInt());
+                assertEquals(3000,q.required("validNegative").asInt());
+                if(first==null) first=target;
+                for(var name:List.of("samples.csv","lineage.jsonl"))
+                    assertEquals(-1,Files.mismatch(first.resolve(name),target.resolve(name)));
+            }
+            assertEquals(15000,db.update("DELETE FROM "+table+" WHERE id BETWEEN 2 AND 24001"));
+        }
+        Files.createDirectory(output);
+        for(var name:List.of("samples.csv","lineage.jsonl","manifest.json"))
+            Files.copy(first.resolve(name),output.resolve(name));
+    }
+
     @Test void sourceParityMaturityAndSnapshotBinding() throws Exception {
         var ds = new DriverManagerDataSource(DB.getJdbcUrl(), DB.getUsername(), DB.getPassword());
         var jdbc = new JdbcTemplate(ds);
@@ -119,6 +180,8 @@ class FrozenAdCvrPostgresTest {
         var mapper = new SqlSessionTemplate(SpringSqlSessions.create(ds,
                 "classpath*:mapper/offline/primary/**/*.xml")).getMapper(AdCvrInputMapper.class);
         var job = new FrozenAdCvrSamples(ds, mapper);
+        String expanded=System.getProperty("batch2.cvr");
+        if(expanded!=null) largeParity(jdbc,new CvrSnapshotExportJob(ds,mapper),job,checks,Path.of(expanded));
         var rows = List.of(row(2, 1, 3, "x", false), row(3, 2, 3, "x", true),
                 row(4, 2, 3, "x", true), row(5, 2, 3, "x", false), row(6, 3, 3, "x", false),
                 row(7, 2, 4, "x", true), row(8, 12, 4, "x", false), row(9, 91, 5, "y", true),

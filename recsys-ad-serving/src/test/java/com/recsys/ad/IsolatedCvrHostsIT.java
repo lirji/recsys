@@ -124,7 +124,8 @@ class IsolatedCvrHostsIT {
             var mvc=MockMvcBuilders.standaloneSetup(new SearchAdsController(orchestrator,mock(FeedOrchestrator.class))).build();
             var prefix=rpc?"grpc":"in-process";
             var expected=Map.<Long,Double>of();
-            // 关闭、启用、关闭各一次，独立保存各宿主的连续计数器，供发布核验脚本检查差分。
+            // 保留原单次探针，扩展组固定每个状态一百次，并逐一验证进入竞价的候选。
+            int repeats=Boolean.getBoolean("batch2.repeat")?100:1;
             for(int i=0;i<3;i++) {
                 cfg.getCvr().setEnabled(i==1);
                 if(i==1) {
@@ -132,15 +133,15 @@ class IsolatedCvrHostsIT {
                     assertEquals(2,expected.size());
                     assertTrue(expected.values().stream().allMatch(v->Double.isFinite(v) && v>=0 && v<=1));
                 }
-                mvc.perform(get("/api/search-ads").param("q","test").param("userId","42")).andExpect(status().isOk());
+                for(int j=0;j<repeats;j++) mvc.perform(get("/api/search-ads").param("q","test").param("userId","42")).andExpect(status().isOk());
                 Files.writeString(output.resolve(prefix+"-"+i+".prom"),meters.scrape(),StandardOpenOption.CREATE_NEW);
             }
-            verify(auction,times(2)).auction(eq(rows),anyMap(),eq(Map.of(1L,.2,2L,.3)),anyMap(),anyMap(),
+            verify(auction,times(2*repeats)).auction(eq(rows),anyMap(),eq(Map.of(1L,.2,2L,.3)),anyMap(),anyMap(),
                     anyMap(),any(),anyInt(),anyDouble(),any());
-            verify(auction).auction(eq(rows),anyMap(),eq(expected),anyMap(),anyMap(),anyMap(),any(),anyInt(),anyDouble(),any());
-            verify(log,times(3)).logImpressions(any(),any(),eq(42L),eq(List.of()),any());
+            verify(auction,times(repeats)).auction(eq(rows),anyMap(),eq(expected),anyMap(),anyMap(),anyMap(),any(),anyInt(),anyDouble(),any());
+            verify(log,times(3*repeats)).logImpressions(any(),any(),eq(42L),eq(List.of()),any());
             verifyNoMoreInteractions(log);
-            verify(pacing,times(3)).filterBudget(rows);
+            verify(pacing,times(3*repeats)).filterBudget(rows);
             verifyNoMoreInteractions(pacing);
             return expected;
         } finally {
