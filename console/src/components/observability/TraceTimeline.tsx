@@ -6,6 +6,7 @@ import { toApiError } from '../../api/errors';
 import type { ExposureIdentity } from '../../api/exposure';
 import ScopedPanel from '../ScopedPanel';
 import { features } from '../../config/features';
+import TraceEvidence from './TraceEvidence';
 import AssistantPanel from './AssistantPanel';
 import { ACCENTS, BRAND } from '../../theme/tokens';
 
@@ -22,7 +23,15 @@ export default function TraceTimeline({ id }: { id: string }) {
       {open && (
         <ScopedPanel>
           {(identity) => (
-            <Timeline id={id} identity={identity} onRetry={() => toggle.current?.focus()} />
+            <Timeline
+              revoke={() => {
+                setOpen(false);
+                toggle.current?.focus();
+              }}
+              id={id}
+              identity={identity}
+              onRetry={() => toggle.current?.focus()}
+            />
           )}
         </ScopedPanel>
       )}
@@ -36,10 +45,12 @@ function Timeline({
   id,
   identity,
   onRetry,
+  revoke,
 }: {
   id: string;
   identity: ExposureIdentity;
   onRetry: () => void;
+  revoke: () => void;
 }) {
   const { md } = Grid.useBreakpoint();
   const [analyzed, setAnalyzed] = useState<Awaited<ReturnType<typeof getTrace>>>();
@@ -163,7 +174,12 @@ function Timeline({
             </Button>
           </div>
           {analyzed && analyzed === query.data && !query.isFetching && (
-            <AssistantPanel trace={analyzed} />
+            <>
+              <AssistantPanel trace={analyzed} />
+              {features.traceEvidence && !warnings.length && (
+                <TraceEvidence id={id} start={rootStartMs} identity={identity} revoke={revoke} />
+              )}
+            </>
           )}
         </>
       )}

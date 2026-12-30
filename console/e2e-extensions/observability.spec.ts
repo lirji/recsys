@@ -67,7 +67,28 @@ test('完整追踪需主动查询，未留存可重试，服务端截断和并�
   await expect(drawer).toContainText('5 ms 未被直接子调用覆盖');
   await expect(drawer).toContainText('错误段 2222222222222222');
   expect(reads).toBe(4);
+  let checks = 0;
+  await page.route('**/api/console/traces/' + traceId + '/evidence', (route) =>
+    route.fulfill({
+      json: {
+        traceId,
+        rootStartMs: 1700000000000,
+        fromMs: 1699999100000,
+        toMs: 1700000000000,
+        service: 'recommendation',
+        release: { atMs: 1699999000000, version: 'v3' },
+        peakQps: 7,
+        peakErrorRate: checks++ ? 2 : 0.02,
+      },
+    }),
+  );
+  const check = drawer.getByRole('button', { name: '核对同期指标与发布记录' });
+  await check.click();
+  await expect(drawer).toContainText('错误率峰值 2%');
   await screens(page, 'assistant');
+  await check.click();
+  await expect(drawer).toContainText('同期证据不足');
+  await expect(drawer).not.toContainText('最后发布 v3');
   await drawer.getByRole('button', { name: '重新核验并分析' }).click();
   await expect(drawer).toContainText('FORBIDDEN');
   await expect(drawer).not.toContainText('单次请求分析');

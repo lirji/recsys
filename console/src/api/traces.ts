@@ -4,6 +4,7 @@ import {
   bool,
   identifier,
   integer,
+  finite,
   object,
   oneOf,
   requireData,
@@ -126,4 +127,37 @@ export async function getTrace(id: string, identity: ExposureIdentity, signal: A
     await scopedGet('/api/console/traces/' + id.toLowerCase(), identity, signal),
     id,
   );
+}
+
+/** 与当前已授权调用树绑定，不能显示其他请求或错位窗口的统计。 */
+export async function getEvidence(
+  id: string,
+  start: number,
+  identity: ExposureIdentity,
+  signal: AbortSignal,
+) {
+  if (!features.traceEvidence || !traceCandidate(id)) throw new ClientError('BAD_REQUEST');
+  const row = object(
+    await scopedGet('/api/console/traces/' + id.toLowerCase() + '/evidence', identity, signal),
+  );
+  const fromMs = timestamp(row.fromMs);
+  const release = object(row.release);
+  const atMs = timestamp(release.atMs);
+  const qps = finite(row.peakQps);
+  requireData(
+    row.traceId === id.toLowerCase() &&
+      row.rootStartMs === start &&
+      row.toMs === start &&
+      fromMs === start - 900000 &&
+      atMs < fromMs &&
+      qps > 0,
+  );
+  return {
+    fromMs,
+    atMs,
+    qps,
+    rate: finite(row.peakErrorRate, 0, 1),
+    service: oneOf(row.service, ['recommendation', 'ads']),
+    version: identifier(release.version),
+  };
 }

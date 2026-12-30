@@ -20,6 +20,7 @@ public interface ObservationMapper {
               String before, String after, String decision);
     boolean ready(String scope, String source, String resource);
     TraceIndex trace(String scope, String id);
+    List<Release> baseline(String scope, String service, long start);
     List<Release> releases(String scope, String service, long start, long end);
     Slo slo(String scope, String service, String metric, long start, long end, double coverage);
 

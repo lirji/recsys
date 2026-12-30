@@ -13,6 +13,11 @@
         SELECT start_ns,end_ns,root_id,manifest::text AS manifest FROM obs_trace
         WHERE scope=#{scope} AND trace_id=#{id} AND expires_at>clock_timestamp()
     </select>
+    <select id="baseline" resultType="com.recsys.console.persistence.mapper.primary.ObservationMapper$Release">
+        SELECT at_ms,version FROM obs_release WHERE scope=#{scope} AND service=#{service}
+        AND at_ms=(SELECT max(at_ms) FROM obs_release WHERE scope=#{scope} AND service=#{service} AND at_ms &lt; #{start})
+        LIMIT 2
+    </select>
     <select id="releases" resultType="com.recsys.console.persistence.mapper.primary.ObservationMapper$Release">
         SELECT at_ms,version FROM obs_release WHERE scope=#{scope} AND service=#{service}
         AND at_ms BETWEEN #{start} AND #{end} ORDER BY at_ms,version LIMIT 101

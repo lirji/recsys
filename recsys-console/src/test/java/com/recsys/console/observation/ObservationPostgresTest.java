@@ -93,14 +93,16 @@ class ObservationPostgresTest {
         when(access.allows(anyString(),anyString(),anyString())).thenReturn(true);
         diagnosis = mock(DiagnosisService.class);
         var options = new ObservationSettings(true,true,true,true,true,true,addr,List.of("latency"),
-                Map.of("LIMIT","限流"),Map.of("ads-p99","published_query"));
+                Map.of("LIMIT","限流"),Map.of("ads-p99","published_query","recommendation-qps","traffic","recommendation-errorRate","errors"));
         collector = new IncidentCollector(options,access,diagnosis,mapper,transactions,new AuthProperties());
         var incidents = new IncidentController(mapper,options,access,
                 new IncidentPages(new StringRedisTemplate(lettuce),json),json,transactions);
         var metrics = new SystemMetricsProperties();
         metrics.setPrometheusUrl(addr);
-        mvc = MockMvcBuilders.standaloneSetup(incidents,new TraceController(options,mapper,access,json),
-                        new MetricSeriesController(options,metrics,mapper,access,json))
+        var traces = new TraceController(options,mapper,access,json);
+        var series = new MetricSeriesController(options,metrics,mapper,access,json);
+        mvc = MockMvcBuilders.standaloneSetup(incidents,traces,series,
+                        new DiagnosticAssistantController(traces,series,mapper,access))
                 .setControllerAdvice(new ObservationFailureHandler(),new GlobalExceptionHandler()).build();
     }
 
@@ -152,6 +154,41 @@ class ObservationPostgresTest {
                 .andExpect(jsonPath("$.spans[0].operation").value("GET /api/{id}"))
                 .andExpect(jsonPath("$.durationUs").value(200)).andReturn().getResponse().getContentAsString();
         assertThat(jsonBody).doesNotContain("private","secret","attributes");
+    }
+
+    @Test void evidenceRequiresStableReleaseAndRechecksAccess() throws Exception {
+        var manifest = """
+                {"1111111111111111":{"service":"engine","resource":"r1","operation":"GET /api/{id}","startNs":"901000000000"}}
+                """;
+        db.update("INSERT INTO obs_trace VALUES('studio',?,901000000000,901000200000,'1111111111111111',?::jsonb,now()+interval '1 hour')",
+                TRACE,manifest);
+        response("/api/traces/"+TRACE,"""
+              {"batches":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"engine"}}]},
+              "scopeSpans":[{"spans":[{"traceId":"%s","name":"private","spanId":"1111111111111111",
+              "startTimeUnixNano":"901000000000","endTimeUnixNano":"901000200000","attributes":[{"key":"auth","value":"secret"}]}]}]}]}
+              """.formatted(TRACE));
+        String path="/api/console/traces/"+TRACE+"/evidence";
+        db.execute("INSERT INTO obs_feed VALUES('studio','release','recommendation',now()+interval '1 hour')");
+        db.execute("INSERT INTO obs_release VALUES('studio','recommendation',500,'v1')");
+        String values = java.util.stream.IntStream.rangeClosed(0,60)
+                .mapToObj(i -> "["+(1+i*15)+",\"0.25\"]").collect(java.util.stream.Collectors.joining(","));
+        response("/api/v1/query_range","""
+            {"status":"success","data":{"resultType":"matrix","result":[{"values":[%s]}]}}
+            """.formatted(values));
+        mvc.perform(get(path+"?query=foo")).andExpect(status().isBadRequest());
+        assertThat(calls.get()).isZero();
+        mvc.perform(get(path)).andExpect(status().isOk()).andExpect(jsonPath("$.release.version").value("v1"))
+                .andExpect(jsonPath("$.peakQps").value(0.25));
+        db.execute("INSERT INTO obs_release VALUES('studio','recommendation',6000,'v2')");
+        mvc.perform(get(path)).andExpect(status().isServiceUnavailable());
+        db.execute("DELETE FROM obs_release WHERE version='v2'");
+        when(access.allows("trace_resource","engine/r1","view")).thenReturn(true,false,true);
+        mvc.perform(get(path)).andExpect(status().isNotFound());
+        server.removeContext("/api/v1/query_range");
+        response("/api/v1/query_range","""
+            {"status":"success","data":{"resultType":"matrix","result":[{"values":[]}]}}
+            """);
+        mvc.perform(get(path)).andExpect(status().isServiceUnavailable());
     }
 
     private ObservationMapper.Row collect() {

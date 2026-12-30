@@ -15,6 +15,8 @@ export function consoleFeatures(keys = '', build = '', rate = '') {
     jobCommands: has('job-runs') && has('job-commands'),
     traces: has('traces'),
     traceAssistant: has('traces') && has('trace-assistant'),
+    traceEvidence:
+      has('traces') && has('trace-assistant') && has('series') && has('trace-evidence'),
     series: has('series'),
     vitals: has('vitals'),
     experienceRead: has('experience-read'),
