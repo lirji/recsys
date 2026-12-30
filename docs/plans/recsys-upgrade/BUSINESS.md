@@ -171,6 +171,8 @@ mvn -B -DuseFilter=true -pl recsys-advertiser,recsys-offline -am test \
   -Dsurefire.failIfNoSpecifiedTests=false
 ```
 
+<a id="registry"></a>
+
 ### 46、47 隔离版本登记与回执
 
 仅在独占 PostgreSQL 主源执行 recsys-console 的 db/registry/V001__registry.sql。清单导入者仅有 ml_version 的 scope、kind、resource、version、strategy、target、manifest 列 INSERT。核验方独享 ml_evidence 的写权限，任何撤权或证据变更必须与命令一样先在同一事务获取 pg_advisory_xact_lock(hashtextextended('registry/'||scope,0))。控制台仅有三表 SELECT、ml_command INSERT、ml_version 的 state、revision、validator、reviewer、previous、approval 列 UPDATE。三方均不可修改已登记清单或清除历史。禁止把该角色配成表所有者。锁覆盖整范围，牺牲同一范围不同目标的并行度以串行检查跨目录引用。

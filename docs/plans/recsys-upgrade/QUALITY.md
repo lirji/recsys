@@ -228,9 +228,13 @@ java -jar "$OFFLINE_JAR" --job=release-audit --action=CONTROL
 
 **复验。** `FeedbackGenerationTest` 覆盖实库并发、撤销、迁移、截断和事务失败。引擎的 `EngineInputsPostgresTest`、`RecommendIntegrationTest`、`RecCacheRedisTest` 和 `CandidateFlightsTest` 分别核对实际读取、首次与半程命中、临期、失效、旧写、并发、容量及异常清理。一次隔离运行中，DB 点击提交后首个满页更新约 22 毫秒，Redis 已看写入后观察到新版本约 2.7 毫秒。固定四项候选，8 个同时请求计算 1 次并签发 24 个不同曝光号，点击后下一页补满 3 项，重复点击不再触发计算。以上只衡量本地可读以后的结果，未计入用户上报、排队或消费积压时间，不能作为 Q2 正式承诺。
 
+<a id="golden"></a>
+
 ### 32、33、47 黄金样本巡检
 
 RELEASE_AUDIT 的 schemaVersion=1 兼容原文件和运行键。版本 2 追加 paritySha，指向同一受控目录中按原文 SHA-256 命名的 JSON 文件，限 64 KiB。文件按 FeatureParityJob.Golden 绑定 scope、datasetId、featureRelease、featureSha、schema 和 samples。样本只用独占合成输入，按字段提供修订、决策毫秒、删除高水位和在线值及缺失标记，禁止携带主体信息。决策时刻不晚于计划的秒级截点。预检与登记均拒绝不匹配，实际 FEATURES 步骤重新读取并核验原文件，只有原 Redis 全量核对与黄金样本同时通过，PARITY/ALL 才通过。运行账只记录计数，续跑沿用原检查点。若要更换样本，重新签入计划并增加修订。该检查不改变遗留作业的写入或发布权限。
+
+<a id="recall-decision"></a>
 
 ### 27、28 固定种子召回对照
 

@@ -143,6 +143,8 @@ main.tsx / AuthProvider / GlobalUserProvider / BrowserRouter
 2. console/src/api、config/features.ts、router.tsx、api/nav.ts 增加默认关闭的管理入口。/features、/models → /:id/versions/:version 复用 ScopedPanel → 列表、版本依赖、成员与证据、受权操作 → 回执。GET /api/console/{features|models}、同路径版本详情，命令按 UUID PUT 和 GET。确认绑定版本和前序状态，错误先回查，旧版不直接覆盖。AssistantPanel 在原追踪下按次请求受权证据，禁自由文本输入、禁自动动作。旧追踪保持可用。
 3. 数据库测试、浏览器六宽度、令牌和现有回归分别验证。未获权请求不得读取受限数据，部分成员不得扩大流量，诊断证据必须标时窗和编号。关闭命令开关保留核对，关闭入口回退原路径，已注册版本和命令历史保留。诊断与版本管理相互独立。
 
+<a id="trace-evidence"></a>
+
 ### 19、48 同期证据核对
 
 服务端同时启用 recsys.console.observation 下的 traces、series、assistant，前端同时启用 traces、trace-assistant、series、trace-evidence 才显示核对入口。GET /api/console/traces/{traceId}/evidence 不接受查询参数。仅支持受管服务别名对应单一服务的完整树，使用根调用开始前十五分钟的 61 个采样点。两项指标均需授权，缺测、无流量、基线缺失或窗口内发布时均不返回事实。再次读取追踪和发布基线以核对授权与一致性。M1 和 M2 是各自峰值，R1 是窗口前最后一条发布记录，无法证明实际实例命中。隔离测试使用本机 HTTP 夹具、PostgreSQL 和 Redis，未连接共享采样源或外部模型。

@@ -20,9 +20,9 @@
 
 |范围|当前可复现|仍待完成|
 |---|---|---|
-|01～06、09、33、47|[本地文件和版本](SERVING.md#local-checks)可复现实际打分、隔离导入、[特征与协同索引核对](SERVING.md#cf-release)、[全量 BGE 续建及四路实际召回](SERVING.md#published-indexes)|生产向量与索引切换、正式告警与特征目录|
+|01～06、09、33、47|[本地文件和版本](SERVING.md#local-checks)可复现实际打分、隔离导入、[特征与协同索引核对](SERVING.md#cf-release)、[全量 BGE 续建及四路实际召回](SERVING.md#published-indexes)|生产向量与索引切换、正式告警与目录签发联调|
 |01、02、09、20|[双实例实际打分与只读镜像](SERVING.md#rank-admission)覆盖成员变更、拒绝、回退、历史查询和新报告检查|独立环境跨进程准入与受控发布工作流验收|
-|07、24～29、31|[反馈、缓存与调试](QUALITY.md#integrated-checks)覆盖近期种子、已看变化、诊断对照、超时和拒绝。[冻结点击与训练](QUALITY.md#frozen-feedback)统一归因。[两种反馈代](QUALITY.md#feedback-generation)覆盖事务、重放、点击后补位、旧写与热点合并|跨环境反馈时延、正式可见来源联调、全部调试入口、混合负载与资金未决回查|
+|07、24～29、31|[反馈、缓存与调试](QUALITY.md#integrated-checks)覆盖近期种子、已看变化、诊断对照、超时和拒绝。[冻结点击与训练](QUALITY.md#frozen-feedback)统一归因。[两种反馈代](QUALITY.md#feedback-generation)覆盖事务、重放、点击后补位、旧写与热点合并|跨环境反馈时延、正式可见来源联调、广告、混排等其余调试入口、混合负载与资金未决回查|
 |08|[冷启动目录门槛](SERVING.md#cold-readiness)区分空池、依赖异常、超时和成功，强制模式失败可恢复。[两个容量窗口](SERVING.md#capacity-pair)各 600 次满额。[热门榜合并与恢复](SERVING.md#share-hot)覆盖网关、混合构建、峰值、空目录复灌和双来源长窗|单路拒绝和尾延迟仍须按目标环境容量及服务指标验收|
 |10、11、23|[本地广告输入核对](INTEGRATION.md#local-ad-inference)验证 DFM 与 Uplift 数值输出。[受限转化导出](INTEGRATION.md#cvr-export)覆盖双源、逐行与位点证明、训练、实际 ONNX、双宿主竞价入参和关闭回退。[用户级试验](INTEGRATION.md#randomized-trial)覆盖稳定分组、独立结果、对照隔离和验证集评价|真实来源、训练与发布准入、真实分组与独立效果验证|
 |12、20、26|[固定单次读数](INTEGRATION.md#verified-experiment)核对 A/A 等效、首臂、成熟分母、功效、CUPED、分组比例、成员、回退和保护指标，独立 JAR 重放一致|受权正式样本、预登记与签发端的实际发布联调|
@@ -34,16 +34,22 @@
 |15、16、30b、34、36|[本人交付、回执与理由](QUALITY.md#personal-receipts)验证屏蔽、撤权、身份与资格，隔离库经真实 Kafka 重复投递后 Redis 已看一项，并提供[个人推荐、理由和偏好](CONSOLE.md#personal-ui)。[真实授权码](INTEGRATION.md#authorized-browser)覆盖双账号、跨标签、推荐与图文搜索、返回重看、撤权和消费重启|正式流量与独立部署复核|
 |35|[会话签发、事件、投影与计分](PRODUCT.md#session-pilot)验证撤权、重投、过期及 Flink 检查点恢复，[会话开关、离线回执和到期退出](CONSOLE.md#personal-ui)已接入|真实设备授权和分组指标|
 |37|[五目标排序](PRODUCT.md#objectives)以可见样本生成条件标签，真实五头模型支持同类限制、完整回退、按实际槽位留证和撤权回滚|真实标签授权、分组效果和长期保护指标，隔离完播校准仍有退化|
-|41|[单实例图片检索](PRODUCT.md#image-lab)已用隔离的本地图案验证纯图与图文授权、交付及过期清理。[图片页面](CONSOLE.md#personal-search-ui)覆盖选择、确认、取消、移除和回查|真实海报与通用模型授权、跨实例处置|
+|41|[单实例图片检索](PRODUCT.md#image-lab)已用隔离的本地图案验证纯图与图文授权、交付及过期清理。[图片页面](CONSOLE.md#personal-search-ui)覆盖选择、确认、取消、移除和回查。[跨实例样板清理](PRODUCT.md#shared-images)已验证共库撤销和到期|真实海报与通用模型授权、跨宿主故障和清理时限|
 |38～40|[中文词典](PRODUCT.md#alias-pilot)及[有界联想、增量发布、混合检索与精排](PRODUCT.md#search-lab)已用真实数据库、模型与 79 个样例对照。[本人搜索](CONSOLE.md#personal-search-ui)覆盖联想与纠错、反馈、返回恢复|正式词典、独立人工盲评|
 |18、23|[受控签发与可见后收费](INTEGRATION.md#controlled-ad-delivery)覆盖最终混排、独立试验、CPM/CPC、CPA 等待、释放及事件故障恢复，已完成[跨服务回传与续办](INTEGRATION.md#pilot-wire)|真实版位、正式来源与计费迁移|
 |42|[双分片计划与三层预算](BUSINESS.md#campaign-projection)覆盖归属、状态、命令恢复、投放端版本与原日结算及[管理端权限和发布接口](INTEGRATION.md#pilot-wire)。[隔离操作页](CONSOLE.md#pilot-ui)已验证|真实广告迁移及差异清单|
 |43|[独立模拟运行](BUSINESS.md#simulation-runtime)覆盖分层权重、受限回放、混排频控、预算、留出期、取消和租约接管，已跨进程验证。[隔离操作页](CONSOLE.md#pilot-ui)已验证|获准业务样本与真实留出期误差|
 |44|[隔离回传与归因](BUSINESS.md#isolated-conversion)支持独立结果、跨来源去重、异步关联、调整及原资格结算，[临时双向 TLS 和管理接口](INTEGRATION.md#pilot-wire)已验证。[隔离操作页](CONSOLE.md#pilot-ui)已验证|真实渠道联调|
 |45|[隔离资金账本](BUSINESS.md#isolated-finance)覆盖分权审批、广告冻结、同号渠道恢复、并发退款、日结及冲正，[分权接口及轮转日结](INTEGRATION.md#pilot-wire)已验证。[隔离操作页](CONSOLE.md#pilot-ui)已验证|实际期初与渠道核准、联合恢复|
-|48|[单次请求分析](BUSINESS.md#trace-analysis)按次核验、证据引用、缺失拒答和模拟撤权|跨来源诊断与真实授权联调|
+|13、21|[双库还原、撤权后拒读拒收及复删](INTEGRATION.md#restore-policy)已验证，恢复目标未核准时可单独测量|两种宿主完整联合切换、全源快照、正式目标和实际政策授权|
+|19、48|[同期事实](CONSOLE.md#trace-evidence)按授权调用树、发布记录与两条指标核对固定窗口；PostgreSQL、Redis、HTTP 夹具和浏览器已验证|部署方真实采样、版本源、值班与审计联调|
+|22、35|[会话投影](PRODUCT.md#session-pilot)和 [实时特征](INTEGRATION.md#item-22)的独占恢复测试分别由 SessionProjectionTest 和 FeatureRecoveryTest 执行|实际保留起点、同窗覆盖和独立切读|
+|27、28|[ItemCF、Swing 同批种子对照](QUALITY.md#recall-decision)复用只读倒排，单路失败不推断交集|其他召回、广告与混排诊断的全链路零写入实证|
+|32、33、47|[黄金样本](QUALITY.md#golden)纳入冻结巡检计划和原运行账，版本一兼容，版本二按摘要复算|获准实测样本、旧作业逐个迁移|
+|46、47|[模型和特征目录](BUSINESS.md#registry)已验证分权、双时点、五维与八维顺序、并发、缺员、撤权和回切，浏览器验证原号回查|外部导入与签发、真实实例加载、灰度流量及旧版回收验收|
+|48|[单次请求分析](BUSINESS.md#trace-analysis)按次核验、证据引用、缺失拒答和模拟撤权|真实授权联调和事件摘要关联|
 
-10～13、15～23、30、34～37、39～42、44～46 仍有开发或独立验收工作。已完成的旧专项验证保留原有范围。真实准入逐域核对 Q1～Q8，不能根据本地模型文件存在或测试通过自动开通。
+表中同一编号的各行共同限定该项范围。隔离通过、待开发与待独立验收分开记录，不能由覆盖编号数推算完成率。已完成的旧专项验证保留原有范围。真实准入逐域核对 Q1～Q8，不能根据本地模型文件存在或测试通过自动开通。
 
 ## 基线与待验证范围
 

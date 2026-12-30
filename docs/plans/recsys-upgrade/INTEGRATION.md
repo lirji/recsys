@@ -250,6 +250,8 @@
 
 `BillingEventsKafkaTest#pilotTopicRetainsOriginalBytesOnBrokerAckLoss` 复用隔离 Kafka 与 PostgreSQL。三份 CPC 事实收到持久确认后模拟本地未记成功，经过 30 秒租约，重启生产者续发。主题终点 6，按键归并为 3 份原文，每份两次且字节一致。账本保持一笔入金和一笔扣费，演练余额 100 → 98。
 
+<a id="restore-policy"></a>
+
 ### 13、21 恢复时复核撤销与未核准目标
 
 ExperiencePostgresTest 在两套独占 PG16 间以 pg_dump 和 pg_restore 恢复旧聚合。源端在备份后撤销，恢复端按范围、政策版本和构建重新核对授权，确认拒读、拒收、再次清理和清理重放。未连接真实用户数据。
