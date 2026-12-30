@@ -29,6 +29,10 @@ public class RecallProperties {
         private long databaseWaitMs = 40;
         private long failureCooldownMs = 500;
         private long snapshotTtlMs = 1000;
+        // 仅合并热门读取时启用。0 保持到期后按需回源，不改变快照有效期。
+        private long refreshAheadMs;
+        public long getRefreshAheadMs() { return refreshAheadMs; }
+        public void setRefreshAheadMs(long value) { refreshAheadMs = value; }
         public int getRedisThreads() { return redisThreads; }
         public void setRedisThreads(int value) { redisThreads = value; }
         public long getRedisWaitMs() { return redisWaitMs; }
