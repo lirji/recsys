@@ -18,9 +18,10 @@ import sys
 
 import numpy as np
 import pandas as pd
+import feedback_contract as fc
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SAMPLES = os.path.join(HERE, "samples.csv")
+SAMPLES = fc.sample_path(os.path.join(HERE, "samples.csv"))
 MODEL_DIR = os.path.normpath(os.path.join(HERE, "..", "..", "recsys-rank", "src", "main", "resources", "model"))
 MODEL_PATH = os.path.join(MODEL_DIR, "model.onnx")
 FEATURE_ORDER_PATH = os.path.join(MODEL_DIR, "feature_order.json")
@@ -30,7 +31,7 @@ def main():
     if not os.path.exists(SAMPLES):
         sys.exit(f"找不到 {SAMPLES};请先跑 Java 作业:--job=build-features 再 --job=gen-samples")
 
-    df = pd.read_csv(SAMPLES)
+    df = fc.read_frame(SAMPLES, fc.RATING)
     # 非特征列:label/split + 给深度模型用的稀疏原始列(user_id/item_id/category)。
     # LightGBM 只吃稠密特征,这三列必须排除(否则会被当数值特征,破坏训练)。
     non_feature = {"label", "split", "user_id", "item_id", "category"}
@@ -77,6 +78,7 @@ def main():
     print("特征重要度:", imp)
 
     export_onnx(model, feature_cols)
+    fc.record_input(df, MODEL_DIR, "lgbm")
     print(f"\n✅ 导出完成:\n  {MODEL_PATH}\n  {FEATURE_ORDER_PATH}")
 
 

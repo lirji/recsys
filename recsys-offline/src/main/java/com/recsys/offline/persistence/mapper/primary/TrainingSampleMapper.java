@@ -20,6 +20,12 @@ public interface TrainingSampleMapper {
     /** 归因输入保留全部四类反馈，避免与其他作业的正反馈过滤口径混用。 */
     record Response(long userId, long itemId, String action, double value, long ts) { }
 
+    /** v2 按原始事件号去重，保留毫秒和缺失评分。 */
+    record FeedbackEvent(long eventId, long userId, long itemId, String action, Double value, long ms) { }
+
+    /** 只读截点前事件。空时间须交由导出器拒绝，不能静默丢失。 */
+    List<FeedbackEvent> feedback(@Param("source") BehaviorSource source, @Param("cutoff") long cutoff);
+
     /** 三种样本共用评分及左连接类目；保留原扫描顺序，作业随后按事件秒排序。 */
     List<RatingEvent> ratings(@Param("source") BehaviorSource source, @Param("table") CatalogTable table);
     /** 在会话内逐行组装类目映射，不增加全量中间列表。 */

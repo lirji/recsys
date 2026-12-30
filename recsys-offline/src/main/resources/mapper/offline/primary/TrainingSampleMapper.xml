@@ -1,6 +1,16 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.recsys.offline.persistence.mapper.primary.TrainingSampleMapper">
+    <resultMap id="event" type="com.recsys.offline.persistence.mapper.primary.TrainingSampleMapper$FeedbackEvent">
+        <constructor>
+            <arg name="eventId" column="id" javaType="_long"/>
+            <arg name="userId" column="user_id" javaType="_long"/>
+            <arg name="itemId" column="item_id" javaType="_long"/>
+            <arg name="action" column="action" javaType="java.lang.String"/>
+            <arg name="value" column="value" javaType="java.lang.Double"/>
+            <arg name="ms" column="ms" javaType="_long"/>
+        </constructor>
+    </resultMap>
     <resultMap id="rating" type="com.recsys.offline.persistence.mapper.primary.TrainingSampleMapper$RatingEvent">
         <constructor>
             <arg name="userId" column="user_id" javaType="_long"/>
@@ -45,6 +55,12 @@
     <sql id="catalogTable">
         <choose><when test="table.name() == 'REPLICA'">item_local</when><otherwise>item</otherwise></choose>
     </sql>
+    <select id="feedback" resultMap="event" useCache="false">
+        SELECT COALESCE(id,0) AS id, COALESCE(user_id,0) AS user_id, COALESCE(item_id,0) AS item_id,
+               action, value, COALESCE(floor(extract(epoch FROM ts) * 1000)::bigint,0) AS ms
+        FROM <include refid="behaviorTable"/>
+        WHERE ts IS NULL OR extract(epoch FROM ts) * 1000 &lt; #{cutoff}
+    </select>
     <select id="ratings" resultMap="rating" useCache="false">
         SELECT COALESCE(b.user_id,0) AS user_id,COALESCE(b.item_id,0) AS item_id,
                COALESCE(b.value,0) AS value,COALESCE(extract(epoch from b.ts)::bigint,0) AS ts,i.category

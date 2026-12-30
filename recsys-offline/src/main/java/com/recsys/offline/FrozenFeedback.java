@@ -135,13 +135,34 @@ final class FrozenFeedback {
         }
     }
 
+    /** 按被重复的曝光归属计数，点击重放按曝光时间分区。 */
+    void countSampleReplays(FeedbackSampleManifest manifest) {
+        var ids = new HashSet<String>();
+        for (var v : snapshot.visible) {
+            if (!ids.add(v.fact.id())) manifest.counts(v.fact.at()).duplicates++;
+        }
+        ids.clear();
+        for (var a : snapshot.actions) {
+            require(Set.of("IMPRESSION", "CLICK", "LIKE", "RATING", "PLAY").contains(a.action));
+            if (!ids.add(a.fact.id())) {
+                var v = receipts.get(a.fact.exposure());
+                manifest.counts(v == null ? a.fact.at() : v.fact.at()).duplicates++;
+            }
+        }
+    }
+
     record TrainingRow(Exposure fact,long issued,List<Double> dense,Long firstClick) {}
 
     /** 统一接收已成熟、带决策时特征的可见样本。所有下游的点击标签必须等于同一归因结果。 */
     List<TrainingRow> trainingRows(String scope,String dataset,long cutoff) {
+        return trainingRowsMs(scope, dataset, Math.multiplyExact(cutoff, 1000L));
+    }
+
+    /** 清单截点精确到毫秒，避免整秒截断拒绝已成熟窗口。 */
+    List<TrainingRow> trainingRowsMs(String scope, String dataset, long cutoffMs) {
         var p = plan();
         require(mature && p.scope().equals(scope) && snapshot.dataset.equals(dataset)
-                && p.watermark() <= Math.multiplyExact(cutoff, 1000L)
+                && p.watermark() <= cutoffMs
                 && FeatureAssembler.FEATURE_ORDER.equals(snapshot.order)
                 && Integer.valueOf(0).equals(result.metrics().get("missing_evidence")));
         var contexts = new TreeMap<String, Context>();

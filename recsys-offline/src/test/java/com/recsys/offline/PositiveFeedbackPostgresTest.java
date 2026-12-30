@@ -67,6 +67,24 @@ class PositiveFeedbackPostgresTest {
         assertThat(weighted("user_behavior",null)).contains(new Feedback(Long.MAX_VALUE,Long.MAX_VALUE,"LIKE",1,101));
     }
 
+    @Test void v2OnlyAcceptsBoundedHighRatingsAndNeverInfersPlay() {
+        admin.execute("""
+                INSERT INTO behavior_log VALUES
+                (9,91,'RATING',3.9,to_timestamp(42)),(9,92,'RATING',4,to_timestamp(42)),
+                (9,93,'RATING',5,to_timestamp(42)),(9,94,'RATING',6,to_timestamp(42)),
+                (9,95,'RATING',NULL,to_timestamp(42)),(9,96,'PLAY',-1,to_timestamp(42))
+                """);
+        try {
+            var filter = BehaviorQuery.positive(new DefaultApplicationArguments("--feedback-policy=v2"),
+                    BehaviorSource.BEHAVIOR_LOG, 4, 42L);
+            var items = new ArrayList<Long>();
+            mapper.scanPairs(filter, row -> items.add(row.getResultObject().itemId()));
+            assertThat(items).containsExactlyInAnyOrder(92L, 93L);
+        } finally {
+            admin.execute("DELETE FROM behavior_log WHERE user_id=9");
+        }
+    }
+
     @Test void v2RejectsPlayAndConflictingRatingThreshold() {
         var args = new DefaultApplicationArguments("--feedback-policy=v2");
         var filter = BehaviorQuery.positive(args, BehaviorSource.USER_BEHAVIOR, 4, 100L);

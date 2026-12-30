@@ -29,12 +29,13 @@ import sys
 
 import numpy as np
 import pandas as pd
+import feedback_contract as fc
 import torch
 import torch.nn as nn
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SEMID = os.path.join(HERE, "item_semantic_id.csv")
-SAMPLES = os.path.join(HERE, "samples_mt.csv")
+SAMPLES = fc.sample_path(os.path.join(HERE, "samples_mt.csv"))
 MODEL_DIR = os.path.normpath(os.path.join(HERE, "..", "..", "recsys-recall", "src", "main", "resources", "model"))
 MODEL_PATH = os.path.join(MODEL_DIR, "tiger.onnx")
 SCHEMA_PATH = os.path.join(MODEL_DIR, "tiger_schema.json")
@@ -45,8 +46,15 @@ PAD, BOS = 0, 1
 D_MODEL, NHEAD, NLAYERS, FF = 64, 4, 2, 128
 
 
-def load_semids():
-    df = pd.read_csv(SEMID)
+def load_semids(samples):
+    if "feedback" in samples.attrs:
+        import io
+        data = fc.snapshot(SEMID)
+        fc.require(fc.sha(data) == os.getenv("RECSYS_SEMANTIC_ID_SHA256"))
+        samples.attrs["feedback"]["semanticIdSha"] = fc.sha(data)
+        df = pd.read_csv(io.BytesIO(data), dtype={"item_id": "int64"})
+    else:
+        df = pd.read_csv(SEMID)
     m = {}
     kmax = 0
     for _, r in df.iterrows():
@@ -60,8 +68,8 @@ def code_token(level, code, k):
     return 2 + level * k + code
 
 
-def build_dataset(semid, k):
-    df = pd.read_csv(SAMPLES)
+def build_dataset(semid, k, df):
+    partitions = []
     need = ["label_like", "item_id", "seq_items"]
     if any(c not in df.columns for c in need):
         sys.exit(f"samples_mt.csv 缺列 {need};先跑 gen-samples-mt")
@@ -92,11 +100,12 @@ def build_dataset(semid, k):
             toks.append(code_token(lvl, tgt[lvl], k))
         # 右 pad
         toks = toks[:max_len] + [PAD] * (max_len - len(toks))
+        partitions.append(r.get("split") == "train")
         seqs.append(toks)
         tgts.append([code_token(0, tgt[0], k), code_token(1, tgt[1], k), code_token(2, tgt[2], k)])
         bos_idx.append(bi)
     return (np.array(seqs, dtype="int64"), np.array(tgts, dtype="int64"),
-            np.array(bos_idx, dtype="int64"), max_len)
+            np.array(bos_idx, dtype="int64"), max_len, np.array(partitions))
 
 
 class Block(nn.Module):
@@ -157,17 +166,20 @@ class Tiger(nn.Module):
 def main():
     if not os.path.exists(SEMID):
         sys.exit(f"找不到 {SEMID};先跑 train_rqvae.py")
-    semid, k = load_semids()
+    df = fc.read_frame(SAMPLES, fc.INTERACTION)
+    semid, k = load_semids(df)
     vocab = 2 + LEVELS * k
     print(f"语义 ID:{len(semid)} 个 item,K={k},vocab={vocab}")
 
-    seqs, tgts, bos_idx, max_len = build_dataset(semid, k)
+    seqs, tgts, bos_idx, max_len, partitions = build_dataset(semid, k, df)
     if len(seqs) < 100:
         sys.exit(f"训练对太少({len(seqs)});先跑 gen-samples-mt 生成更多样本")
     print(f"训练对(历史→下一item)= {len(seqs)},max_len={max_len}")
 
     rng = np.random.default_rng(42)
-    is_tr = rng.random(len(seqs)) < 0.9
+    is_tr = partitions if "feedback" in df.attrs else rng.random(len(seqs)) < 0.9
+    if "feedback" in df.attrs:
+        fc.require(is_tr.any() and (~is_tr).any())
     torch.manual_seed(42)
     model = Tiger(vocab, max_len)
     X = torch.from_numpy(seqs)
@@ -227,6 +239,7 @@ def main():
     if best_state:
         model.load_state_dict(best_state)
     export_onnx(model, k, vocab, max_len)
+    fc.record_input(df, MODEL_DIR, "tiger")
     print(f"\n✅ 导出完成:\n  {MODEL_PATH}\n  {SCHEMA_PATH}")
 
 

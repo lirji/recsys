@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 
 import numpy as np
 import pandas as pd
+import feedback_contract as fc
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -21,7 +22,7 @@ DIM = 64
 
 def args():
     p = argparse.ArgumentParser()
-    p.add_argument("--samples", default=os.path.join(HERE, "samples_mt.csv"))
+    p.add_argument("--samples", default=fc.sample_path(os.path.join(HERE, "samples_mt.csv")))
     p.add_argument("--epochs", type=int, default=20)
     p.add_argument("--layers", type=int, default=2)
     p.add_argument("--max-edges", type=int, default=0)
@@ -46,7 +47,7 @@ class LightGCN(nn.Module):
 def main():
     a = args()
     if not os.path.exists(a.samples): sys.exit(f"找不到 {a.samples}")
-    df = pd.read_csv(a.samples, usecols=["label_like", "user_id", "item_id", "split"])
+    df = fc.read_frame(a.samples, fc.INTERACTION, usecols=["label_like", "user_id", "item_id", "split"])
     df = df[(df.label_like == 1) & (df.split == "train")][["user_id", "item_id"]].drop_duplicates()
     if a.max_edges > 0 and len(df) > a.max_edges: df = df.sample(a.max_edges, random_state=42)
     if len(df) < 10: sys.exit("LightGCN 正边不足 10")
@@ -97,6 +98,7 @@ def main():
     if not np.isfinite(users).all() or not np.isfinite(items).all() or pos_mean <= neg_mean:
         sys.exit(f"LightGCN 自检失败 pos={pos_mean} neg={neg_mean}")
     print(f"LightGCN 自检 OK pos={pos_mean:.5f}>neg={neg_mean:.5f};version={a.model_version};users={nu};items={ni}")
+    fc.record_input(df, MODEL_DIR, "lightgcn")
 
 
 def write(path, version, ids, vectors):

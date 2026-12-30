@@ -28,11 +28,12 @@ import sys
 
 import numpy as np
 import pandas as pd
+import feedback_contract as fc
 import torch
 import torch.nn as nn
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SAMPLES = os.path.join(HERE, "samples.csv")
+SAMPLES = fc.sample_path(os.path.join(HERE, "samples.csv"))
 MODEL_DIR = os.path.normpath(os.path.join(HERE, "..", "..", "recsys-rank", "src", "main", "resources", "model"))
 MODEL_PATH = os.path.join(MODEL_DIR, "model_deepfm.onnx")
 SCHEMA_PATH = os.path.join(MODEL_DIR, "rank_schema.json")
@@ -94,7 +95,7 @@ def main():
     if not os.path.exists(SAMPLES):
         sys.exit(f"找不到 {SAMPLES};请先跑 Java 作业:--job=build-features 再 --job=gen-samples")
 
-    df = pd.read_csv(SAMPLES)
+    df = fc.read_frame(SAMPLES, fc.RATING, USE_EXTENDED)
     if USE_EXTENDED:
         DENSE_COLS.extend(EXTENDED_DENSE)
         print(f"S2 特征扩充:启用,dense_order={DENSE_COLS}")
@@ -112,7 +113,7 @@ def main():
         SPARSE_ORDER.extend([f"c{lvl}" for lvl in range(SEMANTIC_LEVELS)])
         print(f"语义 ID 稀疏特征:启用({len(sid_map)} 个 item);sparse_order={SPARSE_ORDER}")
 
-    vocab = build_vocab(df["category"])
+    vocab = build_vocab(fc.training_rows(df)["category"])
     cat_card = len(vocab) + 1  # +1 给 OOV(0)
     cardinalities = [USER_BUCKETS, ITEM_BUCKETS, cat_card]
     if sid_map is not None:
@@ -128,7 +129,8 @@ def main():
     # 而非沿用 CSV 里给 LightGBM 用的时间切分——时间切分会让晚期(偏热门)正例撞上被
     # 「热门=负采样」带偏的 embedding,导致 AUC 反转。两条训练路各取所需,互不影响。
     rng = np.random.default_rng(42)
-    is_train = rng.random(len(df)) < 0.85
+    is_train = (df["split"].to_numpy() == "train" if "feedback" in df.attrs
+                else rng.random(len(df)) < 0.85)
 
     from sklearn.metrics import roc_auc_score, log_loss
 
@@ -190,6 +192,7 @@ def main():
           f"\nvalid_auc = {auc:.4f}(valid {len(va)} 行)\nLogLoss   = {ll:.4f}")
 
     export_onnx(model, vocab, cardinalities, sid_map)
+    fc.record_input(df, MODEL_DIR, "deepfm")
     print(f"\n✅ 导出完成:\n  {MODEL_PATH}\n  {SCHEMA_PATH}\n  {VOCAB_PATH}"
           + (f"\n  {SEMANTIC_ID_MAP_PATH}" if sid_map is not None else ""))
 

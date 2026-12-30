@@ -32,12 +32,13 @@ import sys
 
 import numpy as np
 import pandas as pd
+import feedback_contract as fc
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SAMPLES = os.path.join(HERE, "samples.csv")
+SAMPLES = fc.sample_path(os.path.join(HERE, "samples.csv"))
 ITEM_CSV = os.path.join(HERE, "item_tower.csv")
 MODEL_DIR = os.path.normpath(os.path.join(HERE, "..", "..", "recsys-recall", "src", "main", "resources", "model"))
 MODEL_PATH = os.path.join(MODEL_DIR, "user_tower.onnx")
@@ -56,11 +57,12 @@ def main():
     if not os.path.exists(SAMPLES):
         sys.exit(f"找不到 {SAMPLES};请先跑 Java 作业 --job=gen-samples")
 
-    df = pd.read_csv(SAMPLES)
+    df = fc.read_frame(SAMPLES, fc.RATING)
     for c in ["label", "user_id", "item_id", "category"]:
         if c not in df.columns:
             sys.exit(f"samples.csv 缺列 {c};请用最新 gen-samples 重新生成")
 
+    df = fc.training_rows(df)
     # item vocab:覆盖 samples 里出现过的全部物品(正负样本并集),保证多数候选可被检索到
     item_ids = sorted(df["item_id"].astype("int64").unique().tolist())
     item2idx = {iid: i for i, iid in enumerate(item_ids)}
@@ -133,6 +135,7 @@ def main():
 
     # 2) 导出 user 塔 ONNX + schema
     export_user_tower(model)
+    fc.record_input(df, MODEL_DIR, "two_tower")
     print(f"✅ user 塔 → {MODEL_PATH}\n✅ schema → {SCHEMA_PATH}")
 
 

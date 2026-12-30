@@ -74,6 +74,10 @@ public class GenSamplesJob implements OfflineJob {
     /** 输入不足时让调度方可见；正常过滤、算法和发布顺序保持原契约。 */
     @Override
     public void run(ApplicationArguments args) throws Exception {
+        if (FeedbackSampleManifest.enabled(args)) {
+            RatingSampleExport.write(args, inputs, false);
+            return;
+        }
         BehaviorSource source = BehaviorQuery.source(args);
         CatalogTable table = ItemQuery.source(args);
         int negRatio = JobArguments.integer(args, "neg-ratio", 2);

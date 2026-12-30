@@ -88,6 +88,32 @@ class FeatureRecoveryTest {
         }, 30);
         return checkpoint[0];
     }
+    @Test void v2IgnoresWeakSignalsDuplicatesAndLateClicksAndExpiresWindow() throws Exception {
+        long base = System.currentTimeMillis() / 1000 * 1000 - 8000;
+        send(1, 1, base + 100, ActionType.CLICK);
+        send(1, 1, base + 100, ActionType.CLICK);
+        send(2, 1, base + 200, ActionType.PLAY);
+        send(3, 1, base + 300, ActionType.RATING);
+        send(4, 1, base + 400, ActionType.LIKE);
+        send(5, 1, base + 2200, ActionType.IMPRESSION);
+        var s = settings(null);
+        start(new FeatureSettings(s.kafka(), s.topic(), s.group(), s.projection(), s.namespace(), SOURCE, true,
+                s.checkpointDir(), null, s.redisHost(), s.redisPort(), s.pgUrl(), s.pgUser(), s.pgPassword(),
+                s.windowMs(), s.slideMs(), s.disorderMs(), s.freshnessMs(), s.checkpointMs(), s.maxEvents(),
+                s.sourceIdentity(), "v2"), true);
+        await(() -> windowEnd() >= base + 2000, 45);
+        assertEquals(3d, redis.zscore(namespace + ":hot", "1"));
+        assertEquals(Map.of("cat", "2"), redis.hgetAll(namespace + ":user:1"));
+        send(6, 1, base + 500, ActionType.CLICK);
+        send(7, 1, base + 3200, ActionType.IMPRESSION);
+        await(() -> windowEnd() >= base + 3000, 20);
+        assertEquals(3d, redis.zscore(namespace + ":hot", "1"));
+        send(8, 1, base + 5200, ActionType.IMPRESSION);
+        await(() -> windowEnd() >= base + 5000, 20);
+        assertNull(redis.zscore(namespace + ":hot", "1"));
+        assertTrue(redis.hgetAll(namespace + ":user:1").isEmpty());
+    }
+
     @Test void restoredOffsetsDedupFrozenCategoriesAndRedisAheadOfCheckpointReconcile() throws Exception {
         long base = System.currentTimeMillis() / 1000 * 1000 - 4000;
         send(1, 1, base + 100, ActionType.CLICK); send(2, 2, base + 1200, ActionType.LIKE);
