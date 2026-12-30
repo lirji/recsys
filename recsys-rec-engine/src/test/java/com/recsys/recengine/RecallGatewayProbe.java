@@ -27,7 +27,9 @@ import static org.junit.jupiter.api.Assertions.*;
 /** 显式运行的首访实验，独立网关进程只访问本次回环端口，PG 与 Redis 随用例销毁。 */
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 @SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT,
-        properties={"server.address=127.0.0.1","management.tracing.enabled=false"})
+        properties={"server.address=127.0.0.1","management.tracing.enabled=false",
+                "spring.cloud.nacos.config.enabled=false","spring.cloud.nacos.discovery.enabled=false",
+                "spring.cloud.nacos.config.import-check.enabled=false","spring.cloud.service-registry.auto-registration.enabled=false"})
 class RecallGatewayProbe extends RecommendIntegrationTest {
     @MockBean com.recsys.ad.persistence.mapper.sharded.AdCatalogMapper ads;
     @Autowired ItemCatalogReader catalog;
