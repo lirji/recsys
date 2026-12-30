@@ -12,6 +12,7 @@ import com.recsys.platform.web.PublicHttpException;
 import com.recsys.common.recall.RecallChannel;
 import com.recsys.common.recall.RecallItem;
 import com.recsys.recall.channel.NeighborRecall;
+import com.recsys.rank.FeatureAssembler;
 import com.recsys.rank.RankProperties;
 import com.recsys.rank.RuleRankService;
 import com.recsys.recengine.rerank.*;
@@ -41,7 +42,7 @@ final class DiagnosticComparisons {
     }
 
     /** 冻结输入后分别运行两侧，完整排序差在截断之前计算。 */
-    static Batch compare(DiagnosticAccess.Grant grant, JsonNode body) {
+    static Batch compare(DiagnosticAccess.Grant grant, JsonNode body, DiagnosticWorkers workers, DiagnosticModel model) {
         boolean fixed = body.has("candidateIds");
         if (fixed) fields(body,"mode","revision","scene","fixtureRef","size","sides","candidateIds");
         else fields(body,"mode","revision","scene","fixtureRef","size","sides");
@@ -87,32 +88,41 @@ final class DiagnosticComparisons {
             }
         }
         require(new HashSet<>(strategies).size() == strategies.size());
+        if (rank) {
+            // 两种排序或两种重排只能改变一个维度。
+            require(sides.get(0).get("rank").equals(sides.get(1).get("rank"))
+                    || sides.get(0).get("rerank").equals(sides.get(1).get("rerank")));
+        }
         var snapshot = read(scene, ids);
         var input = digest(List.of(snapshot.digest(), mode, size, fixed));
-        if (recall) return recallBatch(revision,input,strategies,size,INDEX);
-        var results = new ArrayList<Side>();
-        var full = new ArrayList<List<Map<String,Object>>>();
-        for (String strategy : strategies) {
+        if (recall) return recallBatch(revision,input,strategies,size,INDEX,workers);
+        long observedAt = System.currentTimeMillis();
+        var identity = grant.model();
+        var results = workers.run(strategies,input,strategy -> {
             long start = System.nanoTime();
+            boolean onnx = strategy.startsWith("onnx/");
             List<Map<String,Object>> items = switch (mode) {
                 case "ADS" -> auction();
                 case "FEED" -> mix(snapshot, size);
-                default -> natural(snapshot, strategy).stream().map(i -> organic(i.itemId(), i.score())).toList();
+                default -> natural(snapshot,strategy,model).stream().map(i -> organic(i.itemId(), i.score())).toList();
             };
-            full.add(items);
             var rows = new ArrayList<Map<String,Object>>();
-            for (var item : items.stream().limit(size).toList()) {
+            for (var item : items) {
                 var row = new TreeMap<>(item);
                 row.put("position", rows.size()+1);
                 rows.add(Map.copyOf(row));
             }
             var stage = new Stage(fixed ? "FIXED" : mode, (System.nanoTime()-start)/1_000_000d);
-            results.add(new Side(strategy,strategy,rows.isEmpty() ? "EMPTY" : "OK",null,VERSION,input,
-                    List.of(stage),List.copyOf(rows)));
-        }
-        Object diff = rank ? difference(full.getFirst(), full.getLast(), true) : null;
-        return new Batch(UUID.randomUUID(),mode,revision,System.currentTimeMillis(),input,rank ? snapshot.digest() : null,
-                List.copyOf(results),diff != null,List.of("SYNTHETIC", mode.equals("FEED") ? "POSITIONS_ONLY" :
+            return new Side(strategy,strategy,rows.isEmpty() ? "EMPTY" : "OK",null,
+                    onnx ? identity.artifact() : VERSION,input,List.of(stage),List.copyOf(rows));
+        });
+        boolean comparable = rank && results.stream().allMatch(side -> side.status.equals("OK"));
+        Object diff = comparable ? difference(results.getFirst().items,results.getLast().items,true) : null;
+        // 位置变化必须按完整候选集计算，最后一步才按请求大小裁剪展示行。
+        var visible = results.stream().map(side -> new Side(side.requested,side.served,side.status,side.reason,
+                side.artifact,side.inputDigest,side.stages,side.items.stream().limit(size).toList())).toList();
+        return new Batch(UUID.randomUUID(),mode,revision,observedAt,input,rank ? snapshot.digest() : null,
+                visible,comparable,List.of("SYNTHETIC", mode.equals("FEED") ? "POSITIONS_ONLY" :
                 mode.equals("ADS") ? "SINGLE_SLOT_CPC" : "FROZEN_INPUT"),diff);
     }
 
@@ -126,11 +136,12 @@ final class DiagnosticComparisons {
 
     /** 两侧共享不可变种子和倒排。未提供种子分片时保留正常侧，禁止用空集代替失败。 */
     static Batch recallBatch(String revision, String input, List<String> strategies, int size,
-                             Map<String,Map<Long,List<Hit>>> index) {
-        var sides = strategies.stream().map(s -> recall(s,input,size,index.get(s))).toList();
+                             Map<String,Map<Long,List<Hit>>> index, DiagnosticWorkers workers) {
+        long observedAt = System.currentTimeMillis();
+        var sides = workers.run(strategies,input,s -> recall(s,input,size,index.get(s)));
         boolean comparable = sides.stream().allMatch(s -> s.status.equals("OK") || s.status.equals("EMPTY"));
         Object diff = comparable ? difference(sides.getFirst().items,sides.getLast().items,false) : null;
-        return new Batch(UUID.randomUUID(),"RECALL",revision,System.currentTimeMillis(),input,null,sides,
+        return new Batch(UUID.randomUUID(),"RECALL",revision,observedAt,input,null,sides,
                 comparable,List.of("SYNTHETIC","FROZEN_INPUT"),diff);
     }
 
@@ -171,9 +182,13 @@ final class DiagnosticComparisons {
 
     /** 固定候选不能触发规则服务的缺特征默认值，也不能把非法策略当成多样性重排。 */
     static List<RecommendItem> natural(Snapshot snapshot, String strategy) {
+        return natural(snapshot,strategy,DiagnosticModel.ABSENT);
+    }
+
+    private static List<RecommendItem> natural(Snapshot snapshot, String strategy, DiagnosticModel model) {
         Reranker reranker = switch (strategy) {
-            case "v1/none" -> new NoopReranker();
-            case "v1/diversity" -> new DiversityReranker(new RecEngineProperties());
+            case "v1/none","onnx/none" -> new NoopReranker();
+            case "v1/diversity","onnx/diversity" -> new DiversityReranker(new RecEngineProperties());
             default -> throw new PublicHttpException(ErrorCode.BAD_REQUEST);
         };
         for (long id : snapshot.ids()) {
@@ -184,11 +199,16 @@ final class DiagnosticComparisons {
                     || !Double.isFinite(fields.getOrDefault("item_avg_rating",Double.NaN)))
                 throw new PublicHttpException(ErrorCode.SERVICE_UNAVAILABLE);
         }
-        var weights = new RankProperties.Weights();
-        weights.setPopularity(0.3);
-        weights.setProfileMatch(0.5);
-        var ranked = RuleRankService.scoreFrozen(snapshot.ids(), PROFILE, snapshot.features(), snapshot.items(), weights);
-        var candidates = ranked.stream().map(r -> new RerankCandidate(r.itemId(),r.score())).toList();
+        List<RerankCandidate> candidates;
+        if (strategy.startsWith("onnx/")) {
+            candidates = predict(snapshot,model);
+        } else {
+            var weights = new RankProperties.Weights();
+            weights.setPopularity(0.3);
+            weights.setProfileMatch(0.5);
+            candidates = RuleRankService.scoreFrozen(snapshot.ids(),PROFILE,snapshot.features(),snapshot.items(),weights)
+                    .stream().map(r -> new RerankCandidate(r.itemId(),r.score())).toList();
+        }
         var in = new RerankInput(candidates.size(),Map.of(),snapshot.items(),Map.of("maxSameCategory","1"));
         var result = reranker.rerank(candidates,in);
         var remaining = new HashSet<>(snapshot.ids());
@@ -197,6 +217,36 @@ final class DiagnosticComparisons {
                 throw new PublicHttpException(ErrorCode.SERVICE_UNAVAILABLE);
         }
         if (!remaining.isEmpty()) throw new PublicHttpException(ErrorCode.SERVICE_UNAVAILABLE);
+        return result;
+    }
+
+    /** 与线上模型使用相同五维顺序与同分稳定排序。缺行、额外行和非法概率都不能作为规则分回退。 */
+    private static List<RerankCandidate> predict(Snapshot snapshot, DiagnosticModel model) {
+        var ids = snapshot.ids();
+        float[][] input = new float[ids.size()][FeatureAssembler.dim()];
+        for (int i=0;i<ids.size();i++) {
+            long id = ids.get(i);
+            double[] row = FeatureAssembler.assemble(PROFILE,snapshot.features().get(id),snapshot.items().get(id).category());
+            for (int j=0;j<input[i].length;j++) {
+                input[i][j] = (float)row[j];
+                if (!Float.isFinite(input[i][j])) throw new IllegalStateException("特征值非法");
+            }
+        }
+        float[] scores;
+        try {
+            scores = model.predictor().score(input);
+        } catch (Exception failure) {
+            if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
+            throw new IllegalStateException("模型推理失败",failure);
+        }
+        if (scores == null || scores.length != ids.size()) throw new IllegalStateException("排序输出行数异常");
+        var result = new ArrayList<RerankCandidate>();
+        for (int i=0;i<scores.length;i++) {
+            if (!Float.isFinite(scores[i]) || scores[i]<0 || scores[i]>1)
+                throw new IllegalStateException("排序概率非法");
+            result.add(new RerankCandidate(ids.get(i),scores[i]));
+        }
+        result.sort(Comparator.comparingDouble(RerankCandidate::score).reversed());
         return result;
     }
 

@@ -10,6 +10,9 @@ import com.recsys.recall.channel.SwingRecaller;
 import com.recsys.common.dto.RecommendItem;
 import com.recsys.common.embedding.EmbeddingClient;
 import com.recsys.platform.security.InternalToken;
+import com.recsys.rank.*;
+import com.recsys.content.ContentService;
+import com.recsys.common.feature.FeatureService;
 import com.recsys.recengine.ad.AdServingGateway;
 import com.recsys.recengine.experiment.*;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -49,9 +52,35 @@ class DiagnosticApplicationIT {
     private static final String SECRET = UUID.randomUUID().toString();
     private static final String PATH = "/api/debug/decisions?mode=";
 
+    @org.junit.jupiter.api.io.TempDir static Path bundle;
+    @Autowired OnnxRankService onnx;
+
+    private static String hash(byte[] bytes) throws Exception {
+        return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+    }
+
+    /** 使用仓库五维测试模型和真实校验清单，模型文件不进入生产包。 */
+    private static void mountModel(DynamicPropertyRegistry r) throws Exception {
+        var dir = Files.createDirectories(bundle.resolve("model"));
+        var model = Base64.getDecoder().decode(Files.readString(Path.of("../recsys-rank/src/test/resources/ctr-probe.base64")).trim());
+        var order = new ObjectMapper().writeValueAsBytes(FeatureAssembler.FEATURE_ORDER);
+        Files.write(dir.resolve("model.onnx"),model);
+        Files.write(dir.resolve("feature_order.json"),order);
+        var manifest = Files.writeString(bundle.resolve("manifest.json"),"""
+            {"schemaVersion":1,"host":"rec-engine","bundleId":"probe","scope":"demo",
+             "datasetId":"synthetic-v2","featureVersion":"%s","vectorVersion":"none","codeRevision":"test",
+             "strategies":[{"code":"onnx","required":true,"probeRef":"catalog-a","files":[
+               {"path":"model/model.onnx","sha256":"%s"},{"path":"model/feature_order.json","sha256":"%s"}]}]}
+            """.formatted(RELEASE,hash(model),hash(order)));
+        var digest = hash(Files.readAllBytes(manifest));
+        r.add("recsys.rank.onnx-bundle-dir",bundle::toString);
+        r.add("recsys.rank.onnx-bundle-sha256",() -> digest);
+    }
+
     @DynamicPropertySource
     static void configure(DynamicPropertyRegistry r) throws Exception {
         RecommendIntegrationTest.props(r);
+        mountModel(r);
         var yaml = new YamlPropertiesFactoryBean();
         yaml.setResources(new FileSystemResource("../docker/compose.decision-extensions.yml"));
         var config = Objects.requireNonNull(yaml.getObject());
@@ -211,6 +240,31 @@ class DiagnosticApplicationIT {
         return expected;
     }
 
+    /** 旧比较器和扩展 HTTP 必须逐行同序同分，重排返回值保留四位小数。 */
+    private void assertModelParity(JsonNode batch) {
+        var ids = DiagnosticSnapshotReader.IDS;
+        var snapshot = DiagnosticSnapshotReader.read("feed",ids);
+        var features = mock(FeatureService.class);
+        var content = mock(ContentService.class);
+        when(features.userFeatures(7)).thenReturn(DiagnosticSnapshotReader.PROFILE);
+        when(features.itemFeatures(ids)).thenReturn(snapshot.features());
+        when(content.findByIds(ids)).thenReturn(snapshot.items());
+        var legacy = RankComparison.compare(7,ids,features,content,
+                new RuleRankService(features,content,new RankProperties()),onnx);
+        assertTrue(legacy.comparable());
+        assertTrue(batch.path("comparable").asBoolean());
+        assertEquals(legacy.artifact(),batch.at("/sides/1/artifact").asText());
+        assertEquals(legacy.rows().size(),batch.path("diff").size());
+        for (var item : legacy.rows()) {
+            var row = batch.at("/sides/1/items/"+(item.modelPosition()-1));
+            assertEquals(item.itemId(),row.path("itemId").asLong());
+            assertEquals(Math.round(item.modelScore()*10000d)/10000d,row.path("score").asDouble());
+            var change = batch.at("/diff/"+(item.rulePosition()-1));
+            assertEquals(item.itemId(),change.path("itemId").asLong());
+            assertEquals(item.gained().intValue(),change.get("delta").asInt());
+        }
+    }
+
     @Test void authenticatedDiagnosticsCannotEnterBusinessServices() throws Exception {
         installProbes();
         var expected = expectedRecall();
@@ -233,16 +287,17 @@ class DiagnosticApplicationIT {
         for (var option : caps.get("options")) {
             String mode = option.get("mode").asText();
             var sides = switch (mode) {
-                case "RANK" -> List.of(Map.of("rank","v1","rerank","none"),Map.of("rank","v1","rerank","diversity"));
+                case "RANK" -> List.of(Map.of("rank","v1","rerank","none"),Map.of("rank","onnx","rerank","none"));
                 case "NATURAL" -> List.of(Map.of("rank","v1","rerank","none"));
                 case "RECALL" -> List.of(Map.of("channel","I2I"),Map.of("channel","SWING"));
                 default -> List.of(Map.of("scenarioRef",option.at("/scenarioRefs/0").asText()));
             };
             var body = json.writeValueAsString(Map.of("revision",caps.get("revision"),"mode",mode,
-                    "scene",option.get("scene"),"fixtureRef",option.get("fixtureRef"),"size",3,"sides",sides));
+                    "scene",option.get("scene"),"fixtureRef",option.get("fixtureRef"),"size",mode.equals("RANK") ? DiagnosticSnapshotReader.IDS.size() : 3,"sides",sides));
             var batch = call(PATH+"compare",body,"ADMIN","edge",200);
             assertEquals(mode,batch.get("mode").asText());
             assertEquals(sides.size(),batch.get("sides").size());
+            if (mode.equals("RANK")) assertModelParity(batch);
             if (mode.equals("RECALL")) for (var side : batch.get("sides")) {
                 var reference = expected.get(side.get("served").asText());
                 assertEquals(reference.size(),side.get("items").size());

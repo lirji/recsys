@@ -20,6 +20,16 @@ public class DiagnosticBoundary implements WebMvcConfigurer, HandlerInterceptor 
         this.isolated = isolated;
     }
 
+    /** 只在扩展部署装配计算能力，不向诊断控制器传入完整在线排序服务。 */
+    @org.springframework.context.annotation.Bean
+    @org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(name={"recsys.security.enabled",
+            "recsys.debug.decisions.enabled","recsys.debug.decisions.extended",
+            "recsys.debug.decisions.isolation-required"},havingValue="true")
+    DiagnosticModel diagnosticModel(org.springframework.beans.factory.ObjectProvider<com.recsys.rank.OnnxRankService> services) {
+        var service = services.getIfAvailable();
+        return service == null ? DiagnosticModel.ABSENT : new DiagnosticModel(service::identity,service::predictSnapshot);
+    }
+
     @Override public void addInterceptors(InterceptorRegistry registry) {
         registry.addInterceptor(this);
     }

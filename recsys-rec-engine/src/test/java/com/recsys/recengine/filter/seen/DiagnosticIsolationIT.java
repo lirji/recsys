@@ -31,6 +31,9 @@ class DiagnosticIsolationIT {
     private final String stream = topic(), consumer = group();
     private final ObjectMapper json = new ObjectMapper();
     private MockMvc mvc;
+    private DiagnosticDecisionController controller;
+
+    @AfterEach void closeWorkers() { if (controller != null) controller.close(); }
 
     @AfterAll static void closeClient() { closeObserver(); }
 
@@ -78,7 +81,7 @@ class DiagnosticIsolationIT {
             when(auth.actor()).thenReturn("admin");
             when(auth.scope()).thenReturn("demo");
             when(auth.allows(eq("observation"),anyString(),eq("view"))).thenReturn(true);
-            var controller = new DiagnosticDecisionController(auth,7,"demo:01234567-1234-1234-1234-123456789012");
+            controller = new DiagnosticDecisionController(auth,7,"demo:01234567-1234-1234-1234-123456789012");
             mvc = MockMvcBuilders.standaloneSetup(controller).addInterceptors(new DiagnosticBoundary(true)).build();
             String revision = request("capabilities","{}",200).get("revision").asText();
             String body = """

@@ -28,7 +28,8 @@ final class DiagnosticSnapshotReader {
     static final List<Long> IDS = CATALOG.stream().map(Candidate::id).toList();
     static final Map<String,Double> PROFILE = Map.of("user_act_norm",0.5,"user_avg_rating",4d,
             "catavg:A",4.5,"catavg:B",3.5,"catavg:C",3d);
-    static final String VERSION = digest(List.of("synthetic-v2", CATALOG, PROFILE, SEEDS, QUOTA, INDEX,
+    static final String DATASET = "synthetic-v2";
+    static final String VERSION = digest(List.of(DATASET, CATALOG, PROFILE, SEEDS, QUOTA, INDEX,
             "v1:0.3:0.5", "diversity:1", "ad-slots:2,6", "CPC:2000000:0.2:1000000:0.15"));
 
     /** 顺序数组与按键排序的对象分别编码，避免哈希表迭代顺序影响同批核对。 */

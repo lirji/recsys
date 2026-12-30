@@ -21,7 +21,9 @@ import static com.recsys.recengine.DiagnosticComparisons.*;
 @PreAuthorize("hasRole('ADMIN')")
 @ConditionalOnProperty(name={"recsys.security.enabled","recsys.debug.decisions.enabled",
         "recsys.debug.decisions.extended","recsys.debug.decisions.isolation-required"},havingValue="true")
-public class DiagnosticDecisionController {
+public class DiagnosticDecisionController implements AutoCloseable {
+    private final DiagnosticWorkers workers;
+    private final DiagnosticModel model;
     private static final Logger AUDIT = LoggerFactory.getLogger("diagnostic.audit");
     private final DiagnosticAccess access;
     private final DiagnosticHistory history = new DiagnosticHistory(Clock.systemUTC());
@@ -29,11 +31,24 @@ public class DiagnosticDecisionController {
     private long minute;
     private int requests;
 
-    public DiagnosticDecisionController(ResourceAccess resources,
-            @Value("${recsys.debug.decisions.test-user}") long subject,
-            @Value("${recsys.feature.release}") String version) {
-        access = new DiagnosticAccess(resources,subject,version);
+    public DiagnosticDecisionController(ResourceAccess resources,long subject,String version) {
+        this(resources,subject,version,DiagnosticModel.ABSENT,16,500);
     }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    DiagnosticDecisionController(ResourceAccess resources,
+            @Value("${recsys.debug.decisions.test-user}") long subject,
+            @Value("${recsys.feature.release}") String version,
+            DiagnosticModel model,
+            @Value("${recsys.debug.decisions.threads:16}") int threads,
+            @Value("${recsys.debug.decisions.timeout-ms:500}") long timeoutMs) {
+        this.model = model;
+        access = new DiagnosticAccess(resources,subject,version,model);
+        workers = new DiagnosticWorkers(threads,timeoutMs);
+    }
+
+    @jakarta.annotation.PreDestroy
+    @Override public void close() { workers.close(); }
 
     /** 诊断请求独占配额，避免触碰正式流量计数。 */
     private synchronized boolean admit() {
@@ -77,7 +92,7 @@ public class DiagnosticDecisionController {
                     result = previous;
                 }
                 default -> {
-                    var response = compare(grant,body);
+                    var response = compare(grant,body,workers,model);
                     batch = response.batchId();
                     mode = response.mode();
                     result = response;

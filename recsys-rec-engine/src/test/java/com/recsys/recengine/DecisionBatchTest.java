@@ -14,6 +14,9 @@ import static com.recsys.recengine.DiagnosticSnapshotReader.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class DecisionBatchTest {
+    private final DiagnosticWorkers workers = new DiagnosticWorkers(4,1000);
+    @org.junit.jupiter.api.AfterEach void stop() { workers.close(); }
+
     private static final List<String> CHANNELS = List.of("I2I","SWING");
 
     @Test void invalidOrMissingIndexIsNotAnEmptyResult() {
@@ -23,7 +26,7 @@ class DecisionBatchTest {
                     Map.of(52L,List.of(new Hit(7,.2),new Hit(7,.1)),51L,List.of(new Hit(9,.5))))) {
                 var index = new HashMap<>(INDEX);
                 index.put(name,corrupt);
-                var batch = DiagnosticComparisons.recallBatch("r","d",CHANNELS,3,index);
+                var batch = DiagnosticComparisons.recallBatch("r","d",CHANNELS,3,index,workers);
                 assertFalse(batch.comparable());
                 assertNull(batch.diff());
                 var failed = batch.sides().get(CHANNELS.indexOf(name));
@@ -37,8 +40,8 @@ class DecisionBatchTest {
     @Test void stableInputAndTiesUseNumericIdBeforeTruncation() {
         var index = new HashMap<>(INDEX);
         index.put("I2I",Map.of(52L,List.of(new Hit(9,.8),new Hit(3,.8)),51L,List.of(new Hit(9,.6))));
-        var first = DiagnosticComparisons.recallBatch("r","d",CHANNELS,1,index);
-        var second = DiagnosticComparisons.recallBatch("r","d",CHANNELS,1,index);
+        var first = DiagnosticComparisons.recallBatch("r","d",CHANNELS,1,index,workers);
+        var second = DiagnosticComparisons.recallBatch("r","d",CHANNELS,1,index,workers);
         assertNotEquals(first.batchId(),second.batchId());
         assertEquals(first.diff(),second.diff());
         assertEquals(first.sides().getFirst().items(),second.sides().getFirst().items());
@@ -47,7 +50,7 @@ class DecisionBatchTest {
         assertNotEquals(first.sides().getFirst().artifact(),first.sides().getLast().artifact());
         for (String name : CHANNELS) {
             index.put(name,Map.of(52L,List.of(),51L,List.of()));
-            var batch = DiagnosticComparisons.recallBatch("r","d",CHANNELS,3,index);
+            var batch = DiagnosticComparisons.recallBatch("r","d",CHANNELS,3,index,workers);
             assertTrue(batch.comparable());
             assertEquals(name.equals("I2I") ? Double.valueOf(0) : null,((Map<?,?>)batch.diff()).get("jaccard"));
         }

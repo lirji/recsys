@@ -19,6 +19,8 @@ class DiagnosticDecisionControllerTest {
     private final ObjectMapper json = new ObjectMapper();
     private String revision;
 
+    @AfterEach void stop() { controller.close(); }
+
     @BeforeEach void authorize() {
         when(access.actor()).thenReturn("admin-1");
         when(access.scope()).thenReturn("demo");
@@ -87,16 +89,18 @@ class DiagnosticDecisionControllerTest {
     @Test void historyBoundedAndExpiresAtFiveMinutes() throws Exception {
         var clock = mock(Clock.class);
         var history = new DiagnosticHistory(clock);
-        var grant = new DiagnosticAccess(access,7,release).current();
+        var grant = new DiagnosticAccess(access,7,release,DiagnosticModel.ABSENT).current();
         var input = json.readTree(command("ADS","[{\"scenarioRef\":\"single-cpc\"}]"));
-        var first = DiagnosticComparisons.compare(grant,input);
-        history.save(grant,first);
-        for (int i=0;i<63;i++) history.save(grant,DiagnosticComparisons.compare(grant,input));
-        assertNotNull(history.get(grant,first.batchId()));
-        var last = DiagnosticComparisons.compare(grant,input);
-        history.save(grant,last);
-        assertThrows(PublicHttpException.class,()->history.get(grant,first.batchId()));
-        when(clock.millis()).thenReturn(300_000L);
-        assertThrows(PublicHttpException.class,()->history.get(grant,last.batchId()));
+        try (var workers = new DiagnosticWorkers(2,1000)) {
+            var first = DiagnosticComparisons.compare(grant,input,workers,DiagnosticModel.ABSENT);
+            history.save(grant,first);
+            for (int i=0;i<63;i++) history.save(grant,DiagnosticComparisons.compare(grant,input,workers,DiagnosticModel.ABSENT));
+            assertNotNull(history.get(grant,first.batchId()));
+            var last = DiagnosticComparisons.compare(grant,input,workers,DiagnosticModel.ABSENT);
+            history.save(grant,last);
+            assertThrows(PublicHttpException.class,()->history.get(grant,first.batchId()));
+            when(clock.millis()).thenReturn(300_000L);
+            assertThrows(PublicHttpException.class,()->history.get(grant,last.batchId()));
+        }
     }
 }
