@@ -142,6 +142,9 @@ class NaturalCandidatesTest {
         assertTrue(com.recsys.common.behavior.LegacyDelivery.matches("trial",first.items().getFirst().exposureId()));
         assertNotEquals(first.items().getFirst().exposureId(),second.items().getFirst().exposureId());
         verify(exposures).logWithEvidence(eq(1L),eq("feed"),anyString(),eq(first.items()),isNull(),eq(choice));
+        var diagnostic = orchestrator.recommend(request,true);
+        assertFalse(diagnostic.items().isEmpty());
+        verify(exposures).log(eq(1L),eq("feed"),anyString(),eq(diagnostic.items()));
         doThrow(com.recsys.platform.web.PersonalRequests.unavailable()).when(exposures)
                 .logWithEvidence(eq(1L),eq("feed"),anyString(),anyList(),isNull(),eq(choice));
         var failure=assertThrows(com.recsys.platform.web.PublicHttpException.class,()->orchestrator.recommend(request));

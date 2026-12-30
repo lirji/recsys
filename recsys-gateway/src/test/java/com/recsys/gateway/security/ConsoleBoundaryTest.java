@@ -135,6 +135,31 @@ class ConsoleBoundaryTest {
         catalog(true,false).post().uri("/api/advertiser").header(cmd,id).exchange().expectStatus().isEqualTo(503);
     }
 
+    @Test void diagnosticRejectsAmbiguousRequestsAndChunkedOverflowBeforeRouting() {
+        var guard=new ConsoleWriteFilter(false,0,false,errors);
+        var routed=new java.util.concurrent.atomic.AtomicInteger();
+        var client=WebTestClient.bindToWebHandler(x->guard.filter(x,e->{
+            routed.incrementAndGet();
+            return e.getResponse().writeWith(e.getRequest().getBody());
+        })).build();
+        String path="/api/debug/decisions";
+        var json=org.springframework.http.MediaType.APPLICATION_JSON;
+        for(String query:List.of("?userId=7","?mode=recall&mode=recall","?mode=unknown","?source=DIAGNOSTIC"))
+            client.post().uri(path+query).contentType(json).bodyValue("[1,2]").exchange().expectStatus().isBadRequest();
+        client.get().uri(path).exchange().expectStatus().isBadRequest();
+        client.post().uri(path).contentType(json).header("Content-Encoding","gzip").bodyValue("[1,2]")
+                .exchange().expectStatus().isBadRequest();
+        client.post().uri(path).contentType(json).body(reactor.core.publisher.Flux.just(new byte[4096],new byte[1]),byte[].class)
+                .exchange().expectStatus().isBadRequest();
+        client.post().uri(path+"?mode=recall").bodyValue("x").exchange().expectStatus().isBadRequest();
+        client.post().uri(path).contentType(json).exchange().expectStatus().isBadRequest();
+        org.junit.jupiter.api.Assertions.assertEquals(0,routed.get());
+        client.post().uri(path+"?mode=recall").exchange().expectStatus().isOk();
+        client.post().uri(path).contentType(json).bodyValue("[1,2]").exchange().expectStatus().isOk()
+                .expectHeader().valueEquals("Cache-Control","no-store").expectBody(String.class).isEqualTo("[1,2]");
+        org.junit.jupiter.api.Assertions.assertEquals(2,routed.get());
+    }
+
     @Test void syntheticImagesHaveOneBoundedPathAndScope() {
         var off=new ConsoleWriteFilter(false,0,false,errors);
         var client=WebTestClient.bindToWebHandler(x->off.filter(x,e->e.getResponse().setComplete())).build();
