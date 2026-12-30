@@ -71,6 +71,18 @@ mvn -o -B -pl recsys-rec-engine -am test -Dsurefire.failIfNoSpecifiedTests=false
 python3 -B scripts/check_isolated_feed_load.py "$BASE/window.json"
 ```
 
+<a id="gateway-measurement"></a>
+#### 2026-12-30 网关窗口实测
+
+本地两个 Java 进程、12 个固定物品、规则排序、模拟广告目录，每页 3 项，2 请求/秒，300 秒。按同一客户端单调时钟计算，分位取全部已发请求的最近秩。成功要求主体正确、页内三项唯一、曝光编号不复用。两轮均未满足 600/600。
+
+|轮次|计划 / 发出 / 满额|P50 / P95 / P99 毫秒|非满额观测|
+|---|---|---|---|
+|其他回归同时运行，默认配置|600 / 600 / 593|68.143 / 412.861 / 1089.355|7 次错误，旧版请求账未记录 HTTP 状态，无法再细分|
+|启用 share-hot，本任务暂停其他 Maven 回归|600 / 600 / 599|25.884 / 245.800 / 415.870|全部 HTTP 200。序号 244（从 0 开始）耗时 376.955 毫秒，返回 0 项|
+
+预读耗时分别为 241.978 和 56.641 毫秒。两轮均有 MIND、TIGER、双塔缺模型提示，未验证高级召回全量链路。配置与后台负载一同变化，无法分离各自的影响。当前请求账不能确定空页的内部原因。下次应把该请求的候选数、召回通道超时或拒绝、热点读取和过滤阶段分别关联，保留原 150 毫秒预算及全分母。两份匿名 JSON 的 SHA-256 分别为 `8cfac51b846fa2eb5d10ef9c13426afd17cf8da5428a362976f1e8db0a9280b1` 与 `f16fbff70ce582021145ef4f32f18e9cfd417d464c1c87dfc9fb5022de4bdf99`。
+
 ### 38、40 离线五臂对比
 
 用 `python3 -B scripts/test_batch2_search.py` 验证计分和拒绝路径。对冻结的合成全标注集运行 `python3 -B scripts/batch2_search.py "$BASE/pool.jsonl" "$BASE/arms.jsonl"`。两个输入分别由独立真值和检索回放产生，每行一个 JSON 对象，字段如下。
