@@ -29,8 +29,14 @@ final class DiagnosticSnapshotReader {
     static final Map<String,Double> PROFILE = Map.of("user_act_norm",0.5,"user_avg_rating",4d,
             "catavg:A",4.5,"catavg:B",3.5,"catavg:C",3d);
     static final String DATASET = "synthetic-v2";
+    // 仅用于重排的六维合成向量，排序模型输入契约不变。
+    static final Map<Long,List<Float>> VECTORS = Map.of(
+            7L,List.of(1f,0f,0f,0f,0f,0f), 9L,List.of(.99f,.13f,0f,0f,0f,0f),
+            3L,List.of(0f,0f,1f,0f,0f,0f), 8L,List.of(0f,0f,.8f,.6f,0f,0f),
+            4L,List.of(0f,0f,0f,0f,1f,0f), 6L,List.of(0f,0f,0f,0f,.7f,.7f));
+    static final Map<String,String> PARAMS = Map.of("maxSameCategory","1","lambda","0.8","dppAlpha","1.0");
     static final String VERSION = digest(List.of(DATASET, CATALOG, PROFILE, SEEDS, QUOTA, INDEX,
-            "v1:0.3:0.5", "diversity:1", "ad-slots:2,6", "CPC:2000000:0.2:1000000:0.15"));
+            "v1:0.3:0.5", VECTORS, PARAMS, "ad-slots:2,6", "CPC:2000000:0.2:1000000:0.15"));
 
     /** 顺序数组与按键排序的对象分别编码，避免哈希表迭代顺序影响同批核对。 */
     static String digest(Object value) {
@@ -41,15 +47,19 @@ final class DiagnosticSnapshotReader {
         }
     }
 
-    record Snapshot(List<Long> ids, Map<Long, Item> items, Map<Long, Map<String, Double>> features, String digest) {}
+    record Snapshot(List<Long> ids, Map<Long, Item> items, Map<Long, Map<String, Double>> features,
+                    Map<Long,List<Float>> vectors, String digest) {}
     static Snapshot read(String scene, List<Long> ids) {
         var items = new HashMap<Long, Item>();
         var values = new HashMap<Long, Map<String, Double>>();
+        var vectors = new HashMap<Long,List<Float>>();
         for (Candidate c : CATALOG) {
             if (!ids.contains(c.id)) continue;
+            if (VECTORS.containsKey(c.id)) vectors.put(c.id,VECTORS.get(c.id));
             items.put(c.id, new Item(c.id, "synthetic", c.category, List.of(), "", c.popularity));
             values.put(c.id, Map.of("item_pop_norm", c.popularity, "item_avg_rating", 4d));
         }
-        return new Snapshot(List.copyOf(ids),Map.copyOf(items),Map.copyOf(values),digest(List.of(VERSION,scene,ids,items,values,PROFILE)));
+        return new Snapshot(List.copyOf(ids),Map.copyOf(items),Map.copyOf(values),Map.copyOf(vectors),
+                digest(List.of(VERSION,scene,ids,items,values,vectors,PROFILE)));
     }
 }

@@ -310,6 +310,14 @@ class DiagnosticApplicationIT {
             last = json.writeValueAsString(Map.of("batchId",batch.get("batchId")));
             assertEquals(batch,call(PATH+"history",last,"ADMIN","edge",200));
         }
+        // 排序对照也必须通过只读探针，尤其不能回到线上嵌入查询。
+        var vectors = call(PATH+"compare",json.writeValueAsString(Map.of("revision",caps.get("revision"),
+                "mode","RANK","scene","feed","fixtureRef","catalog-a","size",3,"sides",List.of(
+                Map.of("rank","v1","rerank","mmr"),Map.of("rank","v1","rerank","dpp")))),"ADMIN","edge",200);
+        assertTrue(vectors.get("comparable").asBoolean());
+        assertEquals(6,vectors.get("diff").size());
+        assertEquals("9",vectors.at("/sides/0/items/1/itemId").asText());
+        assertEquals("3",vectors.at("/sides/1/items/1/itemId").asText());
         when(authz.check(any(),eq("view"),any(),any())).thenReturn(false);
         call(PATH+"history",last,"ADMIN","edge",403);
         verifyNoInteractions(exposures,experiments,shadow,ads,recommendation,advertising,feed,embedding);

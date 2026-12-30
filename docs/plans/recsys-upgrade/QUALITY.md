@@ -328,6 +328,8 @@ RELEASE_AUDIT 的 schemaVersion=1 兼容原文件和运行键。版本 2 追加 
 
 **ONNX 准入。** 仅对合成样本的 RANK 选项开放。在第 27 项的专用栈上追加 [只读排序包挂载](../../../docker/compose.rank-bundle.yml)，提供独立核准的 RANK_BUNDLE_DIR 与 RANK_BUNDLE_SHA256。沿用引擎五维排序包，核验清单、模型、特征顺序、输入形状和动态批次推理。清单中 scope 与部署范围一致，datasetId 为 `synthetic-v2`，featureVersion 等于完整 FEATURE_RELEASE，vectorVersion 为 `none`，策略 probeRef 为 `catalog-a`。缺件或不匹配时不提供 ONNX 选项，不能改用默认模型。版本摘要包含实际会话和清单身份，响应前复核发生变化时整批返回 409。两侧只允许改变排序或重排之一，完整候选算完位次差后再截断。模型执行异常保留成功侧，不使用规则排序替代模型。
 
+**向量重排。** RANK 在同一排序下比较 none、diversity、mmr、dpp 时只计算一次排序，两侧共享不可变候选和分数。catalog-a 的六维合成向量仅用于重排，与固定参数（类目上限 1、MMR λ=0.8、DPP α=1）一起纳入快照摘要，不改变 ONNX 输入。诊断复用线上贪心算法，计算完整顺序后才裁剪。缺行、维度异常、非有限或零范数、DPP 无法排完时该侧不可用，不按类目补齐，不生成差值。线上小池直出和缺向量时的类目逻辑保持原样。RerankVectorsPostgresTest 使用 pgvector 数据对照完整顺序的前缀和线上输出。
+
 **计算限制。** 每批的计算阶段共享同一个单调时钟截止点。默认 `recsys.debug.decisions.timeout-ms=500`（1～10000），`recsys.debug.decisions.threads=16`（1～16）。线程数上限按 8 个在途请求各两侧设置，不排队。整批无法取得计算线程返回 429，部分拒绝标记 REJECTED，迟到标记 TIMEOUT。超时取消不等于原生推理已结束，未退出的计算仍占用线程，不能覆盖内存历史。该时限不包含鉴权与 HTTP 传输。
 
 **复验。** `DiagnosticApplicationIT` 在临时目录创建五维测试包，用完整引擎逐项核对扩展接口与原 RankComparison 的真实 ONNX 分数、位次和变化量。`DiagnosticModelTest` 验证身份错配、模型中途变化、非法概率、超时、部分拒绝及过载。模型样例只验证接口与计算一致性，不作为真实模型效果证据。

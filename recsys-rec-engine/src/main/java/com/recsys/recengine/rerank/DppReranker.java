@@ -58,6 +58,16 @@ public class DppReranker implements Reranker {
             return out;
         }
 
+        var vecs = loadEmbeddings(pool.stream().map(RerankCandidate::itemId).toList());
+        var order = select(pool, size, alpha, (a,b) -> similarity(a,b,vecs,in.itemMap()));
+        List<RecommendItem> out = new ArrayList<>(order.size());
+        for (var candidate : order) out.add(build(candidate, in));
+        return out;
+    }
+
+    /** 共享贪心选择过程，调用方决定相似度来源和是否需要全量顺序。 */
+    static List<RerankCandidate> select(List<RerankCandidate> pool, int size, double alpha,
+                                        java.util.function.ToDoubleBiFunction<Long,Long> similarity) {
         int n = pool.size();
         // 相关性归一化到 [0,1](列表已降序)→ 质量 q_i = exp(alpha·relNorm)
         double maxRel = pool.get(0).score();
@@ -70,7 +80,6 @@ public class DppReranker implements Reranker {
             double relNorm = span > 0 ? (pool.get(i).score() - minRel) / span : 1.0;
             q[i] = Math.exp(alpha * relNorm);
         }
-        Map<Long, float[]> vecs = loadEmbeddings(pool.stream().map(RerankCandidate::itemId).toList());
 
         // 快速贪心 MAP:d²[i]=L_ii=q_i²;c[i] 累积每步的 Cholesky 分量(定长 size)
         double[] d2 = new double[n];
@@ -93,7 +102,7 @@ public class DppReranker implements Reranker {
                 if (sel[i]) {
                     continue;
                 }
-                double lji = q[j] * q[i] * similarity(ids[j], ids[i], vecs, in.itemMap());
+                double lji = q[j] * q[i] * similarity.applyAsDouble(ids[j], ids[i]);
                 double dot = 0;
                 for (int t = 0; t < step; t++) {
                     dot += c[j][t] * c[i][t];
@@ -111,9 +120,9 @@ public class DppReranker implements Reranker {
             j = next;
         }
 
-        List<RecommendItem> out = new ArrayList<>(order.size());
+        List<RerankCandidate> out = new ArrayList<>(order.size());
         for (int idx : order) {
-            out.add(build(pool.get(idx), in));
+            out.add(pool.get(idx));
         }
         return out;
     }

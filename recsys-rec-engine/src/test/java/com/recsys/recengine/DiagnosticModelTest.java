@@ -180,4 +180,20 @@ class DiagnosticModelTest {
             }
         }
     }
+
+    @Test void sameRankRunsOnceAndDiffIncludesHiddenCandidates() {
+        var calls = new AtomicInteger();
+        start(2,1000,x -> { calls.incrementAndGet(); return new float[]{1,.9f,.5f}; });
+        var batch = call("compare","""
+                {"mode":"RANK","revision":"%s","fixtureRef":"catalog-a","scene":"feed","size":2,
+                 "candidateIds":["7","9","3"],"sides":[{"rank":"onnx","rerank":"mmr"},{"rank":"onnx","rerank":"dpp"}]}
+                """.formatted(revision));
+        assertEquals(1,calls.get());
+        assertTrue(batch.get("comparable").asBoolean());
+        assertEquals(3,batch.get("diff").size());
+        assertEquals("onnx/mmr",batch.at("/sides/0/served").asText());
+        assertEquals("onnx/dpp",batch.at("/sides/1/served").asText());
+        assertEquals("9",batch.at("/sides/0/items/1/itemId").asText());
+        assertEquals("3",batch.at("/sides/1/items/1/itemId").asText());
+    }
 }

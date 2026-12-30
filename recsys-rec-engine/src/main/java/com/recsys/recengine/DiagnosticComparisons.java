@@ -17,6 +17,8 @@ import com.recsys.rank.RankProperties;
 import com.recsys.rank.RuleRankService;
 import com.recsys.recengine.rerank.*;
 import java.util.*;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.ExecutionException;
 import static com.recsys.recengine.DiagnosticRequest.require;
 import static com.recsys.recengine.DiagnosticSnapshotReader.*;
 
@@ -98,13 +100,17 @@ final class DiagnosticComparisons {
         if (recall) return recallBatch(revision,input,strategies,size,INDEX,workers);
         long observedAt = System.currentTimeMillis();
         var identity = grant.model();
+        // 重排对照只推理一次。由先启动的工作线程执行，避免单线程池等待嵌套任务。
+        var shared = rank && sides.get(0).get("rank").equals(sides.get(1).get("rank"))
+                ? new FutureTask<>(() -> score(snapshot,strategies.getFirst(),model)) : null;
         var results = workers.run(strategies,input,strategy -> {
             long start = System.nanoTime();
             boolean onnx = strategy.startsWith("onnx/");
             List<Map<String,Object>> items = switch (mode) {
                 case "ADS" -> auction();
                 case "FEED" -> mix(snapshot, size);
-                default -> natural(snapshot,strategy,model).stream().map(i -> organic(i.itemId(), i.score())).toList();
+                default -> rerank(snapshot,strategy,shared == null ? score(snapshot,strategy,model) : await(shared))
+                        .stream().map(i -> organic(i.itemId(), i.score())).toList();
             };
             var rows = new ArrayList<Map<String,Object>>();
             for (var item : items) {
@@ -182,15 +188,22 @@ final class DiagnosticComparisons {
 
     /** 固定候选不能触发规则服务的缺特征默认值，也不能把非法策略当成多样性重排。 */
     static List<RecommendItem> natural(Snapshot snapshot, String strategy) {
-        return natural(snapshot,strategy,DiagnosticModel.ABSENT);
+        return rerank(snapshot,strategy,score(snapshot,strategy,DiagnosticModel.ABSENT));
     }
 
-    private static List<RecommendItem> natural(Snapshot snapshot, String strategy, DiagnosticModel model) {
-        Reranker reranker = switch (strategy) {
-            case "v1/none","onnx/none" -> new NoopReranker();
-            case "v1/diversity","onnx/diversity" -> new DiversityReranker(new RecEngineProperties());
-            default -> throw new PublicHttpException(ErrorCode.BAD_REQUEST);
-        };
+    private static List<RerankCandidate> await(FutureTask<List<RerankCandidate>> task) {
+        task.run();
+        try {
+            return task.get();
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(interrupted);
+        } catch (ExecutionException failed) {
+            throw new IllegalStateException(failed.getCause());
+        }
+    }
+
+    private static List<RerankCandidate> score(Snapshot snapshot, String strategy, DiagnosticModel model) {
         for (long id : snapshot.ids()) {
             var item = snapshot.items().get(id);
             var fields = snapshot.features().get(id);
@@ -209,7 +222,18 @@ final class DiagnosticComparisons {
             candidates = RuleRankService.scoreFrozen(snapshot.ids(),PROFILE,snapshot.features(),snapshot.items(),weights)
                     .stream().map(r -> new RerankCandidate(r.itemId(),r.score())).toList();
         }
-        var in = new RerankInput(candidates.size(),Map.of(),snapshot.items(),Map.of("maxSameCategory","1"));
+        return List.copyOf(candidates);
+    }
+
+    private static List<RecommendItem> rerank(Snapshot snapshot, String strategy, List<RerankCandidate> candidates) {
+        Reranker reranker = switch (strategy) {
+            case "v1/none","onnx/none" -> new NoopReranker();
+            case "v1/diversity","onnx/diversity" -> new DiversityReranker(new RecEngineProperties());
+            case "v1/mmr","onnx/mmr" -> new FrozenVectorReranker("mmr",snapshot.vectors());
+            case "v1/dpp","onnx/dpp" -> new FrozenVectorReranker("dpp",snapshot.vectors());
+            default -> throw new PublicHttpException(ErrorCode.BAD_REQUEST);
+        };
+        var in = new RerankInput(candidates.size(),Map.of(),snapshot.items(),PARAMS);
         var result = reranker.rerank(candidates,in);
         var remaining = new HashSet<>(snapshot.ids());
         for (var row : result) {

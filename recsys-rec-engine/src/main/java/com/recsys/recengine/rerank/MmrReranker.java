@@ -59,6 +59,16 @@ public class MmrReranker implements Reranker {
             return out;
         }
 
+        var vecs = loadEmbeddings(pool.stream().map(RerankCandidate::itemId).toList());
+        var order = select(pool, size, lambda, (a,b) -> sim(a,b,vecs,in.itemMap()));
+        List<RecommendItem> out = new ArrayList<>(order.size());
+        for (var candidate : order) out.add(build(candidate, in));
+        return out;
+    }
+
+    /** 共享贪心选择过程，调用方决定相似度来源和是否需要全量顺序。 */
+    static List<RerankCandidate> select(List<RerankCandidate> pool, int size, double lambda,
+                                        java.util.function.ToDoubleBiFunction<Long,Long> similarity) {
         // 相关性归一化到 [0,1]
         double maxRel = pool.get(0).score();
         double minRel = pool.get(pool.size() - 1).score();
@@ -68,17 +78,14 @@ public class MmrReranker implements Reranker {
             rel.put(c.itemId(), span > 0 ? (c.score() - minRel) / span : 1.0);
         }
 
-        List<Long> ids = pool.stream().map(RerankCandidate::itemId).toList();
-        Map<Long, float[]> vecs = loadEmbeddings(ids);
-
         List<RerankCandidate> remaining = new ArrayList<>(pool);
         List<Long> selected = new ArrayList<>(size);
-        List<RecommendItem> out = new ArrayList<>(size);
+        List<RerankCandidate> out = new ArrayList<>(size);
 
         // 第一个直接取相关性最高(列表已降序)
         RerankCandidate first = remaining.remove(0);
         selected.add(first.itemId());
-        out.add(build(first, in));
+        out.add(first);
 
         while (out.size() < size && !remaining.isEmpty()) {
             double bestMmr = -Double.MAX_VALUE;
@@ -87,7 +94,7 @@ public class MmrReranker implements Reranker {
                 RerankCandidate c = remaining.get(k);
                 double maxSim = 0.0;
                 for (long s : selected) {
-                    maxSim = Math.max(maxSim, sim(c.itemId(), s, vecs, in.itemMap()));
+                    maxSim = Math.max(maxSim, similarity.applyAsDouble(c.itemId(), s));
                 }
                 double mmr = lambda * rel.get(c.itemId()) - (1 - lambda) * maxSim;
                 if (mmr > bestMmr) {
@@ -97,7 +104,7 @@ public class MmrReranker implements Reranker {
             }
             RerankCandidate picked = remaining.remove(bestIdx);
             selected.add(picked.itemId());
-            out.add(build(picked, in));
+            out.add(picked);
         }
         return out;
     }
@@ -117,7 +124,7 @@ public class MmrReranker implements Reranker {
         return 0.0;
     }
 
-    private static double cosine(float[] a, float[] b) {
+    static double cosine(float[] a, float[] b) {
         if (a.length != b.length) {
             return 0.0;
         }

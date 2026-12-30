@@ -41,7 +41,7 @@ final class DiagnosticAccess {
         var options = new ArrayList<Option>();
         var identity = rank ? model.eligible(release) : null;
         if (rank) options.add(new Option("RANK","feed","catalog-a",
-                identity == null ? List.of("v1") : List.of("v1","onnx"),List.of("none","diversity"),NONE,NONE));
+                identity == null ? List.of("v1") : List.of("v1","onnx"),List.of("none","diversity","mmr","dpp"),NONE,NONE));
         if (recall) options.add(new Option("RECALL","feed","catalog-a", NONE,NONE,List.of("I2I","SWING"),NONE));
         if (rank && recall) {
             options.add(natural("NATURAL","feed"));

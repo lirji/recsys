@@ -78,7 +78,7 @@ class DecisionBatchTest {
         verify(features).userFeatures(7);
         verify(features).itemFeatures(ids);
         verify(content).findByIds(ids);
-        var missing = new Snapshot(ids,snapshot.items(),Map.of(),snapshot.digest());
+        var missing = new Snapshot(ids,snapshot.items(),Map.of(),snapshot.vectors(),snapshot.digest());
         for (String method : List.of("v1/none","v1/diversity"))
             assertThrows(PublicHttpException.class,() -> DiagnosticComparisons.natural(missing,method));
         assertThrows(PublicHttpException.class,() -> DiagnosticComparisons.natural(snapshot,"v1/other"));
@@ -96,5 +96,22 @@ class DecisionBatchTest {
             assertEquals(.9,items.getLast().recallScore());
             assertEquals(channel,items.getLast().channel());
         }
+    }
+
+    @Test void invalidVectorsAndIncompleteDppCannotBecomeFullRankings() {
+        var base = read("feed",IDS);
+        var rows = new HashMap<>(base.vectors());
+        for (String strategy : List.of("v1/mmr","v1/dpp")) {
+            assertEquals(IDS.size(),DiagnosticComparisons.natural(base,strategy).size());
+            for (var row : Arrays.asList(null,List.of(1f),List.of(0f,0f,0f,0f,0f,0f),List.of(Float.NaN,1f,0f,0f,0f,0f))) {
+                if (row == null) rows.remove(9L);
+                else rows.put(9L,row);
+                var invalid = new Snapshot(IDS,base.items(),base.features(),Map.copyOf(rows),base.digest());
+                assertThrows(IllegalArgumentException.class,()->DiagnosticComparisons.natural(invalid,strategy));
+            }
+        }
+        rows.put(9L,rows.get(7L));
+        var singular = new Snapshot(IDS,base.items(),base.features(),rows,base.digest());
+        assertThrows(PublicHttpException.class,()->DiagnosticComparisons.natural(singular,"v1/dpp"));
     }
 }
