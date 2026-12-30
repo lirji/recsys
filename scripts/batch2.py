@@ -95,7 +95,7 @@ def expected_methods(source):
     return sorted(methods)
 
 
-def manifest(items, run_id, revision, dfm_pin=None):
+def manifest(items, run_id, revision, dfm_pin=None, *, archived=False):
     require(set(CASES) == set(SUITES) and sum(map(len, CASES.values())) == 74, '场景目录不完整')
     require(items and items == sorted(set(items)) and set(items) <= set(SUITES), '编号不合法')
     require(str(uuid.UUID(run_id)) == run_id, '运行号不合法')
@@ -107,14 +107,23 @@ def manifest(items, run_id, revision, dfm_pin=None):
         inputs['dfm'] = dfm_pin
     required = set(s for n in items for s in SUITES[n])
     suites = {}
-    for file in command('git', 'ls-files', '*/src/test/java/*.java').splitlines():
+    if archived:
+        # 旧回执按原提交核验。当前分支后续增删用例不应篡改已冻结分母。
+        require(re.fullmatch(r'[0-9a-f]{40}', revision), '提交号无效')
+        files = command('git', 'ls-tree', '-r', '--name-only', revision).splitlines()
+    else:
+        files = command('git', 'ls-files', '*/src/test/java/*.java').splitlines()
+    for file in files:
+        if '/src/test/java/' not in file or not file.endswith('.java'):
+            continue
         path = PROJECT / file
         if path.stem not in required:
             continue
         require(path.stem not in suites, '测试类重名')
         module, name = file[:-5].split('/src/test/java/')
         suites[path.stem] = dict(module=module, name=name.replace('/', '.'),
-                                 methods=expected_methods(path.read_text()))
+                                 methods=expected_methods(command('git', 'show', revision + ':' + file)
+                                                          if archived else path.read_text()))
     require(set(suites) == required, '缺少测试源码')
     return dict(schema=1, runId=run_id, revision=revision, items=items, suites=suites,
                 profile='component', inputs=inputs,
@@ -276,12 +285,20 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=['init', 'check', 'run', 'verify', 'inspect', 'close'])
     parser.add_argument('--root', type=Path, required=True)
-    parser.add_argument('--plan', type=Path, required=True)
+    parser.add_argument('--plan', type=Path)
     parser.add_argument('--item', action='append')
     parser.add_argument('--case', default='component')
     args = parser.parse_args()
     root = args.root.absolute()
     require(root.resolve() == root and not root.is_relative_to(PROJECT), '证据目录必须在仓库外且无链接')
+    if args.action in ('init', 'check', 'run'):
+        require(args.plan is not None, '初始化、检查与执行需要外部计划')
+        location = args.plan.absolute()
+        require(location.resolve() == location and not location.is_relative_to(PROJECT), '计划须在仓库外且无链接')
+        require(root.parent.is_dir() and root.parent.stat().st_uid == os.getuid()
+                and not root.parent.stat().st_mode & 0o077, '请在本用户私有目录下创建批次')
+    elif args.plan is None:
+        args.plan = root / 'plan.json'
     if args.action == 'init':
         require(args.case == 'component', '该专项不可通过组件回归初始化')
         items = sorted(args.item or SUITES)
@@ -305,13 +322,17 @@ def main():
     if args.action == 'inspect':
         print(plan['runId'], sorted(p.name for p in root.iterdir()))
         return 0
-    require(plan == manifest(plan['items'], plan['runId'], plan['revision'], plan['inputs'].get('dfm')),
-            '测试分母与源码不符')
+    require(plan == manifest(plan['items'], plan['runId'], plan['revision'], plan['inputs'].get('dfm'), archived=True),
+            '测试分母与原始提交不符')
     expected = summary(root, plan)
     require(read(root / 'summary.json') == expected, '报告不一致')
-    if args.action == 'close':
+    sealed = root / 'closed.json'
+    seal = dict(runId=plan['runId'], summary=digest(root / 'summary.json'))
+    if sealed.exists() or sealed.is_symlink():
+        require(read(sealed) == seal, '封存摘要漂移')
+    elif args.action == 'close':
         # 组件容器归各套件的 Testcontainers 生命周期管理。这里仅封存，绝不清共享资源。
-        write(root / 'closed.json', dict(runId=plan['runId'], summary=digest(root / 'summary.json')))
+        write(sealed, seal)
     print('组件回归通过', expected['suites'], expected['tests'], '专项场景未执行')
     return 0
 

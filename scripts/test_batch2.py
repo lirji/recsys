@@ -32,6 +32,15 @@ class GateTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             b.expected_methods('@ParameterizedTest @MethodSource void probe(String x) {}')
 
+    def test_archived_revision_and_missing_plan(self):
+        with self.assertRaises(ValueError), patch.object(b, 'command') as command:
+            b.manifest(['08'], '12223344-1234-4111-8111-123456789012', 'HEAD', archived=True)
+        command.assert_not_called()
+        with patch.object(b.sys, 'argv', ['batch2', 'run', '--root', str(self.root/'absent')]), \
+                patch.object(b, 'launch') as launch, self.assertRaises(ValueError):
+            b.main()
+        launch.assert_not_called()
+
     def test_denominator(self):
         self.assertEqual(21, len(b.SUITES))
         self.assertEqual(set(b.SUITES), set(b.CASES))
