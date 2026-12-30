@@ -3,7 +3,7 @@ import { lazy, type ComponentType } from 'react';
 export class PageLoadError extends Error {}
 
 // React 会复用被拒绝的模块 Promise。区分加载和渲染失败，避免局部重试始终命中同一次失败。
-export function lazyPage(load: () => Promise<{ default: ComponentType }>) {
+export function lazyPage<P extends object>(load: () => Promise<{ default: ComponentType<P> }>) {
   return lazy(async () => {
     try {
       return await load();

@@ -126,3 +126,19 @@ main.tsx / AuthProvider / GlobalUserProvider / BrowserRouter
 2. console/src/config/features.ts 增加默认关闭的域开关及独立写开关。api/pilot.ts 复用 scopedGet、身份代和响应校验。router.tsx 与 pages/adv/AdvertiserDetail.tsx 挂载 ScopedPanel → operation-access → 受权入口或页头、原号回查和各域组件。未授权不挂载，403 或切换身份清数据。空、加载、错误可辨，确认锁定对象、版本与金额，未知先查原号，冲突重读，禁自动补发。
 3. pages/adv/pilot 下按第 1 节路由拆分。Campaigns 核对 campaigns → 计划 → groups → 组 → ads → 广告，campaign-commands 附双命令头。Simulation 用 simulations/inputs、simulations 和 simulation-commands 冻结、取消及核对区间。Conversions 用 conversion-events 时间窗和管理号只读。Finance 用 finance/accounts、commands、entries、statements 分权核查，禁止自审，审批回查原申请。游标与焦点按来源恢复，缺少服务端事实不推算。
 4. 在 playwright.extensions.config.ts 隔离开启，e2e-extensions 按六个断点测拒绝、错误归属、传播与有效、重复提交、超时与 404、原号恢复、无回传写、跨页返回、区间和金额。令牌、类型、单元、构建与对应后端验证分别登记。验收要求跨户详情和越权写为零、错误数据不能触发写、版本与阶段一致。若出现版本混用或错误回执立即关闭对应写开关，仍保留原号查询，关闭域入口可回退原页面。后续 46～48 继续按前述版本与证据契约执行。
+
+<a id="pilot-ui"></a>
+
+### 隔离操作页验收
+
+构建时分别启用 `pilot-campaigns`、`pilot-simulation`、`pilot-conversions`、`pilot-finance`。提交另需对应的 `pilot-campaign-writes`、`pilot-simulation-writes` 或 `pilot-finance-writes` 以及服务端逐项授权。真实网关仅在 OIDC 模式允许受权管理。演示账号不能用来操作真实接口。撤权或切换身份后不展示前一账户数据。浏览器只按会话范围摘要保存最近命令号，未决先回查。
+
+在 console 运行 `npm run test:e2e:extensions -- pilot.spec.ts`，设置 CONSOLE_SHOTS 可留存六宽度截图。隔离路由样例验证目录命令头、父级与传播混版拦截、冻结模拟、受限回放、转化三阶段与撤权、分权审批、响应丢失及 404 不补写。第一次自动化点击命中 AntD 的只读输入覆盖层，改为键盘展开后 7 项通过。与原扩展页共 37 项、单元测试 382 项通过。另在服务端用 CampaignPostgresTest、PilotAdminBoundaryTest、SimulationCatalogPostgresTest 验证 7 项。浏览器使用受控 HTTP 响应，真实网关到分片、渠道和账本的同批浏览器联调仍待验。页面仅展示已有接口提供的字段，未提供渠道执行时间、真实未分组广告迁移清单的部分不能从回执推断。
+
+## 46～48 实施细化与决策记录
+
+沿用上文已批准方案，面向管理员核对隔离版本和诊断证据。与让浏览器指定部署路径或指标模板相比，选部署方登记不可变输入、只读证据与成员，控制台按版本提交有回执的阶段命令。禁止直接上传、执行制品、切换生产实例及发送外部推理请求。未取得 Q1、Q3、Q5、Q8 时保留隔离验证。
+
+1. 先在 recsys-console 增加 PostgreSQL 版本目录、证据和回执、Mapper XML 与资源授权。特征对照在离线侧按同一时点核验。部署方导入与控制台写分权，覆盖缺件、回退、跨版本、过期、重复、并发和回执重查。诊断复用 TraceController、MetricSeriesController 并按同一部署与固定窗口核验覆盖和版本来源，缺失、冲突或撤权不下结论。
+2. console/src/api、config/features.ts、router.tsx、api/nav.ts 增加默认关闭的管理入口。/features、/models → /:id/versions/:version 复用 ScopedPanel → 列表、版本依赖、成员与证据、受权操作 → 回执。GET /api/console/{features|models}、同路径版本详情，命令按 UUID PUT 和 GET。确认绑定版本和前序状态，错误先回查，旧版不直接覆盖。AssistantPanel 在原追踪下按次请求受权证据，禁自由文本输入、禁自动动作。旧追踪保持可用。
+3. 数据库测试、浏览器六宽度、令牌和现有回归分别验证。未获权请求不得读取受限数据，部分成员不得扩大流量，诊断证据必须标时窗和编号。关闭命令开关保留核对，关闭入口回退原路径，已注册版本和命令历史保留。诊断与版本管理相互独立。

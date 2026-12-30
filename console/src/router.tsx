@@ -32,6 +32,7 @@ const ExperimentConsole = lazyPage(() => import('./pages/online/ExperimentConsol
 const BucketBoard = lazyPage(() => import('./pages/experiment/BucketBoard'));
 const ColdStartInterests = lazyPage(() => import('./pages/online/ColdStartInterests'));
 const AdvertiserList = lazyPage(() => import('./pages/adv/AdvertiserList'));
+const Operations = lazyPage(() => import('./pages/adv/pilot/Operations'));
 const AdvertiserDetail = lazyPage(() => import('./pages/adv/AdvertiserDetail'));
 const AdList = lazyPage(() => import('./pages/adv/AdList'));
 const AdDetail = lazyPage(() => import('./pages/adv/AdDetail'));
@@ -107,6 +108,12 @@ export default function AppRoutes() {
         <Route path="/advertiser" element={<RequireRole roles={['ADMIN', 'ADVERTISER']}><AdvertiserList /></RequireRole>} />
         <Route path="/advertiser/ad/:adId" element={<RequireRole roles={['ADMIN', 'ADVERTISER']}><AdDetail /></RequireRole>} />
         <Route path="/advertiser/:id" element={<RequireRole roles={['ADMIN', 'ADVERTISER']}><AdvertiserDetail /></RequireRole>} />
+        <Route path="/advertiser/:id/campaigns" element={<RequireRole roles={['ADMIN', 'ADVERTISER']}><Operations area="campaigns" /></RequireRole>} />
+        <Route path="/advertiser/:id/campaigns/:campaignId" element={<RequireRole roles={['ADMIN', 'ADVERTISER']}><Operations area="campaigns" /></RequireRole>} />
+        <Route path="/advertiser/:id/campaigns/:campaignId/groups/:groupId" element={<RequireRole roles={['ADMIN', 'ADVERTISER']}><Operations area="campaigns" /></RequireRole>} />
+        <Route path="/advertiser/:id/simulation" element={<RequireRole roles={['ADMIN', 'ADVERTISER']}><Operations area="simulation" /></RequireRole>} />
+        <Route path="/advertiser/:id/conversions" element={<RequireRole roles={['ADMIN', 'ADVERTISER']}><Operations area="conversions" /></RequireRole>} />
+        <Route path="/advertiser/:id/finance" element={<RequireRole roles={['ADMIN', 'ADVERTISER']}><Operations area="finance" /></RequireRole>} />
         <Route path="/advertiser/:id/report" element={<RequireRole roles={['ADMIN', 'ADVERTISER']}><AdvertiserReport /></RequireRole>} />
         <Route path="/advertiser/:advId/ads" element={<RequireRole roles={['ADMIN', 'ADVERTISER']}><AdList /></RequireRole>} />
 

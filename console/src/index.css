@@ -448,3 +448,15 @@ body {
 .me-sample { display:block; width:100%; aspect-ratio:4/3; border-radius:var(--panel-compact); }
 .me-image-tools .me-sample { width:calc(2 * var(--control-touch)); }
 .me-search .obs-line .ant-btn { max-width:100%; white-space:normal; overflow-wrap:anywhere; height:auto; min-height:var(--control-touch); }
+
+.pilot-stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--gap-section); overflow-wrap: anywhere; min-width: 0; }
+.pilot-stack .ant-typography { min-width: 0; overflow-wrap: anywhere; }
+.pilot-stack .pilot-key { max-width: 100%; width: auto; flex: 1; min-width: 0; }
+.pilot-facts { margin: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--gap-group); }
+.pilot-facts dt { color: var(--secondary); font-size: var(--font-caption); }
+.pilot-facts dd { margin: 0; color: var(--heading); overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+@media (max-width: 767px) {
+ .pilot-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+ .pilot-stack .pilot-key { flex-basis: 100%; }
+ .pilot-stack .ant-btn { min-height: var(--control-touch); }
+}

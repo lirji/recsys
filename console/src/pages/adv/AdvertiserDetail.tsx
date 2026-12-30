@@ -1,3 +1,4 @@
+import PilotAccess from './pilot/Access';
 import { exposureEpoch } from '../../exposure/identity';
 import { SANDBOX_CONVERSION_ENABLED } from '../../config/sandboxActions';
 import SandboxConversionPanel from '../../components/adv/SandboxConversionPanel';
@@ -117,6 +118,7 @@ export default function AdvertiserDetail() {
         description={a.name}
       />
       <PermissionNotice access={access} />
+      <PilotAccess owner={advertiserId} />
       {SANDBOX_CONVERSION_ENABLED && <SandboxConversionPanel advertiserId={advertiserId} />}
       <Card
         title={`广告主 #${a.advertiserId}`}

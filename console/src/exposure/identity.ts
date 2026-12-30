@@ -16,6 +16,7 @@ export function revokeExposureSession() {
   try {
     for (const key of [
       'recsys.me.commands.v1',
+      'recsys.pilot.receipts.v1',
       'recsys.sandbox.delivery.v1',
       'recsys.sandbox.click.delivery.v1',
       'recsys.sandbox.conversion.delivery.v1',

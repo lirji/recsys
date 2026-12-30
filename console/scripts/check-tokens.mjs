@@ -36,7 +36,7 @@ function check(css) {
       vars[d.prop] = d.value;
     }
     if (
-      /\.(page-head|obs-|shell-context|shell-main|interest-|action-note|command-|catalog-mobile|cuped-|trace-|feature-|incident-|version-|series-|me-search|me-sample|me-suggestions|me-image-tools)/.test(d.parent.selector) &&
+      /\.(page-head|pilot-|obs-|shell-context|shell-main|interest-|action-note|command-|catalog-mobile|cuped-|trace-|feature-|incident-|version-|series-|me-search|me-sample|me-suggestions|me-image-tools)/.test(d.parent.selector) &&
       /^(gap|padding|margin|border-radius|font-size)/.test(d.prop)
     ) {
       assert(!/\d+(px|em|rem)/.test(d.value), d.toString());
