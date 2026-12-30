@@ -123,11 +123,13 @@
   "38": [
     "TitleDictionaryPostgresTest",
     "SearchRelevanceScorerTest",
-    "TitleDictionaryJobTest"
+    "TitleDictionaryJobTest",
+    "SearchHoldoutTest"
   ],
   "39": [
     "SearchPipelineTest",
-    "PersonalDeliveryPostgresTest"
+    "PersonalDeliveryPostgresTest",
+    "SearchHoldoutTest"
   ],
   "40": [
     "PublishedSearchTest",
