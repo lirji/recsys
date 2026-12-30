@@ -2,6 +2,10 @@
 
 [回到第二批](README.md) · [既有检查与发布规则](../VERIFICATION.md)
 
+<a id="gateway-measurement"></a>
+
+[08 网关基线、混合窗口、失败记录和复跑命令](LOAD08.md)
+
 <a id="bootstrap"></a>
 ## W0 的第一笔提交
 

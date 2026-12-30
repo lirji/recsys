@@ -72,4 +72,83 @@ class SharedHotReadTest {
             assertEquals(2,calls.get());
         } finally { meters.close(); }
     }
+
+    /** 旧快照仍在有效期时，慢回源不能堵住读者或放大为多份并发查询。 */
+    @Test void refreshBeforeExpiryDoesNotBlockOrDuplicate() throws Exception {
+        var settings=new RecallProperties().getCacheBudget();
+        settings.setShareHot(true);
+        settings.setRefreshAheadMs(999);
+        settings.setRedisWaitMs(1000);
+        var first=List.of(new RecallItem(1L,1.0,RecallChannel.HOT));
+        var next=List.of(new RecallItem(2L,1.0,RecallChannel.HOT));
+        var began=new CountDownLatch(1);
+        var release=new CountDownLatch(1);
+        var calls=new AtomicInteger();
+        Supplier<List<RecallItem>> slow=()->{
+            calls.incrementAndGet();
+            began.countDown();
+            try { assertTrue(release.await(3,TimeUnit.SECONDS)); }
+            catch(InterruptedException e) { throw new IllegalStateException(e); }
+            return next;
+        };
+        var meters=new SimpleMeterRegistry();
+        try(var budget=new HotReadBudget(settings,meters)) {
+            assertEquals(first,budget.shared(5,List::of,()->first,deadline()));
+            Thread.sleep(10);
+            try {
+                assertEquals(first,budget.shared(5,List::of,slow,deadline()));
+                assertTrue(began.await(500,TimeUnit.MILLISECONDS),"临期时未启动受限刷新");
+                assertEquals(first,budget.shared(5,List::of,slow,deadline()));
+                assertEquals(1,calls.get());
+            } finally { release.countDown(); }
+            var until=deadline();
+            while(!next.equals(budget.shared(5,List::of,()->next,until))) {
+                assertTrue(System.nanoTime()<until);
+                Thread.sleep(2);
+            }
+            assertEquals(next,budget.shared(5,()->next,()->fail("Redis 已有榜单"),deadline()));
+        } finally { meters.close(); }
+    }
+
+    /** 刷新失败既不能重复消耗本代回源额度，也不能续期旧快照。 */
+    @Test void failedRefreshNeverExtendsLifetime() throws Exception {
+        var settings=new RecallProperties().getCacheBudget();
+        settings.setShareHot(true);
+        settings.setSnapshotTtlMs(500);
+        settings.setRefreshAheadMs(499);
+        settings.setRedisWaitMs(1000);
+        settings.setDatabaseWaitMs(1000);
+        var rows=List.of(new RecallItem(3L,1.0,RecallChannel.HOT));
+        var calls=new AtomicInteger();
+        var failed=new CountDownLatch(1);
+        Supplier<List<RecallItem>> offline=()->{
+            calls.incrementAndGet();
+            failed.countDown();
+            throw new IllegalStateException("offline");
+        };
+        var meters=new SimpleMeterRegistry();
+        try(var budget=new HotReadBudget(settings,meters)) {
+            assertEquals(rows,budget.shared(5,List::of,()->rows,deadline()));
+            Thread.sleep(10);
+            assertEquals(rows,budget.shared(5,List::of,offline,deadline()));
+            assertTrue(failed.await(1,TimeUnit.SECONDS));
+            for(int i=0;i<4;i++) assertEquals(rows,budget.shared(5,List::of,offline,deadline()));
+            assertEquals(1,calls.get());
+            Thread.sleep(501);
+            assertThrows(CompletionException.class,()->budget.shared(5,List::of,offline,deadline()));
+            assertEquals(2,calls.get());
+            assertTrue(budget.shared(5,List::of,List::of,deadline()).isEmpty());
+        } finally { meters.close(); }
+    }
+
+    @Test void invalidRefreshWindowRejected() {
+        var settings=new RecallProperties().getCacheBudget();
+        var meters=new SimpleMeterRegistry();
+        try {
+            for(long value:List.of(-1L,settings.getSnapshotTtlMs())) {
+                settings.setRefreshAheadMs(value);
+                assertThrows(IllegalArgumentException.class,()->new HotReadBudget(settings,meters));
+            }
+        } finally { meters.close(); }
+    }
 }

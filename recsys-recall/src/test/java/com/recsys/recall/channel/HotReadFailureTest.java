@@ -51,4 +51,34 @@ class HotReadFailureTest {
             }
         } finally { meters.close(); }
     }
+
+    /** 数据库已开始执行但迟迟不返回时，首读者和等待者都应明确得到超时。 */
+    @Test void databaseTimeoutIsSharedAndClassified() throws Exception {
+        var settings=new RecallProperties().getCacheBudget();
+        settings.setDatabaseWaitMs(700);
+        settings.setRedisWaitMs(1000);
+        var entered=new CountDownLatch(1);
+        var release=new CountDownLatch(1);
+        var meters=new SimpleMeterRegistry();
+        try(var budget=new HotReadBudget(settings,meters);var pool=Executors.newFixedThreadPool(2)) {
+            java.util.concurrent.Callable<Void> reader=()->{
+                assertThrows(java.util.concurrent.TimeoutException.class,()->budget.shared(1,List::of,()->{
+                    entered.countDown();
+                    try { release.await(4,TimeUnit.SECONDS); }
+                    catch(InterruptedException e) { Thread.currentThread().interrupt(); }
+                    return List.of();
+                },System.nanoTime()+TimeUnit.SECONDS.toNanos(3)));
+                return null;
+            };
+            var first=pool.submit(reader);
+            try {
+                assertTrue(entered.await(2,TimeUnit.SECONDS));
+                var second=pool.submit(reader);
+                first.get(3,TimeUnit.SECONDS);
+                second.get(3,TimeUnit.SECONDS);
+                assertEquals(1,meters.get("recsys.recall.hot.failure").tags("source","database","reason","wait_timeout").counter().count());
+                assertEquals(1,meters.get("recsys.recall.hot").tag("outcome","shared_wait").counter().count());
+            } finally { release.countDown(); }
+        } finally { meters.close(); }
+    }
 }

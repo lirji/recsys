@@ -22,6 +22,10 @@ public class RecallProperties {
     public static class CacheBudget {
         private int redisThreads = 2;
         private boolean shareHot;
+        /** 仅当普通 feed 无结果且两条目录兜底路均未成功时，明确报告不可用。 */
+        private boolean rejectUnavailableFeed;
+        public boolean isRejectUnavailableFeed() { return rejectUnavailableFeed; }
+        public void setRejectUnavailableFeed(boolean value) { rejectUnavailableFeed = value; }
         /** 同一榜单的并发读共享已隔离的 Redis 和目录执行器，原热榜优先级不变。 */
         public boolean isShareHot() { return shareHot; }
         public void setShareHot(boolean shareHot) { this.shareHot=shareHot; }
@@ -29,6 +33,14 @@ public class RecallProperties {
         private long databaseWaitMs = 40;
         private long failureCooldownMs = 500;
         private long snapshotTtlMs = 1000;
+        // 仅合并热门读取时启用。0 保持到期后按需回源，不改变快照有效期。
+        private long refreshAheadMs;
+        /** 为活跃热榜安排有界的延时刷新，默认仍由下一次访问触发。 */
+        private boolean timedRefresh;
+        public boolean isTimedRefresh() { return timedRefresh; }
+        public void setTimedRefresh(boolean value) { timedRefresh = value; }
+        public long getRefreshAheadMs() { return refreshAheadMs; }
+        public void setRefreshAheadMs(long value) { refreshAheadMs = value; }
         public int getRedisThreads() { return redisThreads; }
         public void setRedisThreads(int value) { redisThreads = value; }
         public long getRedisWaitMs() { return redisWaitMs; }

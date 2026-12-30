@@ -118,6 +118,10 @@ public class MultiChannelRecallService implements RecallService {
             return List.of();
         }
         try { return recallWithin(snapshot(ctx), request, deadline); }
+        catch (com.recsys.common.error.PublicErrorException unavailable) {
+            execution.requestOutcome(RequestOutcome.NO_SUCCESS);
+            throw unavailable;
+        }
         catch (RuntimeException failure) {
             execution.requestOutcome(RequestOutcome.UNKNOWN);
             throw failure;
@@ -210,6 +214,20 @@ public class MultiChannelRecallService implements RecallService {
             out.add(new RecallItem(e.getKey(), m.score, primary, ordered));
         }
         log.debug("用户 {} 多路召回合并后候选 {} 个", ctx.userId(), out.size());
+        // TAG 的合法空集无法证明目录为空。只在两条目录通道都实际参与且均无有效结果时拒绝。
+        if (out.isEmpty() && props.getCacheBudget().isRejectUnavailableFeed()
+                && "feed".equals(ctx.scene()) && ctx.queryTerms().isEmpty() && !ctx.params().containsKey("query")) {
+            boolean hotFailed=false, coldFailed=false;
+            for(int i=0;i<active.size();i++) {
+                if (perChannel.get(i) != null) continue;
+                if (active.get(i).channel()==RecallChannel.HOT) hotFailed=true;
+                if (active.get(i).channel()==RecallChannel.COLD) coldFailed=true;
+            }
+            if (hotFailed && coldFailed) {
+                execution.count("feed_fallback_unavailable");
+                throw new com.recsys.common.error.PublicErrorException(com.recsys.common.error.ErrorCode.SERVICE_UNAVAILABLE);
+            }
+        }
         execution.requestOutcome(!out.isEmpty() ? RequestOutcome.RESULTS : active.isEmpty() ? RequestOutcome.NO_CHANNEL
                 : perChannel.stream().allMatch(java.util.Objects::isNull) ? RequestOutcome.NO_SUCCESS : RequestOutcome.RETURNED_EMPTY);
         return out;

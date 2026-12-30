@@ -44,7 +44,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 @Testcontainers
-class PersonalDeliveryPostgresTest {
+public class PersonalDeliveryPostgresTest {
     @Container static final PostgreSQLContainer<?> PG=new PostgreSQLContainer<>("postgres:16-alpine");
     private static final PersonalIdentity PERSON=PersonalIdentity.fromClaims("test","issuer","org","a","client",null);
     private static final PersonalIdentity OTHER=PersonalIdentity.fromClaims("test","issuer","org","b","client",null);
@@ -66,12 +66,14 @@ class PersonalDeliveryPostgresTest {
 
     private HikariDataSource ds;
 
-    @BeforeEach void init() throws Exception {
+    @BeforeEach void init() throws Exception { init(PG); }
+
+    private void init(PostgreSQLContainer<?> database) throws Exception {
         // 联想会在同一预算内多次核验内容及身份，按宿主方式复用物理连接，保留原请求时限。
         ds=new HikariDataSource();
-        ds.setJdbcUrl(PG.getJdbcUrl());
-        ds.setUsername(PG.getUsername());
-        ds.setPassword(PG.getPassword());
+        ds.setJdbcUrl(database.getJdbcUrl());
+        ds.setUsername(database.getUsername());
+        ds.setPassword(database.getPassword());
         ds.setMaximumPoolSize(8);
         ds.setMinimumIdle(1);
         db=new JdbcTemplate(ds);
@@ -136,6 +138,60 @@ class PersonalDeliveryPostgresTest {
     }
     private static PersonalProof.Request proof(PersonalViews.Item item) {
         return new PersonalProof.Request(PERSON,UUID.fromString(item.exposureId()),UUID.fromString(item.receiptRef()));
+    }
+
+    /** 仅供 08 显式探针复用。词典与交付放入另一份专属 PG，不在推荐库执行夹具 DDL。 */
+    public static void withMixedSearch(org.springframework.data.redis.core.StringRedisTemplate redis,
+                                       MixedWork work) throws Exception {
+        var fixture=new PersonalDeliveryPostgresTest();
+        var meters=new io.micrometer.core.instrument.simple.SimpleMeterRegistry();
+        try(var isolated=new PostgreSQLContainer<>("postgres:16-alpine")) {
+            isolated.start();
+            try {
+                fixture.init(isolated);
+                fixture.dictionary();
+                SecurityContextHolder.clearContext();
+                try(var pilot=new PersonalSearchService(fixture.session,fixture.store,fixture.users,fixture.content,
+                        redis,meters,null,"test","g1","d".repeat(64),"db",false,true,false,false,.7,false,"","")) {
+                    fixture.service.configureSearch(pilot);
+                    fixture.preflightSearch();
+                    work.run(fixture::issueSearch);
+                }
+            } finally { fixture.close(); }
+        } finally { meters.close(); }
+    }
+
+    @FunctionalInterface public interface MixedWork {
+        void run(java.util.function.Consumer<UUID> search) throws Exception;
+    }
+
+    /** 拒绝路径和同号重放都不得多写交付。 */
+    private void preflightSearch() {
+        db.update("UPDATE personal_delivery_v1.policy SET active=false");
+        db.update("""
+                INSERT INTO personal_delivery_v1.policy(scope,source,version,traffic,approval,ratio,duration_ms,ttl_ms,active)
+                VALUES('test',?,'deny-search','ISOLATED','test-only',5000,1000,300000,true)
+                """,PERSON.source());
+        assertThatThrownBy(()->issueSearch(UUID.randomUUID())).isInstanceOf(PublicHttpException.class);
+        assertThat(db.queryForObject("SELECT count(*) FROM personal_delivery_v1.delivery",Long.class)).isZero();
+        db.update("UPDATE personal_delivery_v1.policy SET active=false WHERE active");
+        addPolicy("mixed-search",1000);
+        issueSearch(id);
+        issueSearch(id);
+        assertThat(db.queryForObject("SELECT count(*) FROM personal_delivery_v1.delivery",Long.class)).isOne();
+        assertThat(db.queryForObject("SELECT count(*) FROM personal_delivery_v1.search_attempt",Long.class)).isOne();
+    }
+
+    private void issueSearch(UUID op) {
+        var page=service.issue(PERSON,new VerifiedNaturalDeliveryService.Request(op,"SEARCH",3,"海上"));
+        assertThat(page.operationId()).isEqualTo(op.toString());
+        assertThat(page.items()).extracting(PersonalViews.Item::itemId).containsExactly("10","11");
+        assertThat(db.queryForObject("""
+                SELECT count(*) FROM personal_delivery_v1.search_attempt a
+                JOIN personal_delivery_v1.search_rank r USING(delivery_id)
+                JOIN search_v2.dictionary d ON d.digest=a.dictionary_digest AND d.active
+                WHERE a.delivery_id=? AND a.lexical='OK' AND a.semantic='OFF' AND d.generation='g1'
+                """,Long.class,UUID.fromString(page.deliveryId()))).isEqualTo(2);
     }
 
     private void dictionary() throws Exception {
