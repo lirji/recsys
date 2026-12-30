@@ -4,6 +4,9 @@ import com.fasterxml.jackson.databind.*;
 import com.lrj.authz.protocol.AuthzEngine;
 import com.recsys.common.constant.FeatureRelease;
 import com.recsys.common.constant.RedisKeys;
+import com.recsys.common.recall.*;
+import com.recsys.recall.channel.I2iRecaller;
+import com.recsys.recall.channel.SwingRecaller;
 import com.recsys.common.dto.RecommendItem;
 import com.recsys.common.embedding.EmbeddingClient;
 import com.recsys.platform.security.InternalToken;
@@ -38,6 +41,7 @@ import static org.mockito.Mockito.*;
         "server.address=127.0.0.1","spring.cloud.nacos.config.enabled=false",
         "spring.cloud.nacos.discovery.enabled=false","spring.kafka.listener.auto-startup=false"})
 @Testcontainers
+@org.springframework.test.annotation.DirtiesContext(classMode=org.springframework.test.annotation.DirtiesContext.ClassMode.AFTER_CLASS)
 class DiagnosticApplicationIT {
     @Container static final PostgreSQLContainer<?> PG = RecommendIntegrationTest.POSTGRES;
     @Container static final GenericContainer<?> REDIS = RecommendIntegrationTest.REDIS;
@@ -69,6 +73,8 @@ class DiagnosticApplicationIT {
 
     @LocalServerPort int port;
     @Autowired JdbcTemplate jdbc;
+    @Autowired I2iRecaller i2i;
+    @Autowired SwingRecaller swing;
     @Autowired MeterRegistry metrics;
     @Autowired ObjectMapper json;
     @MockBean AuthzEngine authz;
@@ -181,8 +187,33 @@ class DiagnosticApplicationIT {
         return after;
     }
 
+    /** 先用同一冻结倒排走真实 Redis 通道，清除索引后再发诊断请求，排除线上读取回退。 */
+    private Map<String,List<RecallItem>> expectedRecall() throws Exception {
+        var expected = new HashMap<String,List<RecallItem>>();
+        var seeds = DiagnosticSnapshotReader.SEEDS;
+        var context = new RecallContext(7,3,"feed",List.of(),Map.of(),null,seeds);
+        for (var channel : List.of(i2i,swing)) {
+            String name = channel.channel().name();
+            var keys = new ArrayList<String>();
+            for (var seed : seeds) {
+                String key = FeatureRelease.parse(RELEASE).prefix() +
+                        (channel == i2i ? RedisKeys.i2i(seed) : RedisKeys.swing(seed));
+                keys.add(key);
+                for (var hit : DiagnosticSnapshotReader.INDEX.get(name).get(seed))
+                    assertEquals("1",redis("ZADD",key,Double.toString(hit.score()),Long.toString(hit.itemId())));
+            }
+            var rows = channel.recall(context).stream().sorted(Comparator.comparingDouble(RecallItem::recallScore)
+                    .reversed().thenComparingLong(RecallItem::itemId)).limit(3).toList();
+            assertEquals(3,rows.size());
+            expected.put(name,rows);
+            for (var key : keys) assertEquals("1",redis("DEL",key));
+        }
+        return expected;
+    }
+
     @Test void authenticatedDiagnosticsCannotEnterBusinessServices() throws Exception {
         installProbes();
+        var expected = expectedRecall();
         String id = UUID.randomUUID().toString();
         var baseline = control(id);
         clearInvocations(exposures,experiments,shadow,ads,recommendation,advertising,feed,embedding,authz);
@@ -212,6 +243,15 @@ class DiagnosticApplicationIT {
             var batch = call(PATH+"compare",body,"ADMIN","edge",200);
             assertEquals(mode,batch.get("mode").asText());
             assertEquals(sides.size(),batch.get("sides").size());
+            if (mode.equals("RECALL")) for (var side : batch.get("sides")) {
+                var reference = expected.get(side.get("served").asText());
+                assertEquals(reference.size(),side.get("items").size());
+                for (int i=0;i<reference.size();i++) {
+                    var hit = side.get("items").get(i);
+                    assertEquals(reference.get(i).itemId(),hit.get("itemId").asLong());
+                    assertEquals(reference.get(i).recallScore(),hit.get("score").asDouble());
+                }
+            }
             last = json.writeValueAsString(Map.of("batchId",batch.get("batchId")));
             assertEquals(batch,call(PATH+"history",last,"ADMIN","edge",200));
         }
