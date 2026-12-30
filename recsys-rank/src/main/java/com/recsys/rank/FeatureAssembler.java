@@ -32,25 +32,10 @@ public final class FeatureAssembler {
     }
 
     /** 基础特征顺序(默认/向后兼容;与旧 ONNX 模型输入列严格对齐)。 */
-    public static final List<String> FEATURE_ORDER = List.of(
-            "item_pop_norm",      // 物品热度(log 归一,0~1)
-            "item_avg_rating",    // 物品平均分(/5)
-            "user_act_norm",      // 用户活跃度(log 归一,0~1)
-            "user_avg_rating",    // 用户平均打分(/5,评分偏置)
-            "user_cat_affinity"   // 交叉:用户对该物品类目的历史平均分(/5,最有用)
-    );
+    public static final List<String> FEATURE_ORDER = com.recsys.common.feature.FeatureSchema.BASIC;
 
     /** 扩充特征顺序(S2,重训后启用):基础 5 维 + 3 个新交叉/离散度特征。 */
-    public static final List<String> EXTENDED_ORDER = List.of(
-            "item_pop_norm",
-            "item_avg_rating",
-            "user_act_norm",
-            "user_avg_rating",
-            "user_cat_affinity",
-            "user_cat_cnt_norm",  // 交叉:用户对该类目的参与次数(log 归一)—— 深度 vs 均分
-            "user_cat_ratio",     // 交叉:该类目占用户全部行为的比例(0~1)
-            "item_rating_std"     // 物品评分离散度(/5):高=争议,低=共识
-    );
+    public static final List<String> EXTENDED_ORDER = com.recsys.common.feature.FeatureSchema.EXTENDED;
 
     /** 基础特征维度(默认路径;OnnxRankService 用)。 */
     public static int dim() {
