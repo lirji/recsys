@@ -1,7 +1,7 @@
 import { features } from '../../config/features';
 import ExperimentContext from './ExperimentContext';
 import type { ReactNode } from 'react';
-import { Segmented } from 'antd';
+import { Alert, Segmented } from 'antd';
 import { useSearchParams } from 'react-router-dom';
 import type { AbReportData } from './abReport';
 import CupedPanel from './CupedPanel';
@@ -11,7 +11,7 @@ export default function ReportBasis({
   file,
   children,
 }: {
-  report: Pick<AbReportData, 'cuped' | 'rows'>;
+  report: Pick<AbReportData, 'cuped' | 'rows' | 'evidence'>;
   file: string;
   children: ReactNode;
 }) {
@@ -27,6 +27,13 @@ export default function ReportBasis({
   return (
     <div className="obs-page">
       {features.experimentHistory && <ExperimentContext key={file} file={file} />}
+      {report.evidence && (
+        <Alert
+          type={report.evidence.warning ? 'warning' : 'info'}
+          showIcon
+          message={report.evidence.text}
+        />
+      )}
       {(report.cuped || adjusted) && (
         <div className="catalog-links">
           <Segmented
@@ -38,7 +45,9 @@ export default function ReportBasis({
             ]}
             onChange={choose}
           />
-          {!adjusted && <span className="action-note">当前查看原始曝光 CTR</span>}
+          {!adjusted && !report.evidence && (
+            <span className="action-note">当前查看原始曝光 CTR</span>
+          )}
         </div>
       )}
       {adjusted ? <CupedPanel report={report.cuped} raw={report.rows} /> : children}

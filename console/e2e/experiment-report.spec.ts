@@ -132,3 +132,46 @@ test('兼容模式在保存前复读目标层，冲突未确认零写，核对�
   expect(writes).toHaveLength(1);
   expect(actual).toBe(60);
 });
+
+test('可见 CTR 只读一次全批计数，跨行摘要冲突时隐藏比率', async ({ page }) => {
+  const fields =
+    'bucket impressions clicks ctr users input_sha256 basis source policy_version window_state unique_visible unique_clicked visible_ctr start end horizon watermark sourceAccepted holesClosed'.split(
+      ' ',
+    );
+  const shared = [
+    'a'.repeat(64),
+    'SANDBOX_VISIBLE',
+    'SANDBOX',
+    'v2',
+    'MATURE',
+    '4',
+    '1',
+    '0.25',
+    '100',
+    '200',
+    '20',
+    '220',
+    '4',
+    'true',
+  ];
+  const rows = [
+    ['v1', '3', '1', '0.3333333333333333', '2', ...shared],
+    ['onnx', '1', '0', '0.0', '1', ...shared],
+  ];
+  await page.route('**/api/console/report/index', (r) =>
+    r.fulfill({ json: [{ fileName, modifiedAt: 10, timestamp: '20261019' }] }),
+  );
+  await page.route('**/api/console/report/file?*', (r) =>
+    r.fulfill({ json: { fileName, columns: fields, rows } }),
+  );
+  await page.goto('/reports/ab-report');
+  await expect(page.getByText(/沙箱可见 · 全批可见 CTR 25.00%/)).toBeVisible();
+  await screens(page, 'visible-batch');
+  await page.getByText('在桶对比大盘查看').click();
+  await expect(page.getByText(/1 次点击 \/ 4 次可见曝光/)).toBeVisible();
+  rows[1][5] = 'b'.repeat(64);
+  await page.reload();
+  await expect(page.getByText(/证据不完整/)).toBeVisible();
+  await expect(page.getByText(/25\.00%|33\.333%/)).toHaveCount(0);
+  await screens(page, 'visible-conflict');
+});
