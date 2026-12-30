@@ -2,6 +2,81 @@
 
 [回到第二批](README.md) · [既有检查与发布规则](../VERIFICATION.md)
 
+<a id="implemented"></a>
+## 当前可运行入口
+
+以下命令从干净的任务工作树执行。每次使用新建、无软链接的受限根目录。所有 Java 测试使用本机 Maven 缓存。先准备隔离数据与镜像，保持 Docker 和 Testcontainers 均指向同一个本机 Unix socket。不要让其他构建同时写入当前工作树。
+
+### 基础回归
+
+`component` 只表示既有组件及当前新增用例通过。运行器读取 [固定套件](../../../../scripts/batch2_suites.json)，按编号去重，共 82 个 Java 套件。只接受计划内的套件，运行前冻结提交及测试方法。跨进程专项按下文单独执行。仅选 08 的冷启单测无需 Docker。逐方法报告去除环境变量、系统属性和日志后在本地复验，摘要不提供外部签名。运行器中的 74 项场景状态保持 NOT_RUN，未实现的场景参数一律拒绝。汇总文件不授予验收或发布资格。
+
+```bash
+umask 077
+BASE=$(mktemp -d)
+BASE=$(cd "$BASE" && pwd -P)
+ID=$(python3 -c 'import uuid; print(uuid.uuid4())')
+ROOT="$BASE/$ID"
+PLAN="$BASE/$ID.json"
+python3 -B scripts/test_batch2.py
+python3 -B scripts/test_isolated_feed_load.py
+python3 -B scripts/batch2.py init --plan "$PLAN" --root "$ROOT" --item 14 --item 08
+python3 -B scripts/batch2.py check --plan "$PLAN" --root "$ROOT"
+python3 -B scripts/batch2.py run --plan "$PLAN" --root "$ROOT"
+python3 -B scripts/batch2.py inspect --plan "$PLAN" --root "$ROOT"
+python3 -B scripts/batch2.py verify --plan "$PLAN" --root "$ROOT"
+python3 -B scripts/batch2.py close --plan "$PLAN" --root "$ROOT"
+```
+
+省略 init 的全部 `--item` 才选 21 项。04 要求已核对的 `BATCH2_MIND` 文件。11 需要 `BATCH2_DFM` 指向合成训练目录，`BATCH2_DFM_PIN` 取事先复核的训练清单摘要。不要现场从待验模型生成准入摘要。目录创建后不会复用，失败用 inspect 和受限日志定位，重新执行需另起 UUID。close 只写封存标记。容器由各测试自行回收，异常退出不能按端口或名称猜测归属。
+
+### 扩展专项
+
+`PROJECT` 指向有权只读的本地 MovieLens small 和训练制品目录。使用原 [四路召回发布基线](../SERVING.md#published-indexes)，只对比固定输入的实现一致性。本批独立计算 67 名用户的参考结果，用只读账户检查 Java 在线召回，历史来自冻结文件。下列选项仅在显式测试运行时生效。
+
+```bash
+PY="$PROJECT/recsys-offline/train/.venv/bin/python"
+export BATCH2_DATA="$PROJECT/recsys-offline/data/ml-latest-small"
+export PROBE_RECALL_DIR="$BASE/recall"
+export BATCH2_COHORT="$BASE/cohort.json"
+"$PY" -B scripts/check_local_recall.py --project "$PROJECT" --scope local48 --export "$PROBE_RECALL_DIR"
+"$PY" -B scripts/batch2_recall.py --bundle "$PROBE_RECALL_DIR" --data "$BATCH2_DATA" --output "$BATCH2_COHORT"
+export BATCH2_MIND="$PROBE_RECALL_DIR/mind_user.onnx"
+mvn -o -B -pl recsys-offline,recsys-gateway -am package -DskipTests
+export BATCH2_OFFLINE_JAR=$(ls "$PWD"/recsys-offline/target/recsys-offline-*.jar)
+mvn -o -B -pl recsys-rec-engine -am test -Dsurefire.failIfNoSpecifiedTests=false \
+  -Dtest=RecallCohortIT,CandidateMultiInstanceIT,SharedImageProcessIT,RecCacheRedisTest,SessionInterestScorerTest
+"$PY" -B scripts/batch2_cvr.py --output "$BASE/cvr"
+mvn -o -B -pl recsys-offline,recsys-ad,recsys-query -am test -Dsurefire.failIfNoSpecifiedTests=false \
+  -Dtest=VerifiedExperimentJobTest,TrialEvaluationTest,SearchHoldoutTest,FinanceCommandPostgresTest \
+  -Dexperiment.test.export="$BASE/experiment"
+python3 -B scripts/batch2_experiment.py "$BASE/experiment"
+```
+
+核对每一个点名测试的 XML 及执行数量。07 的两个 JVM 使用固定四候选、真实 Redis 和两份独立编排器。41 的进程各自装载同一合成索引，通过共享 PG 服务读写，身份采用测试夹具。10 对 15,000 条合成事件按两个来源、两种页大小生成样本。11 使用测试装配的进程内及回环 RPC，真实装配应拒绝合成模型。12 仅支持冻结的 400 人双期 SANDBOX 对照。上述边界不能外推到生产或人工评测。
+
+### 流窗口与网关
+
+单独使用空闲的本机 Docker 环境。22 用两个 Kafka 分区、2,000 条点击和 54 条重复事件校验窗口、绝对过期时间和空窗清理。08 必须先打包网关，独占本机启动的进程，每 500 毫秒计划一个新用户，连续 600 次，最多 16 个在途。用例失败仍要核对已落盘的账，不补发缺位。仅测固定冷用户流量，未覆盖完整混合负载与超载。
+
+```bash
+mvn -o -B -pl recsys-streaming -am test -Dsurefire.failIfNoSpecifiedTests=false \
+  -Dtest=FeatureRecoveryTest#twoPartitionsMatchFrozenWindowAndClearAllUsers
+mvn -o -B -pl recsys-rec-engine -am test -Dsurefire.failIfNoSpecifiedTests=false \
+  -Dtest=RecallGatewayProbe#compare -Dprobe.initialize=true \
+  -Dprobe.gateway="$PWD/recsys-gateway/target/recsys-gateway-1.0.0-SNAPSHOT.jar" \
+  -Dbatch2.gateway="$BASE/window.json"
+python3 -B scripts/check_isolated_feed_load.py "$BASE/window.json"
+```
+
+### 38、40 离线五臂对比
+
+用 `python3 -B scripts/test_batch2_search.py` 验证计分和拒绝路径。对冻结的合成全标注集运行 `python3 -B scripts/batch2_search.py "$BASE/pool.jsonl" "$BASE/arms.jsonl"`。两个输入分别由独立真值和检索回放产生，每行一个 JSON 对象，字段如下。
+
+- pool 使用字符串 queryId、familyId、snapshot、group，布尔 positive 和 grades（许可物品号字符串到 0～3 的映射）。每个正例必须有至少一个等级 ≥2 的物品。snapshot 需绑定数据、词典、模型和权限版本。
+- arms 使用相同 queryId、snapshot、排序后的字符串数组 items、非负整数微秒 us、arm（english、lexical、semantic、fusion、rerank）、status（ok、fallback、timeout、refused、error）。未实际使用目标模型的降级必须标 fallback。每个查询五臂各一行，失败保留空数组。
+- 输出全口径和实际成功子集的 NDCG、MRR、Recall（均截断到 10，相关阈值 2），同一词族整组重采样 2,000 次。少于两族不生成区间。失败不计作合法空结果。该工具只做计分，未证明输入来自真实模型或满足盲评要求。
+
 <a id="bootstrap"></a>
 ## W0 的第一笔提交
 
