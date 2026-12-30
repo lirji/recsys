@@ -4,13 +4,17 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS:-} -XX:ActiveProcessorCount=2"
 python3 scripts/test_recovery_evidence.py
-modules=recsys-ad,recsys-ad-serving,recsys-advertiser,recsys-rec-engine,recsys-behavior,recsys-streaming
+modules=recsys-ad,recsys-ad-serving,recsys-advertiser,recsys-rec-engine,recsys-behavior,recsys-streaming,recsys-console,recsys-offline
 tests=(
   BudgetAccountPostgresTest ClickSettlementPostgresTest ConversionSettlementPostgresTest
   BillingRecoveryPostgresKafkaTest ReconciliationPostgresTest ReconciliationOnlinePostgresTest
   CatalogLeaseExitTest CatalogRecoveryTest CatalogProjectionPostgresTest CatalogProjectionKafkaTest
   BehaviorEventsKafkaTest NaturalEventsKafkaTest SeenRecoveryPostgresTest SeenRecoveryKafkaRedisTest
-  FeatureRecoveryTest
+  FeatureRecoveryTest SessionProjectionTest
+  FinanceCommandPostgresTest CampaignBudgetPostgresTest CampaignPostgresTest
+  PilotDeliveryPostgresTest ConversionInboxPostgresTest PilotTradeLoopbackPostgresTest
+  SimulationCatalogPostgresTest AdSimulationPostgresTest ExperiencePostgresTest ObservationPostgresTest
+  PersonalDeliveryPostgresTest ModelRegistryPostgresTest FeatureParityJobTest
 )
 marker=$(mktemp)
 trap 'rm -f "$marker"' EXIT
