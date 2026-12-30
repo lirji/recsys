@@ -1,0 +1,133 @@
+# 隔离环境、运行接口与验收证据
+
+[回到第二批](README.md) · [既有检查与发布规则](../VERIFICATION.md)
+
+<a id="bootstrap"></a>
+## W0 的第一笔提交
+
+新增 `scripts/batch2.py` 和 `scripts/test_batch2.py`，只做本机批次预检、子进程管理和证据校验。先用 Python 标准库、现有脚本和测试类。专项驱动在实施对应编号时再增加，测试容器已经能完成的工作不再写一套。禁止让驱动接受任意 SQL、命令字符串、远程 Docker 地址或外部故障目标。
+
+1. 从干净工作树读 HEAD、工具版本、构建输入和依赖清单。单独登记未纳入 Git 的数据、模型、镜像和相邻授权源码的来源及摘要。没有模型时可跑缺件测试，不能将占位 ONNX 当作实际召回。准备专属临时根，目录 0700、文件 0600，在仓库外，拒绝软链接、目录复用和路径越界。
+2. 先写失败用例。模拟错库指纹、未知容器、重复运行号、旧 XML、缺方法、零测试、一个 skipped、非零子进程、重名 suite、无样本、跨作用域回执、连错业务端口、撤销后恢复、半写报告。断言预检失败没有业务调用，采集失败不能写 PASS。再用 `scripts/test_local_authz.py` 和 `ColdCatalogInitializationTest` 跑通正常、丢失证据、重跑三种路径。
+3. 资源由本次创建，启动后逐项回读实际身份并原子写清单。全程持有排他锁。按编号、场景和尝试次数建新目录，先写临时文件，再同目录原子发布。外部作用前记录意图和原号，异常退出后仅允许先检查状态。未知操作不换号重发。
+4. 驱动监听中断，先停发新请求，再停生产、排空或登记未决、抓取证据，最后按容器 ID、标签、网络及卷的创建记录逆序清理。只停止本次启动且启动时间与命令指纹一致的进程。发现归属不符或资金义务未清时保留现场。禁止按端口杀进程、清整库或清整个 Docker 主机。
+
+### 现有命令
+
+以下在仓库根执行。需要已安装的 JDK 21、Maven、Python、Docker，按需安装 Node 20、Chromium 和训练依赖。先检查镜像和本机缓存。预检本身不启动业务实例。
+
+```bash
+git status --short --branch
+git rev-parse HEAD
+java -version
+mvn -version
+python3 --version
+docker context show
+docker version
+node --version
+python3 -B scripts/test_local_authz.py
+mvn -B -pl recsys-rec-engine -am test -Dtest=ColdCatalogInitializationTest -Dsurefire.failIfNoSpecifiedTests=false
+```
+
+专项文档中的 `模块 / 类名列表` 按下面的形式执行。模块使用完整 Maven 名称，多个模块逗号分隔。涉及 `IT` 或 `Probe` 必须显式选择并满足对应输入。构建成功后检查模块、本次 XML、类与方法三者。跨模块选择必须逐类有结果，过滤参数只允许依赖模块无匹配。
+
+```bash
+mvn -B -pl "$MODULES" -am test -Dsurefire.failIfNoSpecifiedTests=false "-Dtest=$TESTS"
+```
+
+各项实测后保留 [后端 CI](../../../../.github/workflows/ci.yml)、[控制台 CI](../../../../.github/workflows/console-ci.yml) 的适用门禁，含 `mvn -B -e clean verify`、制品与错误码、持久化、协议、资金、行为、自然曝光、目录、流式、资源、浏览器和安全检查。先归档本轮报告再 clean。CI 的 job 成功不能替代未纳入 CI 的跨进程场景。
+
+### 拟增命令契约
+
+以下为**待实现接口**，不属于当前仓库命令。`ROOT` 指向受限工作目录，`PLAN` 是本轮冻结输入文件。`check` 只检查工具、文件和本地 Docker 上下文，`run` 在通过预检后创建独占资源，`verify` 断网读取证据。`inspect` 只查询归属与未决，`close` 做上述有条件清理。
+
+```bash
+python3 -B scripts/batch2.py check --plan "$PLAN" --root "$ROOT"
+python3 -B scripts/batch2.py run --plan "$PLAN" --root "$ROOT" --item 14 --case two-org
+python3 -B scripts/batch2.py inspect --root "$ROOT"
+python3 -B scripts/batch2.py verify --root "$ROOT"
+python3 -B scripts/batch2.py close --root "$ROOT"
+```
+
+`--item` 是两位原编号。`--case` 必须命中该项固定列表，未指定就逐个执行该项全部适用场景。参数只能缩小已登记的选择。首版只接受 W0 两个自测和已实现的场景，其余返回未实现。单项 verify 与整批 verify 分别核对最初登记的分母，部分执行不得标为整项完成。禁止从待验证输出反推审批摘要。
+
+|文件|字段和检查规则|
+|---|---|
+|输入 plan.json|`schema=1, runId, revision, items[], scenarios[], seed, scopes[], profiles[], inputs[], limits, targets, exclusions[]`。runId 用新 UUID，revision 为完整提交，scopes 只用 ASCII 字母数字及下划线、连字符，最多 48 位。场景含 item、case、依赖、必跑方法、预期故障及恢复观察项。inputs 为用途、版本、外部固定摘要及许可引用。limits 含每进程资源与每阶段截止。targets 缺省为空|
+|resources.json|每项记类型、作用域、归属标签、ID、实际绑定、生成时刻与来源。记录容器镜像 digest、JAR 摘要、PID/启动时间、路由成员、PG 系统标识和库名、Kafka cluster/topic ID 和分区、检查点、Redis 实例/前缀、迁移与挂载清单。凭据只存引用|
+|`<item>/<case>/<attempt>/events.jsonl`|每行 `runId, scope, stage, subjectRef, correlationRef, version, source, atMs, observedAtMs, result, evidenceRef`，可选分区/下一位点、逻辑事件号、金额微元、窗口和失败类别。限定类型与大小，去标识后保持同批可关联。长延时用观察者单调时钟，UTC 毫秒仅用于跨进程对齐|
+|同目录 result.json|输入摘要、命令模板、前后快照、预期值、实测值、分子分母、错误与跳过、首个失败、停用及恢复、运行状态、原始证据引用与摘要。每次尝试不可覆盖，重测另加修复提交及上次引用|
+|summary.json|按 21 项和场景列 expected、executed、passed、failed、blocked、notRun、measured、excluded 与缺口原因，分别列功能、集成、指标、目标环境、授权。摘要生成者重新读证据，缺明细拒绝汇总|
+
+示例片段以一次通过的**合成断言**说明字段语义，无实测含义。意外失败由外层标 FAIL，预期拒绝必须比对错误分类和业务增量后才算通过。
+
+```json
+{"item":"07","case":"late-fill","attempt":1,"source":"replica","expected":{"pageSize":3,"repeat":0},"observed":{"pageSize":3,"repeat":0},"denominator":1,"status":"PASS","targetStatus":"NOT_RUN"}
+```
+
+<a id="cases"></a>
+### 专项场景与驱动对照
+
+下表给出计划实现的 74 种 `--item` 和 `--case` 组合，驱动文件位于 `scripts/`。W0 的两条已有命令仅验证驱动能力，不记作 14 的双组织或 08 的整栈验收。驱动按编号和场景查固定映射，禁止动态拼接脚本路径。每个场景包含对应步骤下的全部分组、反例、恢复与产物。单跑后续场景时，先核验同批次前置产物或在本轮重建需要的状态，未完成前置就返回受阻。
+
+|编号|场景名（按执行次序）|拟接入驱动|
+|---|---|---|
+|[04](SERVING.md#item-04)|`cohort` `reference` `bad-bundle`|`batch2_recall.py`|
+|[07](SERVING.md#item-07)|`fresh-page` `late-fill` `unknown` `delay`|`batch2_feedback.py`|
+|[08](SERVING.md#item-08)|`cold` `engine` `gateway` `mixed` `overload`|`check_isolated_feed_load.py`|
+|[10](EXPERIMENTS.md#item-10)|`freeze` `lineage` `reject`|`batch2_cvr.py`|
+|[11](EXPERIMENTS.md#item-11)|`train` `bundle` `hosts` `reject-online`|`batch2_cvr.py`|
+|[12](EXPERIMENTS.md#item-12)|`register` `seal` `independent` `guard`|`batch2_experiment.py`|
+|[23](EXPERIMENTS.md#item-23)|`scoring` `assign` `observe` `estimate`|`batch2_uplift.py`|
+|[14](INTEGRATION.md#item-14)|`two-org` `revoke`|`batch2_identity.py`|
+|[15](INTEGRATION.md#item-15)|`visible-click` `recover-receipt` `restart` `read-path`|`batch2_personal.py`|
+|[17](INTEGRATION.md#item-17)|`topology` `owner` `fanout`|`batch2_catalog.py`|
+|[19](INTEGRATION.md#item-19)|`collect` `compare` `incident`|`batch2_observation.py`|
+|[20](INTEGRATION.md#item-20)|`bootstrap` `overlap` `publish` `rollback`|`batch2_versions.py`|
+|[22](INTEGRATION.md#item-22)|`window` `oracle` `switch` `restore`|`batch2_windows.py`|
+|[35](SEARCH.md#item-35)|`device` `gain` `close`|`batch2_personal.py`|
+|[38](SEARCH.md#item-38)|`dictionary` `holdout`|`batch2_search.py`|
+|[39](SEARCH.md#item-39)|`suggest` `ime` `race`|`batch2_search.py`|
+|[40](SEARCH.md#item-40)|`ablation` `budget` `compare`|`batch2_search.py`|
+|[41](SEARCH.md#item-41)|`cross-node` `delete` `limits`|`batch2_images.py`|
+|[18](RECOVERY.md#item-18)|`owner` `final-slot` `settle` `migration`|`batch2_trade.py`|
+|[13](RECOVERY.md#item-13)|`inventory` `fence` `restore` `resume` `recheck`|`batch2_recovery.py` 和 `batch2_snapshot.py`|
+|[45](RECOVERY.md#item-45)|`approve` `dispatch` `daily` `asymmetric`|`batch2_finance.py`|
+
+## 实例与隔离
+
+```text
+Chromium → Vite 同源预览 → Gateway ┬→ rec-engine A/B → user / content 或各自 gRPC
+                                  ├→ behavior ↔ 引擎内部核验
+                                  ├→ console → 已授权追踪、时序和事件
+                                  └→ advertiser → ds_0 / ds_1 → 目录事件
+行为事务 → Outbox → Kafka → Seen / Flink 特征 / Flink 会话 → 各自 Redis
+引擎 → 本地投放所有者 或 gRPC ad-serving → adDb → 渠道演练、投放事件
+服务身份的合成结果源 → 专用双向 TLS 入口 → 投放所有者
+只读核验进程 ← 各域授权快照、客户端请求账、分区、时钟与成员清单
+```
+
+按最小组合启动。A/B 是同一范围的两个独立引擎进程，组织甲、乙分别拥有自己的范围，不能拿引擎双副本代替双组织。两个容器可证明进程与网络边界，宿主掉电、跨物理机和跨地域分别需要对应设备。没有第二台机器时明确标为同机网络隔离。
+
+|组合|资源与启动顺序|使用项|
+|---|---|---|
+|数据与计算|PG16，向量库用 pgvector/pg16，Redis 7，离线 JAR 与受限 Python 环境。先输入和版本再导入、再只读加载|04、10～12、38～40|
+|登录与个人链|专属 Casdoor 及其库、锁定版本 auth-platform 与 SpiceDB、业务库、Kafka、Redis、服务 → 网关静态路由 → 预览。每个组织独立映射。明确关闭共享 Nacos、外部模型及默认代理|14、15、07、35、39、41|
+|实时与观测|按需加独占 Kafka、持久检查点、单写 Flink 作业、受控 Tempo 与 Prometheus、console 和离线发布器。单 broker 仅证明重启和重投，副本容错若列入用例须单开多 broker|08、19、20、22、35|
+|广告与账务|双物理目录库、目录投影、adDb、身份隔离的模拟渠道、独占消费者。先投影及权限，再准入。分开构建进程内与远端所有者，禁止二者同时写|11、17、18、23、45|
+|恢复|隔离旧站和空白恢复目标。单独的不可变备份和撤权、删除记录。旧新版本皆保留客户端、服务制品和配置引用。恢复目标不连接共享库|13、45|
+
+- **地址**　按 [已有浏览器编排](../../../../scripts/test-authorized-flow.py) 随机回环端口和专用网络运行。由驱动分配配置，仅允许登记的回环端口或本次容器网络。新建子进程使用环境允许列表。拒绝外部连接串、远程集群、共享卷和默认内部密钥。构建依赖准备与演练断网分开。只读探针确认实际服务名、库及 schema、授权范围、写者和 topic ID，漂移立即停新操作。
+- **库与迁移**　用各域现有版本脚本、安装器和种子，不修改已发布 SQL。先建立必要基础表，再按专项顺序执行，核对版本摘要与重放行为。不同权威使用分权角色。20 要求同一主库，实验管理与离线发布按表分权。15 的行为与交付应能独立停库。冲突时使用独立组合复演，并标注跨组合不能拼接。验证读取仅限独占合成库快照，不新增线上跨库依赖。
+- **容量**　原候选基线固定 2 个可见处理器、768 MiB 堆。其他进程按本机实际可用配额登记 CPU、内存、磁盘、线程、连接池、队列、最大在途数和端到端截止。每库各实例池上限之和加作业和核验连接须低于可用连接数并留恢复连接。磁盘预留源、备份与恢复副本和日志。预算不足拆开组合或阻断，不能私改冻结时限。采样间隔建议 1 秒，记录实际间隔和缺失样本。
+- **数据**　默认合成种子 `20261230`。每项记录生成器版本、样本量、分层、时钟、输入摘要与真值来源。模型来源用 [原离线数据流程](../SERVING.md#published-indexes)，已忽略的训练文件不随 Git 工作树出现。仅从有权本地来源只读取用，不自动下载或借用用户运行目录。缺料时组件夹具与实包分栏。
+- **时钟与扰动**　耗时用驱动单调时钟。记录服务、数据库及采集器的偏差和采样精度，边界无法分辨时报告区间。跨日使用范围内可控测试时钟或跨真实上海零点，不能修改宿主时间。故障以业务里程碑触发，核实真实效果后才计入，例如待发记录已提交、代理确实断开、分区不可写、旧租约被拒。只在独占资源上暂停、重启或阻断连接。
+- **恢复重跑**　对每个写操作保留同一主体、请求指纹和操作号。超时先查回，处理中有限轮询，权限变化立即重验。提交结果不明且无查询能力时记录未决，停止该分支。状态文件无法证明业务提交。回切前关闭新准入，按原权威核对在途及下游，旧写者确实退出后才开单一新写。
+
+## 判定、留证和交接
+
+按最小场景判定。`PASS` 需所有硬断言与有效分母满足。`FAIL` 表示实测违反不变量或已冻结阈值。`BLOCKED` 表示材料、权限、身份、必跑用例或证据缺失。`NOT_RUN` 保留未执行。`MEASURED` 仅有实测，无已批容量或恢复目标。每个维度单独判，功能 PASS 可以与性能 MEASURED 共存。排除项需预先说明，必需场景不能排除后报全通过。
+
+拟增驱动退出码 0 表示已选断言全部通过，1 断言失败，2 受阻或证据不合法，3 只有测量未判目标。混合结果先报失败，再报受阻，再报仅测量，保留全部明细。原始脚本退出语义独立解析，尤其不能将 [13 的退出码 3](RECOVERY.md#item-13) 当成功。缺 XML、跳过、旧结果、无有效样本、错成员、无注入效果和用替身冒充真链均阻断。
+
+工作目录只留受限明细与运行所需材料。原始令牌、登录页面、查询词、图片、个人标识、完整业务载荷不进 Git、CI 日志或公开报告。发布汇总只含脱敏计数、摘要、适用范围及受限引用。清理前核对保留要求、未决事项、旧命令、检查点和删除后的复查结果。保留期限未决不采真实数据。下一次复跑使用新 runId 并显式引用旧证据。

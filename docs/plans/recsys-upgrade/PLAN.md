@@ -41,6 +41,22 @@
 
 **停止边界。** 不接共享库、不开启正式采集、不使用未授权样本、不移交真实资金或流量。旧广告扣费、非预置运维命令、未经验证的模型适配器和多服务因果推断各有单独限制。Q1～Q8 保持原状态。实施后只在本计划的进度表和专项复验段记录事实、失败、提交、仍缺证据及回退点，不新增第二份计划。
 
+<a id="batch-2"></a>
+
+## 第二批 · 扩大隔离环境专项验证（21 项）
+
+**[从第二批任务表和实施顺序开始](batch-2/README.md)** · [环境与验收](batch-2/LAB.md) · [浏览器与接口](batch-2/BROWSER.md)
+
+以下为本计划下的执行细则。设计基于 `90c17fa6` 的代码，已对齐 `2bdeb64f` 的第一批设计。新增驱动、用例与目标均待实施，已有证据仍按下方交付表认定。本批共 [74 个验证场景](batch-2/LAB.md#cases)，先完成 W0 预检，再按依赖推进。下表按业务分组，实施顺序见任务表。
+
+|编号与详细设计|本轮独立验收重点|
+|---|---|
+|[04](batch-2/SERVING.md#item-04)、[07](batch-2/SERVING.md#item-07)、[08](batch-2/SERVING.md#item-08)|四路参考集、双实例反馈和混合负载|
+|[10](batch-2/EXPERIMENTS.md#item-10)、[11](batch-2/EXPERIMENTS.md#item-11)、[12](batch-2/EXPERIMENTS.md#item-12)、[23](batch-2/EXPERIMENTS.md#item-23)|双源转化、DFM 两宿主、可信实验与独立增量|
+|[14](batch-2/INTEGRATION.md#item-14)、[15](batch-2/INTEGRATION.md#item-15)、[17](batch-2/INTEGRATION.md#item-17)、[19](batch-2/INTEGRATION.md#item-19)、[20](batch-2/INTEGRATION.md#item-20)、[22](batch-2/INTEGRATION.md#item-22)|组织、浏览器、双片目录、观测、版本、窗口恢复|
+|[35](batch-2/SEARCH.md#item-35)、[38](batch-2/SEARCH.md#item-38)、[39](batch-2/SEARCH.md#item-39)、[40](batch-2/SEARCH.md#item-40)、[41](batch-2/SEARCH.md#item-41)|会话增益、中文留出与盲评、联想、检索消融及跨进程样图|
+|[13](batch-2/RECOVERY.md#item-13)、[18](batch-2/RECOVERY.md#item-18)、[45](batch-2/RECOVERY.md#item-45)|先验证单槽计费，再联合恢复、资金对账和增量复验|
+
 ## 已交付范围与未完成项
 
 原始盘点描述基线。下表追踪本轮实际实现，未列项沿用原有基线，不能由关联代码推定已通过。
@@ -190,6 +206,8 @@
 - 各阶段交付在现有专项结果中登记提交、运行与差异。发布记录遵循 [验证模板](VERIFICATION.md#record)。提议和已验收状态分开维护。
 
 ## 设计复核
+
+第二批 21 项已按用户流程、页面状态、前端架构、组件复用与测试风险复核。独立审查发现三处可能让验证失真的缺口，现已补齐并复核 [15 的实际读路径](batch-2/INTEGRATION.md#item-15)、[23 的投放评分与试验登记](batch-2/EXPERIMENTS.md#item-23)以及 [08、39、40 共用的搜索写入前置](batch-2/SEARCH.md#search-setup)。结论限于方案，执行状态见总计划交付表。
 
 第一批增量已按需求流程、交互状态、前端架构、组件复用和测试风险做只读复核。独立审查提出场景引用来源、同修订多次预演的证明关联、特征登记误切模型三处问题。现已在 [接口](CONTRACTS.md#batch-1-contracts)、[页面](CONSOLE.md#batch-1-ui) 和 [组合切换](BUSINESS.md#remaining-46) 中修订，三处复核通过。设计审查不授予真实业务权限，也不表示代码已通过验收。
 
