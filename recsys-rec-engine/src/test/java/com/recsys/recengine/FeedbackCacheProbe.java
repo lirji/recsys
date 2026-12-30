@@ -16,6 +16,7 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.springframework.data.redis.core.StringRedisTemplate;
 
 import java.util.*;
+import java.nio.file.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.LongStream;
@@ -25,6 +26,11 @@ import static org.mockito.Mockito.*;
 /** 固定四个来源候选，以实际编排、Redis 和并发请求区分候选合并与交付合并。 */
 final class FeedbackCacheProbe {
     static void run(StringRedisTemplate redis) throws Exception {
+        interleave(redis,null,null,false);
+    }
+
+    /** 双进程共用相同候选与排序输入，旧的单实例八请求验证保持独立。 */
+    static void interleave(StringRedisTemplate redis,RecCache supplied,Path dir,boolean old) throws Exception {
         long user=90007;
         var req=new RecommendRequest(user,3,"feed");
         var source=new ReplicaSeenItemsSource(redis);
@@ -33,7 +39,7 @@ final class FeedbackCacheProbe {
         props.getCache().setCoalesceWaitMs(2000);
         props.getCache().setStrictFreshness(true);
         var metrics=new SimpleMeterRegistry();
-        var cache=new RecCache(redis,new ObjectMapper(),props,metrics);
+        var cache=supplied!=null?supplied:new RecCache(redis,new ObjectMapper(),props,metrics);
         var recall=mock(RecallService.class);
         var pre=mock(PreRankService.class);
         var rank=mock(RankRouter.class);
@@ -60,6 +66,34 @@ final class FeedbackCacheProbe {
                 mock(FtrlScorer.class),mock(BanditScorer.class),mock(DynamicTuningService.class),mock(TraceIds.class),metrics);
         assertThrows(IllegalStateException.class,()->orchestrator.selectInputs("","legacy","","test",Optional.empty(),Optional.empty(),null));
         orchestrator.selectInputs("","legacy","cache-test","test",Optional.empty(),Optional.empty(),null);
+        if(dir!=null) {
+            resume.countDown();
+            if(old) {
+                assertEquals(List.of(1L,2L,3L),ids(orchestrator.recommend(req)));
+                Files.createFile(dir.resolve("late"));
+            } else {
+                CandidateMultiInstanceIT.waitFor(dir.resolve("paused"));
+                var before=source.generation(user).orElseThrow();
+                SeenRedis.add(redis,user,1L);
+                SeenRedis.add(redis,user,1L);
+                assertEquals(before.generation()+1,source.generation(user).orElseThrow().generation());
+                assertEquals(List.of(2L,3L,4L),ids(orchestrator.recommend(req)));
+                Files.createFile(dir.resolve("advanced"));
+                CandidateMultiInstanceIT.waitFor(dir.resolve("late"));
+            }
+            var issued=new ArrayList<String>();
+            for(int round=0;round<20;round++) {
+                int turn=2*round+(old?0:1);
+                if(turn>0) CandidateMultiInstanceIT.waitFor(dir.resolve("turn"+(turn-1)));
+                var page=orchestrator.recommend(req);
+                assertEquals(List.of(2L,3L,4L),ids(page));
+                for(var item:page.items()) issued.add(Objects.requireNonNull(item.exposureId()));
+                Files.createFile(dir.resolve("turn"+turn));
+            }
+            assertEquals(1,count.get());
+            Files.write(dir.resolve(old?"A.ids":"B.ids"),issued);
+            return;
+        }
         assertEquals(503,assertThrows(PublicHttpException.class,()->orchestrator.recommend(req)).getStatusCode().value());
         SeenRedis.add(redis,user,21L);
         var exposuresSeen=new HashSet<String>();
