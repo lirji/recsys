@@ -71,6 +71,9 @@ jobs:
       - name: Browser regression for opt-in contracts
         run: npm run test:e2e:extensions -- --workers=2
 
+      - name: Isolated decision routes
+        run: npx playwright test -c playwright.decisions.config.ts --workers=2
+
       - name: Personal delivery, consent and visibility on an isolated OIDC fixture
         run: npm run test:e2e:personal -- --workers=2
 

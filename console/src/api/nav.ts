@@ -1,4 +1,4 @@
-import { features, isolatedRecall } from '../config/features';
+import { features, isolatedRank, isolatedRecall } from '../config/features';
 import { personalEnabled, personalSearch } from '../config/personal';
 
 // 轻量导航 holder(类比 notify.ts):让「非 React」模块(client.ts 的 401 拦截器)能触发跳转到登录页。
@@ -44,13 +44,13 @@ export const NAV_DESTINATIONS: NavDestination[] = [
     { path: '/me/preferences', label: '我的偏好', group: '个人空间', keywords: '不感兴趣 屏蔽 偏好 preferences' },
   ] : []),
   // —— 在线链路:推荐/搜索/广告/Feed 全链路在线调试 ——
-  { path: '/recommend', label: '推荐', group: '在线链路', keywords: 'recommend rec tuijian' },
-  { path: '/search', label: '搜索', group: '在线链路', keywords: 'search sousuo' },
-  { path: '/search-ads', label: '搜索广告', group: '在线链路', keywords: 'search ads sem bidding guanggao' },
-  { path: '/feed', label: '混排 Feed', group: '在线链路', keywords: 'feed mixed hunpai xinxiliu' },
+  { path: '/recommend', roles: features.decisionExtensions ? ['ADMIN'] : undefined, label: '推荐', group: '在线链路', keywords: 'recommend rec tuijian' },
+  { path: '/search', roles: features.decisionExtensions ? ['ADMIN'] : undefined, label: '搜索', group: '在线链路', keywords: 'search sousuo' },
+  { path: '/search-ads', roles: features.decisionExtensions ? ['ADMIN'] : undefined, label: '搜索广告', group: '在线链路', keywords: 'search ads sem bidding guanggao' },
+  { path: '/feed', roles: features.decisionExtensions ? ['ADMIN'] : undefined, label: '混排 Feed', group: '在线链路', keywords: 'feed mixed hunpai xinxiliu' },
   { path: '/query', label: 'Query 理解', group: '在线链路', keywords: 'query understanding nlp lijie' },
   { path: '/recall-lab', roles: isolatedRecall ? ['ADMIN'] : undefined, label: '召回沙盘', group: '在线链路', keywords: 'recall lab channel zhaohui shapan tongdao' },
-  { path: '/strategy-lab', label: '策略对比台', group: '在线链路', keywords: 'strategy compare rank rerank celue duibi' },
+  { path: '/strategy-lab', roles: isolatedRank ? ['ADMIN'] : undefined, label: '策略对比台', group: '在线链路', keywords: 'strategy compare rank rerank celue duibi' },
   { path: '/user-interests', label: '冷启动兴趣', group: '在线链路', keywords: 'cold start interests lengqidong xingqu', roles: ['ADMIN'] },
   // —— 实验与增长 ——
   { path: '/experiment', label: '实验管理', group: '实验与增长', keywords: 'experiment ab test shiyan zengzhang', roles: ['ADMIN'] },

@@ -6,6 +6,7 @@ const baseURL = 'http://127.0.0.1:4179';
 // 生产配置默认关。只在此隔离产物显式开启，只允许隔离样例与测试回环端口。
 export default defineConfig({
   testDir: './e2e-extensions',
+  testIgnore: '**/decision-isolation.spec.ts',
   fullyParallel: true,
   retries: 0,
   use: { baseURL, trace: 'retain-on-failure' },
