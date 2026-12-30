@@ -24,7 +24,7 @@ import org.junit.jupiter.api.*;
 import org.mybatis.spring.SqlSessionTemplate;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import com.zaxxer.hikari.HikariDataSource;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -64,8 +64,16 @@ class PersonalDeliveryPostgresTest {
     private VerifiedNaturalDeliveryService service;
     private MockMvc http;
 
+    private HikariDataSource ds;
+
     @BeforeEach void init() throws Exception {
-        var ds=new DriverManagerDataSource(PG.getJdbcUrl(),PG.getUsername(),PG.getPassword());
+        // 联想会在同一预算内多次核验内容及身份，按宿主方式复用物理连接，保留原请求时限。
+        ds=new HikariDataSource();
+        ds.setJdbcUrl(PG.getJdbcUrl());
+        ds.setUsername(PG.getUsername());
+        ds.setPassword(PG.getPassword());
+        ds.setMaximumPoolSize(8);
+        ds.setMinimumIdle(1);
         db=new JdbcTemplate(ds);
         db.execute("DROP SCHEMA IF EXISTS personal_delivery_v1 CASCADE");
         db.execute("DROP SCHEMA IF EXISTS preferences_v1 CASCADE");
@@ -114,7 +122,7 @@ class PersonalDeliveryPostgresTest {
         auth.setDetails(p.scene());
         SecurityContextHolder.getContext().setAuthentication(auth);
     }
-    @AfterEach void close(){SecurityContextHolder.clearContext();}
+    @AfterEach void close(){SecurityContextHolder.clearContext(); if(ds!=null) ds.close();}
 
     private VerifiedNaturalDeliveryService service(boolean enabled) {
         return new VerifiedNaturalDeliveryService(store,users,experiment,rank,content,enabled,false);

@@ -58,8 +58,53 @@ class SeenRecoveryFixture {
     static String group() {return "seen-test-"+UUID.randomUUID();}
     static KafkaProperties kafka(String bootstrap) {var p=new KafkaProperties();p.setBootstrapServers(List.of(bootstrap));return p;}
     static Admin admin(String bootstrap) {return Admin.create(Map.of("bootstrap.servers",bootstrap,"default.api.timeout.ms",5000,"request.timeout.ms",5000,"retries",3));}
+    /** 故障注入命令只发一次。管理请求丢失确认时以独立只读客户端核实最终状态。 */
+    private static void fixtureChange(String bootstrap, CheckedWrite write, CheckedRead observed) throws Exception {
+        try(var a=admin(bootstrap)) {
+            try { write.run(a); }
+            catch(java.util.concurrent.ExecutionException failed) {
+                if(!(failed.getCause() instanceof org.apache.kafka.common.errors.TimeoutException)) throw failed;
+            } catch(java.util.concurrent.TimeoutException timeout) {
+                // 未知结果不得重发，下面仍必须验证精确的后置条件。
+            }
+        }
+        long deadline=System.nanoTime()+Duration.ofSeconds(20).toNanos();
+        try(var reader=admin(bootstrap)) {
+            do {
+                try { if(observed.ready(reader)) return; }
+                catch(java.util.concurrent.ExecutionException failed) {
+                    if(!(failed.getCause() instanceof org.apache.kafka.common.errors.RetriableException)) throw failed;
+                } catch(java.util.concurrent.TimeoutException timeout) {
+                    // 只重查故障注入的后置状态，不重试产品操作。
+                }
+                Thread.sleep(200);
+            } while(System.nanoTime()<deadline);
+        }
+        fail("独占 Kafka 故障注入状态尚未核实");
+    }
+    private interface CheckedWrite { void run(Admin a) throws Exception; }
+    private interface CheckedRead { boolean ready(Admin a) throws Exception; }
+
     static void topic(String bootstrap,String topic,int partitions) throws Exception {
-        try(var a=admin(bootstrap)){a.createTopics(List.of(new NewTopic(topic,partitions,(short)1).configs(Map.of("cleanup.policy","delete","retention.ms","-1","max.message.bytes","1048576")))).all().get(10,TimeUnit.SECONDS);}
+        var config=Map.of("cleanup.policy","delete","retention.ms","-1","max.message.bytes","1048576");
+        fixtureChange(bootstrap,a->a.createTopics(List.of(new NewTopic(topic,partitions,(short)1).configs(config)))
+                .all().get(10,TimeUnit.SECONDS),a->{
+            var t=a.describeTopics(List.of(topic)).allTopicNames().get(5,TimeUnit.SECONDS).get(topic);
+            return t!=null && t.partitions().size()==partitions && t.partitions().stream()
+                    .allMatch(p->p.leader()!=null && p.leader().id()>=0 && p.isr().contains(p.leader()));
+        });
+    }
+
+    static void removeTopic(String bootstrap,String topic) throws Exception {
+        fixtureChange(bootstrap,a->a.deleteTopics(List.of(topic)).all().get(10,TimeUnit.SECONDS),
+                a->!a.listTopics().names().get(5,TimeUnit.SECONDS).contains(topic));
+    }
+
+    static void truncateTopic(String bootstrap,String topic,long offset) throws Exception {
+        var tp=new TopicPartition(topic,0);
+        fixtureChange(bootstrap,a->a.deleteRecords(Map.of(tp,RecordsToDelete.beforeOffset(offset)))
+                .all().get(10,TimeUnit.SECONDS),a->a.listOffsets(Map.of(tp,OffsetSpec.earliest()))
+                .partitionResult(tp).get(5,TimeUnit.SECONDS).offset()==offset);
     }
     /** broker 进程就绪早于组协调器。只读检查独占测试组，不重试被测写入。 */
     static void awaitCoordinator(String bootstrap, String group) throws Exception {

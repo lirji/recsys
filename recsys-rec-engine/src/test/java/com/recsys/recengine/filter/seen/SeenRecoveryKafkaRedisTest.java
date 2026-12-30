@@ -63,7 +63,7 @@ class SeenRecoveryKafkaRedisTest {
             r.initialize();r.listener.start();await(()->Objects.equals(7L,offset(KAFKA.bootstrap(),group,topic,0)),25);r.listener.stop();
             assertEquals(6,f.jdbc.queryForObject("SELECT count(*) FROM seen_record WHERE status='QUARANTINED'",Integer.class));
             var invalid=f.at(0,2);assertArrayEquals(values.get(2),invalid.valueBytes());assertFalse(f.at(0,5).payloadComplete());
-            try(var a=admin(KAFKA.bootstrap())) {a.deleteRecords(Map.of(new org.apache.kafka.common.TopicPartition(topic,0),org.apache.kafka.clients.admin.RecordsToDelete.beforeOffset(6))).all().get(10,java.util.concurrent.TimeUnit.SECONDS);}
+            truncateTopic(KAFKA.bootstrap(),topic,6);
             var id=UUID.randomUUID();r.recovery.requestRecovery(id,invalid.recordId(),SeenRecoveryService.Mode.RECHECK,invalid.digest(),"owner","原文仍在PG");
             assertEquals("STILL_INVALID",r.recovery.advance(id).result());assertArrayEquals(values.get(2),f.repo.rawRecord(invalid.recordId()).valueBytes());
             var incomplete=f.at(0,5);var missing=UUID.randomUUID();r.recovery.requestRecovery(missing,incomplete.recordId(),SeenRecoveryService.Mode.RECHECK,incomplete.digest(),"owner","已过期缺完整原文");
@@ -115,9 +115,9 @@ class SeenRecoveryKafkaRedisTest {
                 a.alterConsumerGroupOffsets(group,Map.of(tp,new org.apache.kafka.clients.consumer.OffsetAndMetadata(1))).all().get(10,java.util.concurrent.TimeUnit.SECONDS);
                 r.offsets.validate();
             }
-            try(var a=admin(KAFKA.bootstrap())) {a.deleteRecords(Map.of(new org.apache.kafka.common.TopicPartition(topic,0),org.apache.kafka.clients.admin.RecordsToDelete.beforeOffset(2))).all().get(10,java.util.concurrent.TimeUnit.SECONDS);}
+            truncateTopic(KAFKA.bootstrap(),topic,2);
             assertEquals(SeenRecord.Code.OFFSET_GAP,assertThrows(SeenRecord.Failure.class,r.offsets::validate).code());assertEquals(1L,offset(KAFKA.bootstrap(),group,topic,0));
-            try(var a=admin(KAFKA.bootstrap())) {a.deleteTopics(List.of(topic)).all().get(10,java.util.concurrent.TimeUnit.SECONDS);}
+            removeTopic(KAFKA.bootstrap(),topic);
             topic(KAFKA.bootstrap(),topic,2);
             assertEquals(SeenRecord.Code.IDENTITY_CHANGED,assertThrows(SeenRecord.Failure.class,r.offsets::validate).code());
         }
