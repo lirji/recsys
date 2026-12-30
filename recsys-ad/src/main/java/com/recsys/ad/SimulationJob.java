@@ -50,13 +50,9 @@ public final class SimulationJob {
                 capped++;
                 continue;
             }
-            // 仅有最高竞争分，能重放一个广告位。平分保守保留原竞争者。
-            if (s.bidMicros * row.clickProbability <= row.rivalBidMicros * row.rivalClickProbability) continue;
-            double[] bids = {s.bidMicros, row.rivalBidMicros};
-            var result = AuctionGame.run(AuctionGame.Mechanism.GSP, bids,
-                    new double[]{row.clickProbability, row.rivalClickProbability}, bids, new double[]{1}, 0, 1);
-            long price = Math.min(s.bidMicros, (long) Math.ceil(result.perClickPrice()[0]));
-            require(result.slot()[0] == 1 && price > 0);
+            long price = DiagnosticAuction.winningPrice(s.bidMicros, row.clickProbability,
+                    row.rivalBidMicros, row.rivalClickProbability);
+            if (price == 0) continue;
             if (price > remaining) {
                 limited++;
                 continue;
