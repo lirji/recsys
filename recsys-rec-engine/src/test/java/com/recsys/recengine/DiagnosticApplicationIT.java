@@ -1,0 +1,223 @@
+package com.recsys.recengine;
+
+import com.fasterxml.jackson.databind.*;
+import com.lrj.authz.protocol.AuthzEngine;
+import com.recsys.common.constant.FeatureRelease;
+import com.recsys.common.constant.RedisKeys;
+import com.recsys.common.dto.RecommendItem;
+import com.recsys.common.embedding.EmbeddingClient;
+import com.recsys.platform.security.InternalToken;
+import com.recsys.recengine.ad.AdServingGateway;
+import com.recsys.recengine.experiment.*;
+import io.micrometer.core.instrument.MeterRegistry;
+import java.net.URI;
+import java.net.http.*;
+import java.nio.file.*;
+import java.security.MessageDigest;
+import java.time.*;
+import java.util.*;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.config.YamlPropertiesFactoryBean;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.mock.mockito.*;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.core.io.FileSystemResource;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.*;
+import org.testcontainers.containers.GenericContainer;
+import org.testcontainers.containers.PostgreSQLContainer;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+/** 以应用真实安全链和 HTTP 编解码检查诊断。存储只指向本次独占容器。 */
+@SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT,properties={
+        "server.address=127.0.0.1","spring.cloud.nacos.config.enabled=false",
+        "spring.cloud.nacos.discovery.enabled=false","spring.kafka.listener.auto-startup=false"})
+@Testcontainers
+class DiagnosticApplicationIT {
+    @Container static final PostgreSQLContainer<?> PG = RecommendIntegrationTest.POSTGRES;
+    @Container static final GenericContainer<?> REDIS = RecommendIntegrationTest.REDIS;
+    private static final String RELEASE = "demo:01234567-1234-1234-1234-123456789012";
+    private static final String SECRET = UUID.randomUUID().toString();
+    private static final String PATH = "/api/debug/decisions?mode=";
+
+    @DynamicPropertySource
+    static void configure(DynamicPropertyRegistry r) throws Exception {
+        RecommendIntegrationTest.props(r);
+        var yaml = new YamlPropertiesFactoryBean();
+        yaml.setResources(new FileSystemResource("../docker/compose.decision-extensions.yml"));
+        var config = Objects.requireNonNull(yaml.getObject());
+        String prefix = "services.rec-engine.environment.";
+        for (var name : List.of("recsys.security.enabled","recsys.debug.decisions.enabled",
+                "recsys.debug.decisions.isolation-required","recsys.feedback.policy")) {
+            String key = prefix + name.toUpperCase(Locale.ROOT).replace('.','_').replace("-","");
+            if (config.containsKey(key)) r.add(name, () -> config.getProperty(key));
+        }
+        assertEquals("${DEBUG_EXTENDED:-true}",config.getProperty(prefix+"RECSYS_DEBUG_DECISIONS_EXTENDED"));
+        r.add("recsys.debug.decisions.extended", () -> true);
+        r.add("recsys.debug.decisions.test-user", () -> 7);
+        r.add("recsys.feature.release", () -> RELEASE);
+        r.add("recsys.security.internal-secret", () -> SECRET);
+        r.add("recsys.integration.scope", () -> "demo");
+        String manifest = "v2|"+"a".repeat(64)+"|1|1|1|1|1|"+"b".repeat(64);
+        assertEquals(0,REDIS.execInContainer("redis-cli","SET",FeatureRelease.parse(RELEASE).manifest(),manifest).getExitCode());
+    }
+
+    @LocalServerPort int port;
+    @Autowired JdbcTemplate jdbc;
+    @Autowired MeterRegistry metrics;
+    @Autowired ObjectMapper json;
+    @MockBean AuthzEngine authz;
+    @MockBean EmbeddingClient embedding;
+    @SpyBean ExposureLogger exposures;
+    @SpyBean ExperimentService experiments;
+    @SpyBean ShadowRankRunner shadow;
+    @SpyBean AdServingGateway ads;
+    @SpyBean RecommendOrchestrator recommendation;
+    @SpyBean SearchAdsOrchestrator advertising;
+    @SpyBean FeedOrchestrator feed;
+    private final HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
+
+    private JsonNode call(String path, String body, String role, String scene, int expected) throws Exception {
+        var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:"+port+path)).timeout(Duration.ofSeconds(10));
+        if (role != null) request.header("X-Internal-Auth",InternalToken.mint("operator",role,scene,60,
+                Instant.now().getEpochSecond(),SECRET));
+        if (body != null) request.header("Content-Type","application/json").POST(HttpRequest.BodyPublishers.ofString(body));
+        var response = client.send(request.build(),HttpResponse.BodyHandlers.ofString());
+        assertEquals(expected,response.statusCode(),path);
+        if (expected != 200) return null;
+        assertEquals("no-store",response.headers().firstValue("Cache-Control").orElseThrow());
+        return json.readTree(response.body());
+    }
+
+    /** 只在测试容器执行仓库现有迁移。语句级序列不随事务回滚，可识别先写再删或写入后回滚。 */
+    private void installProbes() throws Exception {
+        var files = new ArrayList<Path>();
+        files.add(Path.of("../recsys-offline/sql/02_ad_schema.sql"));
+        for (String dir : List.of("ad/src/main/resources/db/ad-billing",
+                "rec-engine/src/main/resources/db/engine-delivery","rec-engine/src/main/resources/db/legacy-delivery",
+                "behavior/src/main/resources/db/behavior-events","behavior/src/main/resources/db/legacy-delivery")) {
+            try (var entries = Files.list(Path.of("../recsys-"+dir))) {
+                entries.filter(p -> p.toString().endsWith(".sql")).sorted().forEach(files::add);
+            }
+        }
+        try (var connection = jdbc.getDataSource().getConnection(); var sql = connection.createStatement()) {
+            for (var path : files) {
+                var bytes = Files.readAllBytes(path);
+                var hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+                sql.execute("SET recsys.migration_sha256='"+hash+"'");
+                sql.execute(new String(bytes,java.nio.charset.StandardCharsets.UTF_8));
+            }
+            sql.execute("""
+                CREATE SEQUENCE diagnostic_writes;
+                CREATE FUNCTION count_diagnostic_writes() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN PERFORM nextval('diagnostic_writes'); RETURN NULL; END $$;
+                DO $$ DECLARE t record; BEGIN
+                    FOR t IN SELECT * FROM pg_tables WHERE schemaname IN ('public','legacy_delivery_v1','legacy_inbox_v1')
+                    LOOP
+                        EXECUTE format('CREATE TRIGGER watch_dml BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE ON %I.%I
+                            FOR EACH STATEMENT EXECUTE FUNCTION count_diagnostic_writes()', t.schemaname,t.tablename);
+                    END LOOP;
+                END $$;
+                """);
+        }
+        for (String table : List.of("ad_budget_account","ad_budget_reservation","ad_billing_ledger","ad_click_ledger",
+                "ad_billing_outbox","ad_uplift_assignment","ad_contract","ad_creative","engine_feed_delivery",
+                "behavior_event_outbox","legacy_delivery_v1.outbox","legacy_inbox_v1.batch","user_behavior"))
+            assertEquals(1,jdbc.queryForObject("SELECT count(*) FROM pg_trigger WHERE tgname='watch_dml' AND tgrelid=?::regclass",Integer.class,table));
+    }
+
+    private String redis(String... args) throws Exception {
+        var command = new ArrayList<>(List.of("redis-cli","--raw"));
+        command.addAll(List.of(args));
+        var result = REDIS.execInContainer(command.toArray(String[]::new));
+        assertEquals(0,result.getExitCode());
+        return result.getStdout().trim();
+    }
+
+    private record Snapshot(long writes, String account, Map<String,Long> metrics, List<String> commands,
+                            String keys, String attribution) {}
+
+    private Snapshot snapshot(String id) throws Exception {
+        var counters = new TreeMap<String,Long>();
+        metrics.getMeters().forEach(meter -> {
+            if (!meter.getId().getName().startsWith("recsys.")) return;
+            var key = meter.getId().toString();
+            if (meter instanceof io.micrometer.core.instrument.Counter c)
+                counters.put(key,Double.doubleToLongBits(c.count()));
+            if (meter instanceof io.micrometer.core.instrument.Timer t) counters.put(key,t.count());
+        });
+        // 指令次数可捕获键值相同的回填、续期和先写后删。排除探针和连接维护自身的只读调用。
+        var commands = redis("INFO","commandstats").lines()
+                .filter(line -> line.startsWith("cmdstat_") && !line.matches("cmdstat_(info|ping|client[^:]*|hello|keys|get|select):.*"))
+                .map(line -> line.split(",")[0]).sorted().toList();
+        return new Snapshot(jdbc.queryForObject("SELECT last_value FROM diagnostic_writes",Long.class),
+                jdbc.queryForObject("SELECT xmin::text || row_to_json(a)::text FROM ad_budget_account a",String.class),
+                counters,commands,redis("KEYS","*").lines().sorted().toList().toString(),redis("GET",RedisKeys.exposure(id)));
+    }
+
+    /** 对照请求经生产曝光组件写行为行、归因和计数，等待异步提交完成后再取基线。 */
+    private Snapshot control(String id) throws Exception {
+        jdbc.update("INSERT INTO ad_budget_account VALUES ('SANDBOX',7,current_date,'CNY',100,0,0,0,now())");
+        var before = snapshot(id);
+        jdbc.update("UPDATE ad_budget_account SET version=version+1 WHERE advertiser_id=7");
+        exposures.log(7,"feed","",List.of(new RecommendItem(9,1,List.of("HOT"),"control",id)));
+        long end = System.nanoTime()+Duration.ofSeconds(10).toNanos();
+        while (jdbc.queryForObject("SELECT count(*) FROM user_behavior WHERE exposure_id=?",Integer.class,id)==0) {
+            assertTrue(System.nanoTime()<end,"对照曝光未落库");
+            Thread.sleep(25);
+        }
+        var after = snapshot(id);
+        assertTrue(after.writes >= before.writes+2);
+        assertNotEquals(before.account,after.account);
+        assertFalse(after.attribution.isBlank());
+        assertNotEquals(before.commands,after.commands);
+        assertNotEquals(before.keys,after.keys);
+        assertNotEquals(before.metrics,after.metrics);
+        return after;
+    }
+
+    @Test void authenticatedDiagnosticsCannotEnterBusinessServices() throws Exception {
+        installProbes();
+        String id = UUID.randomUUID().toString();
+        var baseline = control(id);
+        clearInvocations(exposures,experiments,shadow,ads,recommendation,advertising,feed,embedding,authz);
+        call(PATH+"capabilities","{}",null,"edge",401);
+        call(PATH+"capabilities","{}","USER","edge",403);
+        call(PATH+"capabilities","{}","ADMIN","internal",403);
+        verifyNoInteractions(authz);
+        when(authz.check(any(),eq("view"),any(),any())).thenReturn(true);
+        var caps = call(PATH+"capabilities","{}","ADMIN","edge",200);
+        assertEquals(6,caps.get("options").size());
+        for (String path : List.of("recommend?userId=7&explain=true","recommend?userId=7&rankStrategy=v1",
+                "search?q=test","search-ads?q=test","feed?userId=7"))
+            call("/api/"+path,null,"ADMIN","edge",403);
+        for (String path : List.of("click","conversion")) call("/api/ad/"+path,"{}","ADMIN","edge",403);
+
+        String last = null;
+        for (var option : caps.get("options")) {
+            String mode = option.get("mode").asText();
+            var sides = switch (mode) {
+                case "RANK" -> List.of(Map.of("rank","v1","rerank","none"),Map.of("rank","v1","rerank","diversity"));
+                case "NATURAL" -> List.of(Map.of("rank","v1","rerank","none"));
+                case "RECALL" -> List.of(Map.of("channel","I2I"),Map.of("channel","SWING"));
+                default -> List.of(Map.of("scenarioRef",option.at("/scenarioRefs/0").asText()));
+            };
+            var body = json.writeValueAsString(Map.of("revision",caps.get("revision"),"mode",mode,
+                    "scene",option.get("scene"),"fixtureRef",option.get("fixtureRef"),"size",3,"sides",sides));
+            var batch = call(PATH+"compare",body,"ADMIN","edge",200);
+            assertEquals(mode,batch.get("mode").asText());
+            assertEquals(sides.size(),batch.get("sides").size());
+            last = json.writeValueAsString(Map.of("batchId",batch.get("batchId")));
+            assertEquals(batch,call(PATH+"history",last,"ADMIN","edge",200));
+        }
+        when(authz.check(any(),eq("view"),any(),any())).thenReturn(false);
+        call(PATH+"history",last,"ADMIN","edge",403);
+        verifyNoInteractions(exposures,experiments,shadow,ads,recommendation,advertising,feed,embedding);
+        assertEquals(baseline,snapshot(id));
+    }
+}

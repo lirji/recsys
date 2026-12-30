@@ -310,11 +310,15 @@ RELEASE_AUDIT 的 schemaVersion=1 兼容原文件和运行键。版本 2 追加 
 
 #### 27 的合成样本实现与复验范围
 
-默认不开启。仅在已有独立鉴权、特征库和数据源的联调栈中，将 [扩展配置](../../../docker/compose.decision-extensions.yml) 叠加到 docker/docker-compose.yml，使用 apps、console 两个 profile，重建控制台。预先指定正整数 DEBUG_TEST_USER 和与授权 scope 一致的 FEATURE_RELEASE，网关和引擎配置相同的非默认内部密钥。管理员按 [资源契约](CONTRACTS.md#batch-debug) 分别获授 view。不要在共享服务启用 isolation-required，它会阻断普通推荐、搜索、搜索广告和混排。关闭时令 DEBUG_EXTENDED=false 并重启引擎，保留入口隔离，清除单实例内存历史。原排序和召回 POST 按原有开关独立控制。
+默认不开启。仅在已有独立鉴权、特征库和数据源的联调栈中，将 [扩展配置](../../../docker/compose.decision-extensions.yml) 叠加到 docker/docker-compose.yml，使用 apps、console 两个 profile，重建控制台。扩展配置绑定 v2 反馈口径，启动前需在隔离 Redis 发布有效的特征清单。预先指定正整数 DEBUG_TEST_USER 和与授权 scope 一致的 FEATURE_RELEASE，网关和引擎配置相同的非默认内部密钥。管理员按 [资源契约](CONTRACTS.md#batch-debug) 分别获授 view。不要在共享服务启用 isolation-required，它会阻断普通推荐、搜索、搜索广告和混排。关闭时令 DEBUG_EXTENDED=false 并重启引擎，保留入口隔离，清除单实例内存历史。原排序和召回 POST 按原有开关独立控制。
 
 控制台构建开关为 VITE_CONSOLE_FEATURES=decision-extensions。扩展请求每实例每分钟 120 次，上限 8 并发。六页只展示授权清单中的固定合成数据，浏览器只保留最近 10 个回看引用。召回重放两组预置相似度，推荐和搜索共用合成候选，排序对照规则 v1 的两种重排。广告仅比较单槽 CPC，混排仅验证位置。未接入真实查询、外部模型、线上索引、预算或计费。不可据此判断真实模型质量。
 
-用 `mvn -pl recsys-rec-engine -am test -Dtest=DiagnosticIsolationIT -Dsurefire.failIfNoSpecifiedTests=false` 复验独占行为存储探针。测试用真实监听器消费对照事件，停机后比较 seen_record 内容和行版本、Kafka 分区末端和消费位点、Redis 键集合、已看成员和持久化变更计数。请求走独立 MockMvc，模拟资源授权。另用 `cd console && npx playwright test -c playwright.decisions.config.ts` 验证模拟接口的六页交互。这些测试尚未覆盖完整部署中的外部调用、正式指标、投放账本和全部业务库，不能作为开放真实数据的依据。
+用 `mvn -pl recsys-rec-engine -am test -Dtest=DiagnosticIsolationIT,DiagnosticApplicationIT -Dsurefire.failIfNoSpecifiedTests=false` 运行两组独占容器测试。
+
+- `DiagnosticIsolationIT` 用真实监听器消费对照事件，停机后通过 MockMvc 验证并发、超时重试、迟到撤权、伪造来源和历史请求。比较 seen_record 行版本、Kafka 分区末端和消费位点、Redis 已看集合和持久化变更计数。
+- `DiagnosticApplicationIT` 启动完整引擎，通过环回 HTTP 验证签名身份、六种场景、历史和旧入口。先以真实曝光组件和预算更新验证探针，再比对业务表语句级触发计数、预算行版本、归因、Redis 指令、业务计数器和计时器。交付、行为、广告及账务迁移在同一独占 PG 实例执行。应用安全链使用测试签发的内部令牌，授权引擎、外部向量客户端使用模拟对象。测试没有经过实际网关、远端授权服务或物理分库部署。
+- `cd console && npx playwright test -c playwright.decisions.config.ts` 验证模拟接口的六页交互。以上证据仅针对隔离样本，不能作为开放真实数据的依据。
 
 <a id="remaining-28"></a>
 
