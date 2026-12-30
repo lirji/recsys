@@ -132,6 +132,13 @@ def preflight(plan):
                 maven=java.splitlines()[0], python=sys.version.split()[0])
 
 
+def complete(names, methods):
+    # Surefire 对 @TempDir、TestReporter 等注入参数保留类型签名。
+    require(isinstance(names, list) and all(isinstance(n, str) for n in names), '方法格式不符')
+    actual = [re.sub(r'\([\w., $\[\]]*\)$', '', n) for n in names]
+    return all(actual.count(m) == 1 for m in methods)
+
+
 def report(xml, spec):
     require(xml.tag == 'testsuite' and xml.attrib['name'] == spec['name'], '测试类不符')
     tests = xml.findall('testcase')
@@ -143,7 +150,7 @@ def report(xml, spec):
             test.find(tag) is not None for tag in ('failure', 'error', 'skipped', 'flakyFailure', 'flakyError')),
             '测试结果异常')
         names.append(test.attrib['name'])
-    require(all(names.count(m) == 1 for m in spec['methods']), '必测方法缺失或重复')
+    require(complete(names, spec['methods']), '必测方法缺失或重复 ' + spec['name'])
     return sorted(names)
 
 
@@ -220,7 +227,7 @@ def summary(root, plan):
     require(record['scope'] == plan['scope'] == read(root / 'resources.json')['scope'], '范围漂移')
     require(set(methods) == set(plan['suites']), '套件缺失')
     for key, spec in plan['suites'].items():
-        require(all(methods[key].count(m) == 1 for m in spec['methods']), '方法不足')
+        require(complete(methods[key], spec['methods']), '方法不足')
     files = ['plan.json', 'intent.json', 'resources.json', 'methods.json', 'exit.json', 'build.log']
     if '14' in plan['items']:
         files.append('auth.log')

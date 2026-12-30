@@ -19,6 +19,11 @@ class GateTest(unittest.TestCase):
             '<testsuite name="lab.Test" tests="1" skipped="0" failures="0" errors="0">'
             '<testcase name="probe" classname="lab.Test"/></testsuite>')
 
+    def test_injected_arguments_do_not_hide_duplicates(self):
+        self.assertTrue(b.complete(['probe(Path)', 'next(TestReporter)'], ['probe', 'next']))
+        self.assertFalse(b.complete(['probe(Path)', 'probe'], ['probe']))
+        self.assertFalse(b.complete(['probeOther(Path)'], ['probe']))
+
     def test_denominator(self):
         self.assertEqual(21, len(b.SUITES))
         self.assertEqual(set(b.SUITES), set(b.CASES))
