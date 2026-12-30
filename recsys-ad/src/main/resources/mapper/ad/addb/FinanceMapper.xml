@@ -56,7 +56,10 @@
           FROM finance_v1.dispatch d JOIN finance_v1.account a USING(scope,advertiser_id)
           JOIN finance_v1.command c USING(scope,advertiser_id,command_id)
          WHERE d.scope=#{scope} AND d.next_ms&lt;=#{now} AND NOT d.done
-           AND (a.dispatching OR c.state='UNKNOWN')
+           AND (a.dispatching OR c.state='UNKNOWN' OR (c.state='QUEUED' AND EXISTS (
+               SELECT 1 FROM isolated_channel_v1.result r
+                WHERE (r.scope,r.advertiser_id,r.command_id)=(d.scope,d.advertiser_id,d.command_id)
+           )))
          ORDER BY d.next_ms,d.advertiser_id,d.command_id LIMIT #{limit}
     </select>
     <update id="attempt">

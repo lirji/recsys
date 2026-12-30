@@ -118,10 +118,10 @@ public final class FinanceCommandService {
             require(c!=null && c.target()==null);
             if(terminal(c)) return new Attempt(c,false);
             match("QUEUED".equals(c.state()) || "UNKNOWN".equals(c.state()));
-            require(a.dispatching() || "UNKNOWN".equals(c.state()));
+            // 账本可能恢复到渠道执行前。停发时仍按原号查询，未找到回执就保留排队状态。
             long now=clock.getAsLong();
             changed(sql.attempt(c,now));
-            if("QUEUED".equals(c.state())) changed(sql.transition(c,"UNKNOWN",now));
+            if(a.dispatching() && "QUEUED".equals(c.state())) changed(sql.transition(c,"UNKNOWN",now));
             return new Attempt(sql.command(a.key(),id.toString()),a.dispatching());
         });
         Command c=Objects.requireNonNull(attempt).row();
@@ -141,7 +141,8 @@ public final class FinanceCommandService {
                 match(c.state().equals(r.success()?"POSTED":"DECLINED"));
                 return receipt(c,null);
             }
-            match("UNKNOWN".equals(c.state()) && c.intent().equals(expected.intent()));
+            // 停发回查只允许凭已核验的同号渠道结果直接结清恢复点上的排队命令。
+            match(("UNKNOWN".equals(c.state()) || "QUEUED".equals(c.state())) && c.intent().equals(expected.intent()));
             long now=clock.getAsLong();
             if(r.success()) ledger.post(a,c.commandId(),c.action(),c.amount(),c.original(),r.proof(),now);
             else release(a,c,"DECLINED",now);

@@ -117,6 +117,14 @@ java -Dloader.main=com.recsys.ad.SimulationJob -cp recsys-rec-engine/target/recs
 - 只允许对原 CHARGE 进行一笔全额冲正，当前期开反向凭证，保留原期广告事实。按日复算借贷、逐版变动、分区余额与渠道明细。缺对账行或未知下发阻止结账。以 `exportLine` 从独立渠道结果补交原行才能复查。已关闭日期禁止改写或跳过。
 - `FinanceCommandPostgresTest` 在 PostgreSQL 16 验证同号不同语义、本人复核、过期审批、关停、最后一笔退款竞争、渠道成功丢回执后七次并发恢复、资金事件故障整笔回滚、缺文件与跨日补账、冲正和分权读数。这里的账户与渠道均用于流程验证，正式期初、外部签名、支付通道、税费和真实日终文件仍待 Q6。
 
+### 账本早于渠道的恢复演练
+
+在隔离库运行 `mvn -B -pl recsys-ad -am test -Dtest=FinanceCommandPostgresTest -Dsurefire.failIfNoSpecifiedTests=false`。`restoreOlderLedgerWithNewerChannelWhileDispatchDisabled` 在两笔充值复核后导出账本，再让渠道完成第一笔并丢失应答，导出渠道。用 `pg_restore` 按依赖顺序装入另一个 PostgreSQL 16 实例，使用原账户、原范围并关闭创建和下发。
+
+旧版本只在停发时回查 UNKNOWN，恢复出的两笔都是 QUEUED，首次推进实际完成 0 笔，预期 1 笔。修正后，停发期间的定时任务只额外选择已有同范围、同账户、同号渠道结果的排队命令。查到结果后锁定账户，核验方向、金额、审批条件和凭据，完成入账或释放。没有回执的排队命令不占用本轮下发次数。
+
+验收要求第一笔 12 元仅入账一次，第二笔 3 元保留在途并阻止结账。次日恢复下发后按第二笔原号完成，首日结余 12 元，次日结余 15 元，差额为零。仅覆盖独立演练渠道和两份逻辑备份，不覆盖外部渠道缺失、整站恢复时间或真实资金切换。
+
 <a id="campaign-projection"></a>
 
 ## 第 42 项的双分片目录与预算

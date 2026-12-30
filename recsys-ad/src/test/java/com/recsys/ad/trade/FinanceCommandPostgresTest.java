@@ -6,6 +6,7 @@ import org.junit.jupiter.api.*;
 import org.springframework.dao.DataAccessException;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.*;
+import org.testcontainers.images.builder.Transferable;
 
 import java.util.*;
 import java.util.concurrent.*;
@@ -201,5 +202,68 @@ class FinanceCommandPostgresTest {
         assertEquals(2,service.entries(id,f.reader,first.nextCursor(),10).items().size());
         assertEquals(2,service.statements(id,f.reader,null,5).items().size());
         assertEquals(2,service.commands(id,f.reviewer,null,5).items().size());
+    }
+
+    /** 账本恢复点早于渠道。关闭下发后只能找回已有回执，不能误发另一笔待办。 */
+    @Test void restoreOlderLedgerWithNewerChannelWhileDispatchDisabled() throws Exception {
+        var paid=f.apply(Action.TOP_UP,"12",null);
+        f.approve(paid);
+        var unsent=f.apply(Action.TOP_UP,"3",null);
+        f.approve(unsent);
+        try(var target=new PostgreSQLContainer<>("postgres:16-alpine")) {
+            target.start();
+            restoreSchema(target,"finance_v1");
+            assertEquals(State.UNKNOWN,service.dispatch(id,paid.commandId(),LOSE_ACK).state());
+            restoreSchema(target,"isolated_channel_v1");
+
+            var recovered=new PilotFixture(target,f.scope);
+            recovered.jdbc.update("UPDATE finance_v1.account SET creating=false,dispatching=false WHERE scope=?",f.scope);
+            var worker=recovered.funds;
+            assertEquals(State.QUEUED,worker.get(id,f.reader,paid.commandId()).state());
+            assertEquals("15.000000",recovered.balance().incoming());
+            assertEquals(1,worker.drain(10));
+            assertEquals(State.POSTED,worker.get(id,f.reader,paid.commandId()).state());
+            assertEquals(State.QUEUED,worker.get(id,f.reader,unsent.commandId()).state());
+            recovered.time.addAndGet(65000);
+            assertEquals(0,worker.drain(10));
+            assertEquals("12.000000",recovered.balance().available());
+            assertEquals("3.000000",recovered.balance().incoming());
+            assertEquals(1,worker.entries(id,f.reader,null,10).items().size());
+            assertEquals(1,recovered.jdbc.queryForObject(
+                    "SELECT count(*) FROM isolated_channel_v1.result WHERE scope=?",Integer.class,f.scope));
+            assertEquals(0,recovered.jdbc.queryForObject(
+                    "SELECT attempts FROM finance_v1.dispatch WHERE scope=? AND advertiser_id=? AND command_id=?",
+                    Integer.class,f.scope,id,unsent.commandId().toString()));
+            assertEquals("0.000000",f.balance().available());
+
+            // 排队未发仍阻止结账。次日恢复下发，按原号完成后分别复核两天的余额。
+            int d=day(f.time.get());
+            recovered.time.set(end(d));
+            assertEquals("OPEN",worker.closeDay(id,d).state());
+            recovered.jdbc.update("UPDATE finance_v1.account SET dispatching=true WHERE scope=?",f.scope);
+            assertEquals(1,worker.drain(10));
+            assertEquals(State.POSTED,worker.get(id,f.reader,unsent.commandId()).state());
+            var first=worker.closeDay(id,d);
+            assertEquals("CLOSED",first.state());
+            assertEquals("12.000000",first.closing());
+            recovered.time.set(end(d+1));
+            var second=worker.closeDay(id,d+1);
+            assertEquals("CLOSED",second.state());
+            assertEquals(first.closing(),second.opening());
+            assertEquals("15.000000",second.closing());
+            assertEquals("0.000000",second.difference());
+        }
+    }
+
+    /** 仅在两个临时容器中传递演练数据，按依赖顺序恢复账本和渠道。 */
+    private static void restoreSchema(PostgreSQLContainer<?> target,String schema) throws Exception {
+        String path="/tmp/"+schema+".dump";
+        var dump=DB.execInContainer("pg_dump","-U",DB.getUsername(),"-Fc","-n",schema,"-f",path,DB.getDatabaseName());
+        assertEquals(0,dump.getExitCode(),dump.getStderr());
+        byte[] archive=DB.copyFileFromContainer(path,stream->stream.readAllBytes());
+        target.copyFileToContainer(Transferable.of(archive),path);
+        var restore=target.execInContainer("pg_restore","-U",target.getUsername(),"--exit-on-error",
+                "-d",target.getDatabaseName(),path);
+        assertEquals(0,restore.getExitCode(),restore.getStderr());
     }
 }

@@ -26,7 +26,7 @@ final class PilotFixture {
     final FinanceCommandService funds;
     final IsolatedChannel channel;
     final FinanceLedger ledger;
-    final String scope=UUID.randomUUID().toString();
+    final String scope;
     final long advertiser=7;
 
     static void install(PostgreSQLContainer<?> db,String... extra) throws Exception {
@@ -44,13 +44,19 @@ final class PilotFixture {
     }
 
     PilotFixture(PostgreSQLContainer<?> db) throws Exception {
+        this(db,UUID.randomUUID().toString());
+        account(advertiser);
+    }
+
+    /** 恢复时沿用原范围和库内账户，不重建期初或覆盖开关。 */
+    PilotFixture(PostgreSQLContainer<?> db,String scope) throws Exception {
+        this.scope=scope;
         var data=ds(db);
         jdbc=new JdbcTemplate(data);
         store=new PilotStore(new SqlSessionTemplate(SpringSqlSessions.create(data,"classpath*:mapper/ad/addb/**/*.xml")),data,scope);
         channel=new IsolatedChannel(store,time::get);
         ledger=new FinanceLedger(store);
         funds=new FinanceCommandService(store,channel,time::get);
-        account(advertiser);
     }
 
     void account(long id) {
