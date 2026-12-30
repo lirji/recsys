@@ -77,6 +77,9 @@ class GateTest(unittest.TestCase):
             b.write(root / (key + '.json'), dict(runId='one', scope='b2-one', code=0, methods={'Test': ['probe']}))
         log = root / 'build.log'
         log.write_text('ok')
+        with self.assertRaises(ValueError):
+            b.summary(root, self.plan)
+        ET.ElementTree(self.xml).write(root / 'Test.xml')
         original = b.summary(root, self.plan)
         self.assertEqual(1, original['tests'])
         self.assertEqual('NOT_RUN', original['scenarios']['08']['cold'])

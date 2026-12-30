@@ -114,21 +114,26 @@ def preflight(plan):
     for key in ('DOCKER_HOST', 'DOCKER_CONTEXT', 'TESTCONTAINERS_HOST_OVERRIDE',
                 'TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE'):
         require(not os.getenv(key), '拒绝 Docker 覆盖 ' + key)
-    host = command('docker', 'context', 'inspect', '--format', '{{.Endpoints.docker.Host}}')
-    require(host.startswith('unix:///') and Path(host[7:]).is_socket(), '仅允许本机 Docker')
-    require(Path(host[7:]).samefile('/var/run/docker.sock'), 'Docker 与测试端点不一致')
-    config = Path.home() / '.testcontainers.properties'
-    if config.exists():
-        for line in config.read_text().splitlines():
-            if re.match(r'^\s*docker[.]host\b', line):
-                require(line.partition('=')[2].strip().replace(chr(92), '') == host, '测试端点不一致')
+    # 仅冷启单测没有容器依赖，仍保留对环境覆盖的拒绝检查。
+    docker = None
+    if set(plan['suites']) != {'ColdCatalogInitializationTest'}:
+        host = command('docker', 'context', 'inspect', '--format', '{{.Endpoints.docker.Host}}')
+        require(host.startswith('unix:///') and Path(host[7:]).is_socket(), '仅允许本机 Docker')
+        require(Path(host[7:]).samefile('/var/run/docker.sock'), 'Docker 与测试端点不一致')
+        config = Path.home() / '.testcontainers.properties'
+        if config.exists():
+            for line in config.read_text().splitlines():
+                if re.match(r'^\s*docker[.]host\b', line):
+                    require(line.partition('=')[2].strip().replace(chr(92), '') == host, '测试端点不一致')
+        docker = command('docker', 'info', '--format', '{{.ID}}')
+        require(docker, '未获得 Docker 身份')
     if '04' in plan['items']:
         mind_input()
     if '11' in plan['items']:
         dfm_input(plan['inputs']['dfm'])
     java = command('mvn', '-v')
     require('Java version: 21.' in java, '需要 JDK 21')
-    return dict(runId=plan['runId'], scope=plan['scope'], docker=command('docker', 'info', '--format', '{{.ID}}'),
+    return dict(runId=plan['runId'], scope=plan['scope'], docker=docker,
                 maven=java.splitlines()[0], python=sys.version.split()[0])
 
 
@@ -154,7 +159,7 @@ def report(xml, spec):
     return sorted(names)
 
 
-def collect(plan, since):
+def collect(plan, since, root=None):
     results = {}
     for key, spec in plan['suites'].items():
         paths = list(PROJECT.glob('recsys-*/target/surefire-reports/TEST-*.' + key + '.xml'))
@@ -163,7 +168,16 @@ def collect(plan, since):
         path = fresh[0]
         require(path.resolve() == PROJECT / spec['module'] / 'target/surefire-reports' /
                 ('TEST-' + spec['name'] + '.xml'), '报告路径错误')
-        results[key] = report(ET.parse(path).getroot(), spec)
+        xml = ET.parse(path).getroot()
+        results[key] = report(xml, spec)
+        if root is not None:
+            # 留存可重新判读的测试结果，排除系统属性、日志及调用参数中的敏感信息。
+            clean = ET.Element('testsuite', {k: xml.attrib[k] for k in
+                                             ('name', 'tests', 'failures', 'errors', 'skipped')})
+            for case in xml.findall('testcase'):
+                ET.SubElement(clean, 'testcase', {k: case.attrib[k] for k in ('name', 'classname')})
+            with (root / (key + '.xml')).open('xb') as out:
+                ET.ElementTree(clean).write(out, encoding='utf-8')
     return results
 
 
@@ -206,7 +220,7 @@ def run(root, plan, resources):
     if code:
         return 1
     try:
-        methods = collect(plan, since)
+        methods = collect(plan, since, root)
     except ValueError as error:
         write(root / 'blocked.json', dict(runId=plan['runId'], reason=str(error)))
         raise
@@ -227,8 +241,11 @@ def summary(root, plan):
     require(record['scope'] == plan['scope'] == read(root / 'resources.json')['scope'], '范围漂移')
     require(set(methods) == set(plan['suites']), '套件缺失')
     for key, spec in plan['suites'].items():
-        require(complete(methods[key], spec['methods']), '方法不足')
+        result = root / (key + '.xml')
+        require(result.is_file() and not result.is_symlink(), '缺少测试报告')
+        require(report(ET.parse(result).getroot(), spec) == methods[key], '逐方法报告不一致')
     files = ['plan.json', 'intent.json', 'resources.json', 'methods.json', 'exit.json', 'build.log']
+    files.extend(key + '.xml' for key in methods)
     if '14' in plan['items']:
         files.append('auth.log')
         auth = (root / 'auth.log').read_text()
