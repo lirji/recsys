@@ -14,6 +14,9 @@ import static com.recsys.recengine.DiagnosticSnapshotReader.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class DecisionBatchTest {
+    private final DiagnosticWorkers workers = new DiagnosticWorkers(4,1000);
+    @org.junit.jupiter.api.AfterEach void stop() { workers.close(); }
+
     private static final List<String> CHANNELS = List.of("I2I","SWING");
 
     @Test void invalidOrMissingIndexIsNotAnEmptyResult() {
@@ -23,7 +26,7 @@ class DecisionBatchTest {
                     Map.of(52L,List.of(new Hit(7,.2),new Hit(7,.1)),51L,List.of(new Hit(9,.5))))) {
                 var index = new HashMap<>(INDEX);
                 index.put(name,corrupt);
-                var batch = DiagnosticComparisons.recallBatch("r","d",CHANNELS,3,index);
+                var batch = DiagnosticComparisons.recallBatch("r","d",CHANNELS,3,index,workers);
                 assertFalse(batch.comparable());
                 assertNull(batch.diff());
                 var failed = batch.sides().get(CHANNELS.indexOf(name));
@@ -37,8 +40,8 @@ class DecisionBatchTest {
     @Test void stableInputAndTiesUseNumericIdBeforeTruncation() {
         var index = new HashMap<>(INDEX);
         index.put("I2I",Map.of(52L,List.of(new Hit(9,.8),new Hit(3,.8)),51L,List.of(new Hit(9,.6))));
-        var first = DiagnosticComparisons.recallBatch("r","d",CHANNELS,1,index);
-        var second = DiagnosticComparisons.recallBatch("r","d",CHANNELS,1,index);
+        var first = DiagnosticComparisons.recallBatch("r","d",CHANNELS,1,index,workers);
+        var second = DiagnosticComparisons.recallBatch("r","d",CHANNELS,1,index,workers);
         assertNotEquals(first.batchId(),second.batchId());
         assertEquals(first.diff(),second.diff());
         assertEquals(first.sides().getFirst().items(),second.sides().getFirst().items());
@@ -47,7 +50,7 @@ class DecisionBatchTest {
         assertNotEquals(first.sides().getFirst().artifact(),first.sides().getLast().artifact());
         for (String name : CHANNELS) {
             index.put(name,Map.of(52L,List.of(),51L,List.of()));
-            var batch = DiagnosticComparisons.recallBatch("r","d",CHANNELS,3,index);
+            var batch = DiagnosticComparisons.recallBatch("r","d",CHANNELS,3,index,workers);
             assertTrue(batch.comparable());
             assertEquals(name.equals("I2I") ? Double.valueOf(0) : null,((Map<?,?>)batch.diff()).get("jaccard"));
         }
@@ -75,7 +78,7 @@ class DecisionBatchTest {
         verify(features).userFeatures(7);
         verify(features).itemFeatures(ids);
         verify(content).findByIds(ids);
-        var missing = new Snapshot(ids,snapshot.items(),Map.of(),snapshot.digest());
+        var missing = new Snapshot(ids,snapshot.items(),Map.of(),snapshot.vectors(),snapshot.digest());
         for (String method : List.of("v1/none","v1/diversity"))
             assertThrows(PublicHttpException.class,() -> DiagnosticComparisons.natural(missing,method));
         assertThrows(PublicHttpException.class,() -> DiagnosticComparisons.natural(snapshot,"v1/other"));
@@ -93,5 +96,22 @@ class DecisionBatchTest {
             assertEquals(.9,items.getLast().recallScore());
             assertEquals(channel,items.getLast().channel());
         }
+    }
+
+    @Test void invalidVectorsAndIncompleteDppCannotBecomeFullRankings() {
+        var base = read("feed",IDS);
+        var rows = new HashMap<>(base.vectors());
+        for (String strategy : List.of("v1/mmr","v1/dpp")) {
+            assertEquals(IDS.size(),DiagnosticComparisons.natural(base,strategy).size());
+            for (var row : Arrays.asList(null,List.of(1f),List.of(0f,0f,0f,0f,0f,0f),List.of(Float.NaN,1f,0f,0f,0f,0f))) {
+                if (row == null) rows.remove(9L);
+                else rows.put(9L,row);
+                var invalid = new Snapshot(IDS,base.items(),base.features(),Map.copyOf(rows),base.digest());
+                assertThrows(IllegalArgumentException.class,()->DiagnosticComparisons.natural(invalid,strategy));
+            }
+        }
+        rows.put(9L,rows.get(7L));
+        var singular = new Snapshot(IDS,base.items(),base.features(),rows,base.digest());
+        assertThrows(PublicHttpException.class,()->DiagnosticComparisons.natural(singular,"v1/dpp"));
     }
 }

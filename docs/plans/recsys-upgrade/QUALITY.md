@@ -312,7 +312,7 @@ RELEASE_AUDIT 的 schemaVersion=1 兼容原文件和运行键。版本 2 追加 
 
 默认不开启。仅在已有独立鉴权、特征库和数据源的联调栈中，将 [扩展配置](../../../docker/compose.decision-extensions.yml) 叠加到 docker/docker-compose.yml，使用 apps、console 两个 profile，重建控制台。扩展配置绑定 v2 反馈口径，启动前需在隔离 Redis 发布有效的特征清单。预先指定正整数 DEBUG_TEST_USER 和与授权 scope 一致的 FEATURE_RELEASE，网关和引擎配置相同的非默认内部密钥。管理员按 [资源契约](CONTRACTS.md#batch-debug) 分别获授 view。不要在共享服务启用 isolation-required，它会阻断普通推荐、搜索、搜索广告和混排。关闭时令 DEBUG_EXTENDED=false 并重启引擎，保留入口隔离，清除单实例内存历史。原排序和召回 POST 按原有开关独立控制。
 
-控制台构建开关为 VITE_CONSOLE_FEATURES=decision-extensions。扩展请求每实例每分钟 120 次，上限 8 并发。六页只展示授权清单中的固定合成数据，浏览器只保留最近 10 个回看引用。召回从两组冻结倒排按种子配额读取并取最高分，推荐和搜索共用合成候选，排序对照规则 v1 的两种重排。广告仅比较单槽 CPC，混排仅验证位置。未接入真实查询、外部模型、线上索引、预算或计费。不可据此判断真实模型质量。
+控制台构建开关为 VITE_CONSOLE_FEATURES=decision-extensions。扩展请求每实例每分钟 120 次，上限 8 并发。六页只展示授权清单中的固定合成数据，浏览器只保留最近 10 个回看引用。召回从两组冻结倒排按种子配额读取并取最高分，推荐和搜索共用合成候选，排序可对照规则 v1 和已核验的 ONNX，或单独比较两种重排。广告仅比较单槽 CPC，混排仅验证位置。未接入真实查询、外部模型、线上索引、预算或计费。不可据此判断真实模型质量。
 
 用 `mvn -pl recsys-rec-engine -am test -Dtest=DiagnosticIsolationIT,DiagnosticApplicationIT -Dsurefire.failIfNoSpecifiedTests=false` 运行两组独占容器测试。
 
@@ -324,7 +324,15 @@ RELEASE_AUDIT 的 schemaVersion=1 兼容原文件和运行键。版本 2 追加 
 
 ### 28　可复核的同批策略对照
 
-**已接入的合成对照。** `synthetic-v2` 固定两个有序种子、每路配额、ItemCF 和 Swing 邻居列表。线上与诊断使用同一 `NeighborRecall` 按种子分配配额并合并最高分，线上保留首次出现顺序，诊断按分数降序、物品号升序截断。缺分片、异常分数、单分片重复物品或倒排乱序会使该侧不可用，保留另一侧并隐藏差值。完整空分片才可按空集比较。`DiagnosticApplicationIT` 先以真实 Redis 通道取得参照值，再删除测试索引，逐项比对 HTTP 结果的前三名和分数。`DecisionBatchTest` 另验合法空集、坏分片和固定候选 v1 规则排序，按原重排四位小数精度对照旧排序结果。扩展清单尚未开放 ONNX，旧隔离排序 POST 的 ONNX 验证单独保留。
+**已接入的合成对照。** `synthetic-v2` 固定两个有序种子、每路配额、ItemCF 和 Swing 邻居列表。线上与诊断使用同一 `NeighborRecall` 按种子分配配额并合并最高分，线上保留首次出现顺序，诊断按分数降序、物品号升序截断。缺分片、异常分数、单分片重复物品或倒排乱序会使该侧不可用，保留另一侧并隐藏差值。完整空分片才可按空集比较。`DiagnosticApplicationIT` 先以真实 Redis 通道取得参照值，再删除测试索引，逐项比对 HTTP 结果的前三名和分数。`DecisionBatchTest` 另验合法空集、坏分片和固定候选 v1 规则排序，按原重排四位小数精度对照旧排序结果。
+
+**ONNX 准入。** 仅对合成样本的 RANK 选项开放。在第 27 项的专用栈上追加 [只读排序包挂载](../../../docker/compose.rank-bundle.yml)，提供独立核准的 RANK_BUNDLE_DIR 与 RANK_BUNDLE_SHA256。沿用引擎五维排序包，核验清单、模型、特征顺序、输入形状和动态批次推理。清单中 scope 与部署范围一致，datasetId 为 `synthetic-v2`，featureVersion 等于完整 FEATURE_RELEASE，vectorVersion 为 `none`，策略 probeRef 为 `catalog-a`。缺件或不匹配时不提供 ONNX 选项，不能改用默认模型。版本摘要包含实际会话和清单身份，响应前复核发生变化时整批返回 409。两侧只允许改变排序或重排之一，完整候选算完位次差后再截断。模型执行异常保留成功侧，不使用规则排序替代模型。
+
+**向量重排。** RANK 在同一排序下比较 none、diversity、mmr、dpp 时只计算一次排序，两侧共享不可变候选和分数。catalog-a 的六维合成向量仅用于重排，与固定参数（类目上限 1、MMR λ=0.8、DPP α=1）一起纳入快照摘要，不改变 ONNX 输入。诊断复用线上贪心算法，计算完整顺序后才裁剪。缺行、维度异常、非有限或零范数、DPP 无法排完时该侧不可用，不按类目补齐，不生成差值。线上小池直出和缺向量时的类目逻辑保持原样。RerankVectorsPostgresTest 使用 pgvector 数据对照完整顺序的前缀和线上输出。
+
+**计算限制。** 每批的计算阶段共享同一个单调时钟截止点。默认 `recsys.debug.decisions.timeout-ms=500`（1～10000），`recsys.debug.decisions.threads=16`（1～16）。线程数上限按 8 个在途请求各两侧设置，不排队。整批无法取得计算线程返回 429，部分拒绝标记 REJECTED，迟到标记 TIMEOUT。超时取消不等于原生推理已结束，未退出的计算仍占用线程，不能覆盖内存历史。该时限不包含鉴权与 HTTP 传输。
+
+**复验。** `DiagnosticApplicationIT` 在临时目录创建五维测试包，用完整引擎逐项核对扩展接口与原 RankComparison 的真实 ONNX 分数、位次和变化量。`DiagnosticModelTest` 验证身份错配、模型中途变化、非法概率、超时、部分拒绝及过载。模型样例只验证接口与计算一致性，不作为真实模型效果证据。
 
 **起点。** [RankComparison](../../../recsys-rank/src/main/java/com/recsys/rank/RankComparison.java) 对固定候选比较规则和 ONNX；[RecallDecisionController](../../../recsys-rec-engine/src/main/java/com/recsys/recengine/RecallDecisionController.java) 只比 I2I 与 Swing。扩展时保留两个兼容响应。新增 `DecisionBatch`、`FrozenRankInputs`、`DiagnosticComparisons`，分别由引擎、rank、引擎持有。优先从现有实现提取接受不可变输入的评分函数，避免诊断重写模型公式。
 

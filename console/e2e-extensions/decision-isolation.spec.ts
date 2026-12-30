@@ -6,8 +6,9 @@ const options = paths.map((path, i) => ({
   mode: ['NATURAL', 'NATURAL', 'FEED', 'ADS', 'RANK', 'RECALL'][i],
   scene: path.startsWith('/search') ? 'search' : 'feed',
   fixtureRef: i === 3 ? 'auction-a' : 'catalog-a',
-  ranks: [0, 1, 4].includes(i) ? ['v1'] : [],
-  reranks: [0, 1, 4].includes(i) ? ['none', 'diversity'] : [],
+  ranks: i === 4 ? ['v1', 'onnx'] : [0, 1].includes(i) ? ['v1'] : [],
+  reranks:
+    i === 4 ? ['none', 'diversity', 'mmr', 'dpp'] : [0, 1].includes(i) ? ['none', 'diversity'] : [],
   channels: i === 5 ? ['I2I', 'SWING'] : [],
   scenarioRefs: i === 2 ? ['positions-only'] : i === 3 ? ['single-cpc'] : [],
 }));
@@ -115,4 +116,114 @@ test.describe('普通用户', () => {
       await expect(page.getByText('合成样本')).toHaveCount(0);
     }
   });
+});
+
+test('排序对照只改一个维度，模型超时保留规则结果且不显示差值', async ({ page }) => {
+  let compares = 0;
+  await page.route('**/api/debug/decisions?mode=*', (route) => {
+    if (route.request().url().endsWith('mode=capabilities'))
+      return route.fulfill({ json: { revision, options } });
+    compares++;
+    expect(route.request().postDataJSON().sides).toEqual([
+      { rank: 'v1', rerank: 'none' },
+      { rank: 'onnx', rerank: 'none' },
+    ]);
+    return route.fulfill({
+      json: {
+        batchId,
+        revision,
+        mode: 'RANK',
+        observedAt: 1735700000000,
+        inputDigest: revision,
+        preRankDigest: revision,
+        comparable: false,
+        reasons: ['SYNTHETIC'],
+        sides: [
+          {
+            requested: 'v1/none',
+            served: 'v1/none',
+            status: 'OK',
+            inputDigest: revision,
+            stages: [{ name: 'RANK', elapsedMs: 0.3 }],
+            items: [{ itemId: '7', position: 1 }],
+          },
+          {
+            requested: 'onnx/none',
+            served: 'none',
+            status: 'TIMEOUT',
+            reason: 'DEADLINE',
+            inputDigest: revision,
+            stages: [{ name: 'COMPUTE', elapsedMs: 500 }],
+            items: [],
+          },
+        ],
+      },
+    });
+  });
+  await page.goto('/strategy-lab');
+  await page.getByRole('combobox', { name: '选择样本' }).click();
+  await page.getByText('catalog-a', { exact: true }).last().click();
+  const second = page.getByRole('combobox', { name: '方案 2' });
+  await second.press('Enter');
+  await page.getByText('ONNX 排序 + 类目打散', { exact: true }).last().click();
+  const run = page.getByRole('button', { name: '对照两种方案' });
+  await expect(run).toBeDisabled();
+  expect(compares).toBe(0);
+  await second.press('Enter');
+  await page.getByText('ONNX 排序', { exact: true }).last().click();
+  await run.click();
+  await expect(page.getByText('计算超时，请稍后重试。')).toBeVisible();
+  await expect(page.getByText(/物品 #7/)).toBeVisible();
+  await expect(page.getByText(/本批结果不可比较/)).toBeVisible();
+  expect(compares).toBe(1);
+  await screens(page, 'diagnostic-model');
+});
+
+test('锁定规则排序比较向量重排，名次变化包含展示范围外的候选', async ({ page }) => {
+  await page.route('**/api/debug/decisions?mode=*', (route) => {
+    if (route.request().url().endsWith('mode=capabilities'))
+      return route.fulfill({ json: { revision, options } });
+    expect(route.request().postDataJSON().sides).toEqual([
+      { rank: 'v1', rerank: 'mmr' },
+      { rank: 'v1', rerank: 'dpp' },
+    ]);
+    const a = ['7', '9', '3', '4', '8', '6'];
+    const b = ['7', '3', '4', '8', '6', '9'];
+    return route.fulfill({
+      json: {
+        batchId,
+        revision,
+        mode: 'RANK',
+        observedAt: 1735700000000,
+        inputDigest: revision,
+        preRankDigest: revision,
+        comparable: true,
+        reasons: ['SYNTHETIC'],
+        sides: ['v1/mmr', 'v1/dpp'].map((requested, i) => ({
+          requested,
+          served: requested,
+          status: 'OK',
+          inputDigest: revision,
+          stages: [{ name: 'RANK', elapsedMs: 0.3 }],
+          items: (i ? b : a).slice(0, 3).map((itemId, k) => ({ itemId, position: k + 1 })),
+        })),
+        diff: a.map((itemId, i) => ({
+          itemId,
+          positionA: i + 1,
+          positionB: b.indexOf(itemId) + 1,
+          delta: i - b.indexOf(itemId),
+        })),
+      },
+    });
+  });
+  await page.goto('/strategy-lab');
+  await page.getByRole('combobox', { name: '选择样本' }).click();
+  await page.getByText('catalog-a', { exact: true }).last().click();
+  for (const [i, label] of ['规则排序 + MMR', '规则排序 + DPP'].entries()) {
+    await page.getByRole('combobox', { name: '方案 ' + (i + 1) }).press('Enter');
+    await page.getByText(label, { exact: true }).last().click();
+  }
+  await page.getByRole('button', { name: '对照两种方案' }).click();
+  await expect(page.getByText(/#9 第 2 → 6 位/)).toBeVisible();
+  await screens(page, 'diagnostic-vectors');
 });

@@ -87,4 +87,17 @@ class RerankVectorsPostgresTest {
             assertThat(reranker.rerank(CANDIDATES,input(2,3,"A"))).extracting(RecommendItem::itemId).containsExactly(1L,3L);
         }
     }
+
+    @Test void fullFrozenOrderMatchesDatabasePrefixWithoutCategoryFallback() {
+        jdbc.execute("INSERT INTO item_embedding VALUES(1,'[1,0,0]'),(2,'[1,0.2,0]'),(3,'[0,0,1]')");
+        var rows = Map.of(1L,List.of(1f,0f,0f,0f,0f,0f),2L,List.of(1f,.2f,0f,0f,0f,0f),
+                3L,List.of(0f,0f,1f,0f,0f,0f));
+        var pool = CANDIDATES.subList(0,3);
+        for (var live : rerankers()) {
+            var prefix = live.rerank(pool,input(2,3,"A"));
+            var full = new FrozenVectorReranker(live.name(),rows).rerank(pool,input(3,3,"A"));
+            assertThat(full).extracting(RecommendItem::itemId).containsExactly(1L,3L,2L);
+            assertThat(full.subList(0,2)).isEqualTo(prefix);
+        }
+    }
 }

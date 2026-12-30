@@ -14,7 +14,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class DiagnosticBoundaryTest {
     @Test void diagnosticDependenciesAreLimitedToConfigurationAuthorizationAndClock() {
         var allowed = List.of(com.recsys.platform.security.ResourceAccess.class, long.class, String.class,
-                java.time.Clock.class);
+                java.time.Clock.class, int.class, DiagnosticModel.class);
         for (var type : List.of(DiagnosticDecisionController.class, DiagnosticAccess.class,
                 DiagnosticHistory.class, DiagnosticSnapshotReader.class, DiagnosticComparisons.class)) {
             for (var constructor : type.getDeclaredConstructors())

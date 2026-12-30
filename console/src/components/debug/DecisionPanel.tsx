@@ -26,10 +26,24 @@ const pages: Record<string, [Option['mode'], string, string]> = {
 const labels: Record<string, string> = {
   'v1/none': '规则排序',
   'v1/diversity': '规则排序 + 类目打散',
+  'v1/mmr': '规则排序 + MMR',
+  'v1/dpp': '规则排序 + DPP',
+  'onnx/none': 'ONNX 排序',
+  'onnx/diversity': 'ONNX 排序 + 类目打散',
+  'onnx/mmr': 'ONNX 排序 + MMR',
+  'onnx/dpp': 'ONNX 排序 + DPP',
+  none: '未完成',
   I2I: 'ItemCF',
   SWING: 'Swing',
   'single-cpc': '单广告位 CPC',
   'positions-only': '固定广告位次',
+};
+const reasons: Record<string, string> = {
+  DEADLINE: '计算超时，请稍后重试。',
+  CAPACITY: '计算资源已占满，请稍后重试。',
+  COMPUTE_FAILED: '本方案计算失败，请检查输入和模型。',
+  MISSING_INDEX: '缺少召回索引。',
+  INVALID_INDEX: '召回索引数据异常。',
 };
 const states = {
   OK: '完成',
@@ -58,7 +72,7 @@ function Output({ batch }: { batch: Batch }) {
             请求 {labels[side.requested] ?? side.requested} · 实际执行{' '}
             {labels[side.served] ?? side.served}
           </p>
-          {side.reason && <p>原因 {side.reason}</p>}
+          {side.reason && <p>{reasons[side.reason] ?? '本方案未完成，请检查诊断配置。'}</p>}
           <div className="action-note">
             {side.stages.map((s) => s.name + ' ' + s.ms.toFixed(2) + ' ms').join(' · ')}
           </div>

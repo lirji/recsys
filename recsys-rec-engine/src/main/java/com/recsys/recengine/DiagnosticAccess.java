@@ -12,7 +12,7 @@ final class DiagnosticAccess {
     record Option(String mode, String scene, String fixtureRef, List<String> ranks, List<String> reranks,
                   List<String> channels, List<String> scenarioRefs) {}
     record Capabilities(String revision, List<Option> options) {}
-    record Grant(String owner, Capabilities capabilities) {
+    record Grant(String owner, Capabilities capabilities, com.recsys.rank.OnnxRankService.Identity model) {
         Option select(String mode, String scene, String fixture) {
             return capabilities.options.stream().filter(o -> o.mode.equals(mode) && o.scene.equals(scene)
                     && o.fixtureRef.equals(fixture)).findFirst().orElseThrow(() -> new PublicHttpException(ErrorCode.FORBIDDEN));
@@ -22,9 +22,11 @@ final class DiagnosticAccess {
     private final ResourceAccess access;
     private final FeatureRelease release;
     private final long subject;
+    private final DiagnosticModel model;
     private static final List<String> NONE = List.of();
 
-    DiagnosticAccess(ResourceAccess access, long subject, String version) {
+    DiagnosticAccess(ResourceAccess access, long subject, String version, DiagnosticModel model) {
+        this.model = model;
         this.access = access;
         this.release = FeatureRelease.parse(version);
         if (subject <= 0) throw new IllegalArgumentException("隔离诊断主体无效");
@@ -37,7 +39,9 @@ final class DiagnosticAccess {
         if (!release.scope().equals(access.scope())) throw new PublicHttpException(ErrorCode.FORBIDDEN);
         boolean rank = allows("rank"), recall = allows("recall"), ad = allows("ad");
         var options = new ArrayList<Option>();
-        if (rank) options.add(natural("RANK", "feed"));
+        var identity = rank ? model.eligible(release) : null;
+        if (rank) options.add(new Option("RANK","feed","catalog-a",
+                identity == null ? List.of("v1") : List.of("v1","onnx"),List.of("none","diversity","mmr","dpp"),NONE,NONE));
         if (recall) options.add(new Option("RECALL","feed","catalog-a", NONE,NONE,List.of("I2I","SWING"),NONE));
         if (rank && recall) {
             options.add(natural("NATURAL","feed"));
@@ -48,8 +52,9 @@ final class DiagnosticAccess {
             options.add(new Option("FEED","feed","catalog-a",NONE,NONE,NONE,List.of("positions-only")));
         if (options.isEmpty()) throw new PublicHttpException(ErrorCode.FORBIDDEN);
         String owner = DiagnosticSnapshotReader.digest(List.of(release.id(), Long.toString(subject), actor));
-        String revision = DiagnosticSnapshotReader.digest(List.of(owner, DiagnosticSnapshotReader.VERSION, options));
-        return new Grant(owner, new Capabilities(revision, List.copyOf(options)));
+        String revision = DiagnosticSnapshotReader.digest(List.of(owner, DiagnosticSnapshotReader.VERSION, options,
+                identity == null ? "none" : identity));
+        return new Grant(owner, new Capabilities(revision, List.copyOf(options)),identity);
     }
 
     private boolean allows(String resource) {
@@ -63,7 +68,8 @@ final class DiagnosticAccess {
     /** 权限减少时拒绝响应，其余修订变化要求重新选取。 */
     void recheck(Grant previous) {
         Grant next = current();
-        if (!next.owner.equals(previous.owner) || !next.capabilities.options.containsAll(previous.capabilities.options))
+        if (!next.owner.equals(previous.owner) || previous.capabilities.options.stream().anyMatch(old ->
+                next.capabilities.options.stream().noneMatch(o -> o.mode.equals(old.mode) && o.scene.equals(old.scene))))
             throw new PublicHttpException(ErrorCode.FORBIDDEN);
         if (!next.equals(previous)) throw new PublicHttpException(ErrorCode.CONFLICT);
     }
