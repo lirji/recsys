@@ -55,7 +55,12 @@ public class RuleRankService implements RankService {
     /** 规则打分只消费本批次输入，诊断时复用此处生成的特征快照。 */
     List<RankedItem> score(List<Long> candidateItemIds, Map<String, Double> userFeat,
                            Map<Long, Map<String, Double>> itemFeats, Map<Long, Item> items) {
-        var w = props.getWeights();
+        return scoreFrozen(candidateItemIds, userFeat, itemFeats, items, props.getWeights());
+    }
+
+    /** 诊断只传入冻结值，不暴露读取线上特征和内容的服务。 */
+    public static List<RankedItem> scoreFrozen(List<Long> candidateItemIds, Map<String, Double> userFeat,
+            Map<Long, Map<String, Double>> itemFeats, Map<Long, Item> items, RankProperties.Weights w) {
         // 特征下标(与 FeatureAssembler.FEATURE_ORDER 对齐)
         int idxPop = FeatureAssembler.FEATURE_ORDER.indexOf("item_pop_norm");
         int idxAff = FeatureAssembler.FEATURE_ORDER.indexOf("user_cat_affinity");

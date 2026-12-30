@@ -558,7 +558,8 @@ public class RecommendOrchestrator {
             RecommendResponse resp = new RecommendResponse(req.userId(), req.scene(), items, traceId, explainObj);
 
             // 7. 曝光埋点(异步,带分桶)+ 结果缓存(explain 请求旁路缓存写,避免污染普通请求)
-            if (capture) {
+            // 解释与覆盖仍保留旧曝光归因，但不得作为正式排序证据导出。
+            if (capture && !explain && override == null) {
                 exposureLogger.logWithEvidence(req.userId(), req.scene(), bucketTag, items, cacheVersion, scoring);
             } else if (legacyExposure) {
                 exposureLogger.log(req.userId(), req.scene(), bucketTag, items);

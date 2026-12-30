@@ -101,6 +101,8 @@ jobs:
           cache: maven
       - name: Natural qualification and atomic receipt gate
         run: mvn -B -e -pl recsys-rec-engine,recsys-behavior,recsys-gateway -am test -Dgroups=natural-exposure -Dsurefire.failIfNoSpecifiedTests=false
+      - name: Isolated diagnostic side effects with PostgreSQL, Redis and Kafka
+        run: mvn -B -e -pl recsys-rec-engine -am test -Dtest=DiagnosticIsolationIT -Dsurefire.failIfNoSpecifiedTests=false
       # S15A 保留真实进程退出窗口与原事件/offset 证据，失败也上传，不能只看进程健康。
       - name: Upload natural event recovery evidence
         if: always()

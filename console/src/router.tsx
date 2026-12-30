@@ -1,4 +1,4 @@
-import { features, isolatedRecall } from './config/features';
+import { features, isolatedRank, isolatedRecall } from './config/features';
 import { lazyPage } from './utils/lazyPage';
 import { Suspense, useEffect, type ReactNode } from 'react';
 import { Spin } from 'antd';
@@ -11,6 +11,14 @@ import EmptyState from './components/EmptyState';
 import { hasAnyRole } from './api/access';
 import { personalEnabled, personalSearch } from './config/personal';
 import type { Role } from './api/auth';
+
+const DecisionPanel = lazyPage(() => import('./components/debug/DecisionPanel'));
+
+function diagnostic(path: string, ordinary: ReactNode, restricted = false) {
+  if (features.decisionExtensions)
+    return <RequireRole roles={['ADMIN']}><DecisionPanel path={path} /></RequireRole>;
+  return restricted ? <RequireRole roles={['ADMIN']}>{ordinary}</RequireRole> : ordinary;
+}
 
 const PersonalSearch = lazyPage(() => import('./pages/me/PersonalSearch'));
 const PersonalFeed = lazyPage(() => import('./pages/me/PersonalFeed'));
@@ -100,13 +108,13 @@ export default function AppRoutes() {
           ))}
         <Route path="/ops" element={<RequireRole roles={['ADMIN']}><OpsConsole /></RequireRole>} />
 
-        <Route path="/recommend" element={<RecommendConsole />} />
-        <Route path="/search" element={<SearchConsole />} />
-        <Route path="/search-ads" element={<SearchAdsConsole />} />
-        <Route path="/feed" element={<FeedConsole />} />
+        <Route path="/recommend" element={diagnostic('/recommend', <RecommendConsole />)} />
+        <Route path="/search" element={diagnostic('/search', <SearchConsole />)} />
+        <Route path="/search-ads" element={diagnostic('/search-ads', <SearchAdsConsole />)} />
+        <Route path="/feed" element={diagnostic('/feed', <FeedConsole />)} />
         <Route path="/query" element={<QueryParseConsole />} />
-        <Route path="/recall-lab" element={isolatedRecall ? <RequireRole roles={['ADMIN']}><RecallLab /></RequireRole> : <RecallLab />} />
-        <Route path="/strategy-lab" element={<StrategyLab />} />
+        <Route path="/recall-lab" element={diagnostic('/recall-lab', <RecallLab />, isolatedRecall)} />
+        <Route path="/strategy-lab" element={diagnostic('/strategy-lab', <StrategyLab />, isolatedRank)} />
         <Route path="/experiment" element={<RequireRole roles={['ADMIN']}><ExperimentConsole /></RequireRole>} />
         <Route path="/bucket-board" element={<RequireRole roles={['ADMIN']}><BucketBoard /></RequireRole>} />
         <Route path="/user-interests" element={<RequireRole roles={['ADMIN']}><ColdStartInterests /></RequireRole>} />

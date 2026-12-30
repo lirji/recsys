@@ -56,8 +56,7 @@ public class RecallDecisionController {
     /** 同一测试主体只读一次种子；客户端不能选择用户、场景、特征代或路由。 */
     @PostMapping(value="/api/debug/decisions",params="mode=recall")
     public Batch compare(HttpServletRequest request) throws IOException {
-        if (!"mode=recall".equals(request.getQueryString()) || request.getInputStream().read()!=-1)
-            throw new PublicHttpException(ErrorCode.BAD_REQUEST);
+        DiagnosticRequest.read(request, "mode=recall");
         authorize();
         var manifest=redis.opsForValue().get(release.manifest());
         if(!FeatureRelease.validManifest(manifest) || manifest.startsWith("v2|"))

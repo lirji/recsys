@@ -308,6 +308,14 @@ RELEASE_AUDIT 的 schemaVersion=1 兼容原文件和运行键。版本 2 追加 
 
 **反例和停止。** 新增 `DiagnosticIsolationIT`。启动独占 PG、Redis 及实际消息通道，静止后台任务，先对对照请求确认探针能捕获写入，再对成功两次、超时重试、历史回看、撤权、伪造来源、模型缺件、并行压测做前后差。比对业务行与版本、Outbox/Inbox、消息位点、Redis 键值和写命令、正式指标增量，并断言曝光号、归因、行为、交付记录、实验分配、Uplift、预算预占、账本、频控、GD、DCO、影子执行和外部调用 **全部为零**。超时后等在途排空再验，不能只数行。功能关停先拒新 POST、清理会话，保持专用部署的旧入口禁用；不回退到会产生曝光的 GET。
 
+#### 27 的合成样本实现与复验范围
+
+默认不开启。仅在已有独立鉴权、特征库和数据源的联调栈中，将 [扩展配置](../../../docker/compose.decision-extensions.yml) 叠加到 docker/docker-compose.yml，使用 apps、console 两个 profile，重建控制台。预先指定正整数 DEBUG_TEST_USER 和与授权 scope 一致的 FEATURE_RELEASE，网关和引擎配置相同的非默认内部密钥。管理员按 [资源契约](CONTRACTS.md#batch-debug) 分别获授 view。不要在共享服务启用 isolation-required，它会阻断普通推荐、搜索、搜索广告和混排。关闭时令 DEBUG_EXTENDED=false 并重启引擎，保留入口隔离，清除单实例内存历史。原排序和召回 POST 按原有开关独立控制。
+
+控制台构建开关为 VITE_CONSOLE_FEATURES=decision-extensions。扩展请求每实例每分钟 120 次，上限 8 并发。六页只展示授权清单中的固定合成数据，浏览器只保留最近 10 个回看引用。召回重放两组预置相似度，推荐和搜索共用合成候选，排序对照规则 v1 的两种重排。广告仅比较单槽 CPC，混排仅验证位置。未接入真实查询、外部模型、线上索引、预算或计费。不可据此判断真实模型质量。
+
+用 `mvn -pl recsys-rec-engine -am test -Dtest=DiagnosticIsolationIT -Dsurefire.failIfNoSpecifiedTests=false` 复验独占行为存储探针。测试用真实监听器消费对照事件，停机后比较 seen_record 内容和行版本、Kafka 分区末端和消费位点、Redis 键集合、已看成员和持久化变更计数。请求走独立 MockMvc，模拟资源授权。另用 `cd console && npx playwright test -c playwright.decisions.config.ts` 验证模拟接口的六页交互。这些测试尚未覆盖完整部署中的外部调用、正式指标、投放账本和全部业务库，不能作为开放真实数据的依据。
+
 <a id="remaining-28"></a>
 
 ### 28　可复核的同批策略对照

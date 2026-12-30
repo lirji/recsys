@@ -37,15 +37,27 @@ public class DebugDecisionController {
         this.content = content;
         this.rule = rule;
         this.model = model;
+        if (subject <= 0) throw new IllegalArgumentException("隔离排序主体无效");
         this.subject = subject;
     }
 
     /** 输入仅为有序物品号数组。不可比较时仍保留可用侧，不转发推荐请求。 */
     @PostMapping(value = "/api/debug/decisions", params = "!mode", consumes = "application/json")
-    public RankComparison.Result compare(@RequestBody List<Long> candidates) {
+    public RankComparison.Result rank(jakarta.servlet.http.HttpServletRequest request) {
+        return compare(DiagnosticRequest.candidates(DiagnosticRequest.read(request, null)));
+    }
+
+    /** 计算期间撤权或切换范围时，禁止返回任意一侧结果。 */
+    public RankComparison.Result compare(List<Long> candidates) {
+        authorize();
+        var result = RankComparison.compare(subject, candidates, features, content, rule, model.getIfAvailable());
+        authorize();
+        return result;
+    }
+
+    private void authorize() {
         // 每次重查授权，绑定部署范围和固定测试主体，不沿用上次结果。
         if (!scope.equals(access.scope())) throw new PublicHttpException(ErrorCode.FORBIDDEN);
         access.require("observation", "rank-decision/" + subject, "view");
-        return RankComparison.compare(subject, candidates, features, content, rule, model.getIfAvailable());
     }
 }

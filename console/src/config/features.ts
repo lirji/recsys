@@ -10,6 +10,7 @@ export function consoleFeatures(keys = '', build = '', rate = '') {
     personalSearch: has('personal') && has('personal-search'),
     personalSuggestions: has('personal') && has('personal-search') && has('personal-suggestions'),
     personalImages: has('personal') && has('personal-search') && has('personal-images'),
+    decisionExtensions: has('decision-extensions'),
     recallDecision: has('recall-decision'),
     registry: has('registry'),
     registryWrites: has('registry') && has('registry-writes'),
@@ -51,4 +52,9 @@ export const features = consoleFeatures(
 );
 
 export const isolatedRecall =
-  features.recallDecision || import.meta.env.VITE_DEBUG_DECISIONS_ENABLED === 'true';
+  features.decisionExtensions ||
+  features.recallDecision ||
+  import.meta.env.VITE_DEBUG_DECISIONS_ENABLED === 'true';
+
+export const isolatedRank =
+  features.decisionExtensions || import.meta.env.VITE_DEBUG_DECISIONS_ENABLED === 'true';

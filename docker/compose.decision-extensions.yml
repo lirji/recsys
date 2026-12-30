@@ -1,0 +1,17 @@
+# 仅叠加在鉴权、特征和业务数据均独立的诊断栈。禁用扩展时保留旧接口隔离。
+services:
+  console:
+    build:
+      args:
+        VITE_CONSOLE_FEATURES: "decision-extensions"
+  gateway:
+    environment:
+      RECSYS_SECURITY_ENABLED: "true"
+  rec-engine:
+    environment:
+      RECSYS_SECURITY_ENABLED: "true"
+      RECSYS_DEBUG_DECISIONS_ENABLED: "true"
+      RECSYS_DEBUG_DECISIONS_EXTENDED: "${DEBUG_EXTENDED:-true}"
+      RECSYS_DEBUG_DECISIONS_ISOLATIONREQUIRED: "true"
+      RECSYS_DEBUG_DECISIONS_TESTUSER: "${DEBUG_TEST_USER:?missing isolated test subject}"
+      RECSYS_FEATURE_RELEASE: "${FEATURE_RELEASE:?missing pinned feature release}"

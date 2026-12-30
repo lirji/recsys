@@ -55,11 +55,30 @@ class DebugDecisionControllerTest {
                         verify(features).userFeatures(7L);
                         verify(features).itemFeatures(ids);
                         verify(content).findByIds(ids);
-                        verify(access).require("observation", "rank-decision/7", "view");
+                        verify(access,times(2)).require("observation", "rank-decision/7", "view");
                         doThrow(new com.recsys.platform.web.PublicHttpException(com.recsys.common.error.ErrorCode.FORBIDDEN))
                                 .when(access).require("observation", "rank-decision/7", "view");
                         assertThrows(com.recsys.platform.web.PublicHttpException.class, () -> controller.compare(ids));
                         verifyNoMoreInteractions(features, content);
+                    } finally {
+                        SecurityContextHolder.clearContext();
+                    }
+                });
+    }
+
+    @Test void revokedDuringCalculationCannotReceivePartialResult() {
+        runner.withPropertyValues("recsys.debug.decisions.enabled=true", "recsys.security.enabled=true")
+                .run(c -> {
+                    try {
+                        login("ROLE_ADMIN");
+                        when(access.scope()).thenReturn("demo");
+                        doNothing().doThrow(new com.recsys.platform.web.PublicHttpException(
+                                com.recsys.common.error.ErrorCode.FORBIDDEN))
+                                .when(access).require("observation", "rank-decision/7", "view");
+                        var controller = c.getBean(DebugDecisionController.class);
+                        assertThrows(com.recsys.platform.web.PublicHttpException.class,
+                                () -> controller.compare(List.of(1L, 2L)));
+                        verify(features).userFeatures(7L);
                     } finally {
                         SecurityContextHolder.clearContext();
                     }

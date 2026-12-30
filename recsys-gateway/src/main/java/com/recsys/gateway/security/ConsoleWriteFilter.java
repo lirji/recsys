@@ -1,6 +1,7 @@
 package com.recsys.gateway.security;
 
 import com.recsys.common.error.ErrorCode;
+import com.recsys.platform.web.DiagnosticWire;
 import com.recsys.gateway.web.GatewayErrorResponses;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.cloud.gateway.filter.GatewayFilterChain;
@@ -19,6 +20,7 @@ import reactor.core.publisher.Mono;
 /** 切换版本权威后封锁旧写，并在控制台入口限制新命令和体验正文。 */
 @Component
 public class ConsoleWriteFilter implements GlobalFilter, Ordered {
+    private static final byte[] OVERFLOW = new byte[0];
     // 样图接口的 Base64 返回值上限 256 KiB，解码后最多 192 KiB。
     private static final int SAMPLE_BYTES=192*1024;
     private final boolean images;
@@ -60,10 +62,21 @@ public class ConsoleWriteFilter implements GlobalFilter, Ordered {
         boolean restrictedPut=request.getMethod()==HttpMethod.PUT &&
                 (com.recsys.common.personal.PersonalIdentity.ownsPath(path) || path.startsWith("/api/console/job-commands/")
                 || path.matches("/api/advertiser/[0-9]+/(?:finance/commands|campaign-commands|simulation-commands)/[^/]+"));
+        boolean diagnostic = path.startsWith("/api/debug/") || request.getURI().getPath().startsWith("/api/debug/");
+        boolean emptyRecall = diagnostic && "mode=recall".equals(request.getURI().getRawQuery());
+        if (diagnostic) {
+            exchange.getResponse().getHeaders().setCacheControl("no-store");
+            if (!DiagnosticWire.valid(request.getMethod().name(), request.getURI().getRawPath(),
+                    request.getURI().getRawQuery(), request.getHeaders().getOrEmpty("Content-Type"),
+                    request.getHeaders().containsKey("Content-Encoding")))
+                return errors.writeError(exchange, ErrorCode.BAD_REQUEST);
+        }
         if (!restrictedPut && request.getMethod()!=HttpMethod.POST) return chain.filter(exchange);
         int max;
         boolean image=restrictedPut && path.startsWith("/api/me/images/");
-        if (image) {
+        if (diagnostic) {
+            max = DiagnosticWire.LIMIT;
+        } else if (image) {
             if (!images) return errors.writeError(exchange,ErrorCode.FORBIDDEN);
             var headers=request.getHeaders();
             // 只有规范命令号下的单份图片允许例外。其余本人命令仍只接受小型 JSON。
@@ -94,17 +107,19 @@ public class ConsoleWriteFilter implements GlobalFilter, Ordered {
         else return chain.filter(exchange);
 
         if (request.getHeaders().getContentLength()>max) return errors.writeError(exchange,ErrorCode.BAD_REQUEST);
-        return DataBufferUtils.join(request.getBody(),max).map(buffer->{
+        // 空召回与超限必须可区分。Flux 包装防止单缓冲区快捷路径绕过累计上限。
+        return DataBufferUtils.join(request.getBody().hide(),max).map(buffer->{
             try {
                 byte[] bytes=new byte[buffer.readableByteCount()];
                 buffer.read(bytes);
                 return bytes;
             } finally { DataBufferUtils.release(buffer); }
-        }).onErrorReturn(DataBufferLimitException.class,new byte[0]).defaultIfEmpty(new byte[0])
+        }).onErrorReturn(DataBufferLimitException.class,OVERFLOW).defaultIfEmpty(new byte[0])
         .flatMap(bytes->{
-            if (bytes.length==0 || bytes.length>max) return errors.writeError(exchange,ErrorCode.BAD_REQUEST);
+            if (bytes==OVERFLOW || (bytes.length==0) != emptyRecall || bytes.length>max) return errors.writeError(exchange,ErrorCode.BAD_REQUEST);
             var bounded=new ServerHttpRequestDecorator(request) {
                 @Override public Flux<DataBuffer> getBody() {
+                    if (emptyRecall) return Flux.empty();
                     return Flux.defer(()->Flux.just(exchange.getResponse().bufferFactory().wrap(bytes)));
                 }
             };

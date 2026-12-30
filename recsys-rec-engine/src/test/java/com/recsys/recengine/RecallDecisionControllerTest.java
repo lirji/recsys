@@ -39,7 +39,7 @@ class RecallDecisionControllerTest {
         when(access.scope()).thenReturn("test");
         var controller=new RecallDecisionController(source,left,right,redis,access,props,7,release.id());
         try {
-            var request=new MockHttpServletRequest();
+            var request=new MockHttpServletRequest("POST", "/api/debug/decisions");
             request.setQueryString("mode=recall&userId=9");
             assertThrows(PublicHttpException.class,()->controller.compare(request));
             verifyNoInteractions(access,source);

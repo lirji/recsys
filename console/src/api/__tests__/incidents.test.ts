@@ -21,7 +21,7 @@ const fake = vi.hoisted(() => ({
 }));
 vi.mock('../client', () => ({ http: { get: fake.get, post: fake.post } }));
 vi.mock('../../auth/oidc', () => ({ resolveToken: fake.token }));
-vi.mock('../../config/features', () => ({ features: fake.features, isolatedRecall: false }));
+vi.mock('../../config/features', () => ({ features: fake.features, isolatedRecall: false, isolatedRank: false }));
 
 const row = {
   incidentId: 'i-123',
