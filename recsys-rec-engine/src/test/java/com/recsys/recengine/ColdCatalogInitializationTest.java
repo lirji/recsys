@@ -51,6 +51,27 @@ class ColdCatalogInitializationTest {
         verify(catalog, times(2)).coldStartByCategory(anyInt(), anyInt());
     }
 
+    /** 用独立 JVM 固定调度器并行度，避免修改其他测试的虚拟线程配置。 */
+    @Test void recoveryWithOneCarrier(@org.junit.jupiter.api.io.TempDir java.nio.file.Path directory) throws Exception {
+        var output = directory.resolve("recovery.log");
+        var javaBin = java.nio.file.Path.of(System.getProperty("java.home"), "bin", "java");
+        var classpath = System.getProperty("surefire.test.class.path", System.getProperty("java.class.path"));
+        var child = new ProcessBuilder(javaBin.toString(), "-Djdk.virtualThreadScheduler.parallelism=1",
+                "-Djdk.virtualThreadScheduler.maxPoolSize=1", "-cp", classpath,
+                ColdCatalogInitializationTest.class.getName()).redirectErrorStream(true).redirectOutput(output.toFile()).start();
+        try {
+            assertTrue(child.waitFor(30, TimeUnit.SECONDS), "单载体恢复验证未退出");
+            assertEquals(0, child.exitValue(), java.nio.file.Files.readString(output));
+        } finally {
+            if (child.isAlive()) child.destroyForcibly().waitFor();
+        }
+    }
+
+    /** 子进程复用依赖恢复和十二次并发探针的完整断言。 */
+    public static void main(String[] args) {
+        new ColdCatalogInitializationTest().dependencyFailureThenRecovery();
+    }
+
     @Test void requiredEmptyBlocksTraffic() {
         var probe = new ColdCatalogInitialization(catalog, new RecallProperties(), false, true);
         probe.afterSingletonsInstantiated();

@@ -209,6 +209,8 @@ java -jar recsys-offline/target/recsys-offline-*.jar --job=dataset-vectors \
 
 启动等待上限 5 秒。空结果为 EMPTY，配额不可用或依赖异常为 UNAVAILABLE，超时为 TIMEOUT。强制模式由后续健康检查触发重试，间隔至少 30 秒，旧读取仍在运行时禁止并发重试。首次成功后固定为 READY，只证明启动时可读取。运行期可用性及独占和混合负载下各 600 次满额仍须独立验证。通过 `ColdCatalogInitializationTest` 复验默认关闭、空库策略、故障恢复、并发探测和取消。
 
+JDK 21 下，恢复探针与目录读取分别使用虚拟线程。此前探针在同步方法内等待目录，单载体线程复现时读取超出 5 秒，健康状态在 10 秒后仍未恢复。现在用原子标记限制同一时刻的读取，获得执行权后复核重试间隔和上次线程是否退出。`recoveryWithOneCarrier` 在子进程中限制载体线程为 1，复用首次失败、12 次并发健康探测、最终就绪和总共只读两次的断言。
+
 <a id="capacity-pair"></a>
 
 ## 2026-12-29 本地容量对照
