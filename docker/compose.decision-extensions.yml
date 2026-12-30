@@ -14,4 +14,5 @@ services:
       RECSYS_DEBUG_DECISIONS_EXTENDED: "${DEBUG_EXTENDED:-true}"
       RECSYS_DEBUG_DECISIONS_ISOLATIONREQUIRED: "true"
       RECSYS_DEBUG_DECISIONS_TESTUSER: "${DEBUG_TEST_USER:?missing isolated test subject}"
+      RECSYS_FEEDBACK_POLICY: v2
       RECSYS_FEATURE_RELEASE: "${FEATURE_RELEASE:?missing pinned feature release}"

@@ -9,6 +9,9 @@ import com.recsys.common.ad.*;
 import com.recsys.common.dto.RecommendItem;
 import com.recsys.common.error.ErrorCode;
 import com.recsys.platform.web.PublicHttpException;
+import com.recsys.common.recall.RecallChannel;
+import com.recsys.common.recall.RecallItem;
+import com.recsys.recall.channel.NeighborRecall;
 import com.recsys.rank.RankProperties;
 import com.recsys.rank.RuleRankService;
 import com.recsys.recengine.rerank.*;
@@ -19,7 +22,8 @@ import static com.recsys.recengine.DiagnosticSnapshotReader.*;
 /** 只在已登记的合成快照上计算。用户输入不得构造策略类、读取路径或报价。 */
 final class DiagnosticComparisons {
     record Stage(String name, double elapsedMs) {}
-    record Side(String requested, String served, String status, String artifact, String inputDigest,
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    record Side(String requested, String served, String status, String reason, String artifact, String inputDigest,
                 List<Stage> stages, List<Map<String,Object>> items) {}
     @JsonInclude(JsonInclude.Include.NON_NULL)
     record Batch(UUID batchId, String mode, String revision, long observedAt, String inputDigest,
@@ -85,12 +89,12 @@ final class DiagnosticComparisons {
         require(new HashSet<>(strategies).size() == strategies.size());
         var snapshot = read(scene, ids);
         var input = digest(List.of(snapshot.digest(), mode, size, fixed));
+        if (recall) return recallBatch(revision,input,strategies,size,INDEX);
         var results = new ArrayList<Side>();
         var full = new ArrayList<List<Map<String,Object>>>();
         for (String strategy : strategies) {
             long start = System.nanoTime();
             List<Map<String,Object>> items = switch (mode) {
-                case "RECALL" -> recall(strategy, size);
                 case "ADS" -> auction();
                 case "FEED" -> mix(snapshot, size);
                 default -> natural(snapshot, strategy).stream().map(i -> organic(i.itemId(), i.score())).toList();
@@ -103,10 +107,10 @@ final class DiagnosticComparisons {
                 rows.add(Map.copyOf(row));
             }
             var stage = new Stage(fixed ? "FIXED" : mode, (System.nanoTime()-start)/1_000_000d);
-            results.add(new Side(strategy,strategy,rows.isEmpty() ? "EMPTY" : "OK",VERSION,input,
+            results.add(new Side(strategy,strategy,rows.isEmpty() ? "EMPTY" : "OK",null,VERSION,input,
                     List.of(stage),List.copyOf(rows)));
         }
-        Object diff = rank || recall ? difference(full.getFirst(), full.getLast(), rank) : null;
+        Object diff = rank ? difference(full.getFirst(), full.getLast(), true) : null;
         return new Batch(UUID.randomUUID(),mode,revision,System.currentTimeMillis(),input,rank ? snapshot.digest() : null,
                 List.copyOf(results),diff != null,List.of("SYNTHETIC", mode.equals("FEED") ? "POSITIONS_ONLY" :
                 mode.equals("ADS") ? "SINGLE_SLOT_CPC" : "FROZEN_INPUT"),diff);
@@ -120,23 +124,80 @@ final class DiagnosticComparisons {
         return Map.of("fixtureItemRef","ad-"+id,"simulated",true);
     }
 
-    /** 两张合成倒排为同一种子的邻居相似度，不向线上索引补数据。 */
-    private static List<Map<String,Object>> recall(String strategy, int size) {
-        java.util.function.ToDoubleFunction<Candidate> score = strategy.equals("I2I") ? Candidate::i2i : Candidate::swing;
-        return CATALOG.stream().filter(c -> score.applyAsDouble(c)>0)
-                .sorted(Comparator.comparingDouble(score).reversed().thenComparingLong(Candidate::id))
-                .limit(size).map(c -> organic(c.id(), score.applyAsDouble(c))).toList();
+    /** 两侧共享不可变种子和倒排。未提供种子分片时保留正常侧，禁止用空集代替失败。 */
+    static Batch recallBatch(String revision, String input, List<String> strategies, int size,
+                             Map<String,Map<Long,List<Hit>>> index) {
+        var sides = strategies.stream().map(s -> recall(s,input,size,index.get(s))).toList();
+        boolean comparable = sides.stream().allMatch(s -> s.status.equals("OK") || s.status.equals("EMPTY"));
+        Object diff = comparable ? difference(sides.getFirst().items,sides.getLast().items,false) : null;
+        return new Batch(UUID.randomUUID(),"RECALL",revision,System.currentTimeMillis(),input,null,sides,
+                comparable,List.of("SYNTHETIC","FROZEN_INPUT"),diff);
     }
 
-    private static List<RecommendItem> natural(Snapshot snapshot, String strategy) {
+    private static Side recall(String strategy, String input, int size, Map<Long,List<Hit>> index) {
+        long start = System.nanoTime();
+        String reason = null;
+        for (long seed : SEEDS) {
+            var neighbors = index == null ? null : index.get(seed);
+            if (neighbors == null) {
+                reason = "MISSING_INDEX";
+                break;
+            }
+            double previous = Double.POSITIVE_INFINITY;
+            var seen = new HashSet<Long>();
+            for (var hit : neighbors) {
+                if (!IDS.contains(hit.itemId()) || !seen.add(hit.itemId())
+                        || !Double.isFinite(hit.score()) || hit.score() > previous) {
+                    reason = "INVALID_INDEX";
+                    break;
+                }
+                previous = hit.score();
+            }
+            if (reason != null) break;
+        }
+        if (reason != null)
+            return new Side(strategy,"none","UNAVAILABLE",reason,null,input,
+                    List.of(new Stage("RECALL",(System.nanoTime()-start)/1_000_000d)),List.of());
+        var merged = NeighborRecall.collect(RecallChannel.valueOf(strategy), SEEDS, QUOTA,
+                (seed,limit,accept) -> index.get(seed).stream().limit(limit)
+                        .forEach(hit -> accept.accept(hit.itemId(),hit.score())));
+        merged.sort(Comparator.comparingDouble(RecallItem::recallScore).reversed().thenComparingLong(RecallItem::itemId));
+        var rows = new ArrayList<Map<String,Object>>();
+        for (var hit : merged.stream().limit(size).toList())
+            rows.add(Map.of("itemId",Long.toString(hit.itemId()),"score",hit.recallScore(),"position",rows.size()+1));
+        return new Side(strategy,strategy,rows.isEmpty() ? "EMPTY" : "OK",null,digest(index),input,
+                List.of(new Stage("RECALL",(System.nanoTime()-start)/1_000_000d)),List.copyOf(rows));
+    }
+
+    /** 固定候选不能触发规则服务的缺特征默认值，也不能把非法策略当成多样性重排。 */
+    static List<RecommendItem> natural(Snapshot snapshot, String strategy) {
+        Reranker reranker = switch (strategy) {
+            case "v1/none" -> new NoopReranker();
+            case "v1/diversity" -> new DiversityReranker(new RecEngineProperties());
+            default -> throw new PublicHttpException(ErrorCode.BAD_REQUEST);
+        };
+        for (long id : snapshot.ids()) {
+            var item = snapshot.items().get(id);
+            var fields = snapshot.features().get(id);
+            if (item == null || item.itemId() != id || item.category() == null || fields == null
+                    || !Double.isFinite(fields.getOrDefault("item_pop_norm",Double.NaN))
+                    || !Double.isFinite(fields.getOrDefault("item_avg_rating",Double.NaN)))
+                throw new PublicHttpException(ErrorCode.SERVICE_UNAVAILABLE);
+        }
         var weights = new RankProperties.Weights();
         weights.setPopularity(0.3);
         weights.setProfileMatch(0.5);
         var ranked = RuleRankService.scoreFrozen(snapshot.ids(), PROFILE, snapshot.features(), snapshot.items(), weights);
         var candidates = ranked.stream().map(r -> new RerankCandidate(r.itemId(),r.score())).toList();
         var in = new RerankInput(candidates.size(),Map.of(),snapshot.items(),Map.of("maxSameCategory","1"));
-        Reranker reranker = strategy.equals("v1/none") ? new NoopReranker() : new DiversityReranker(new RecEngineProperties());
-        return reranker.rerank(candidates,in);
+        var result = reranker.rerank(candidates,in);
+        var remaining = new HashSet<>(snapshot.ids());
+        for (var row : result) {
+            if (!remaining.remove(row.itemId()) || !Double.isFinite(row.score()))
+                throw new PublicHttpException(ErrorCode.SERVICE_UNAVAILABLE);
+        }
+        if (!remaining.isEmpty()) throw new PublicHttpException(ErrorCode.SERVICE_UNAVAILABLE);
+        return result;
     }
 
     private static List<Map<String,Object>> auction() {
