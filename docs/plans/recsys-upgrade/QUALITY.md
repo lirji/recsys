@@ -239,3 +239,212 @@ RELEASE_AUDIT 的 schemaVersion=1 兼容原文件和运行键。版本 2 追加 
 ### 27、28 固定种子召回对照
 
 在上述隔离构建启用 recsys.debug.decisions.recall，或使用 compose.debug-decisions.yml。仅对 observation 的 recall-decision/测试用户号授予 view。浏览器入口由 VITE_DEBUG_DECISIONS_ENABLED=true 或 recall-decision 打开，仅管理员主动触发 POST /api/debug/decisions?mode=recall，不接收正文或其他参数。服务端从已绑定 v3/v4 清单读取一次近期正反馈，复用 ItemCF 与 Swing 只读倒排，各取最多 100 个候选，同分按物品号升序。两路共享一秒执行窗口，超时或繁忙保留另一路，不能解释为零贡献。提交前后均核对清单及权限。无交付、缓存写、选组和收费。未覆盖所有召回路与广告混排，不开放旧诊断回退。
+
+<a id="remaining-quality"></a>
+
+## 第一批剩余设计 · 反馈、对照、负载与作业
+
+[总计划与顺序](PLAN.md#batch-1) · [接口版本](CONTRACTS.md#batch-1-contracts) · [页面](CONSOLE.md#batch-1-ui) · [验收入口](VERIFICATION.md#batch-1-checks)
+
+以下按 `90c17fa6` 区分现状和拟改动。各节的数值用于固定隔离试验或说明已有配置，正式阈值按 [Q1～Q8](DECISIONS.md) 另定。Java 文件名相对各自模块的 `src/main/java/com/recsys/`，同名 Mapper 的语句置于对应资源 XML。
+
+<a id="remaining-25"></a>
+
+### 25　从事件到训练输入的反馈契约
+
+**起点。** [FeedbackPolicy](../../../recsys-common/src/main/java/com/recsys/common/constant/FeedbackPolicy.java) 和 [十个边界样例](../../../contracts/feedback-v2.json) 已将兴趣和已交互分开。[verify_contracts.py](../../../scripts/verify_contracts.py) 自己重算样例，训练器直接读 CSV。`GenSamplesMtJob` 把评分交互写成 `label_click`，`GenSamplesImprJob` 还把窗口内的多类互动当作点击，二者可写同名文件。只改 Python 列名无法恢复曝光归属。
+
+**先做失败用例。** 以同一物品在相邻两个时刻的曝光、只有第二次的合格点击、一次低分、一次重复点击构造固件。证明从旧两列无法确定哪次曝光被点击。固定旧导出结果作回归，给新导出附带下列语义，不猜测历史标签。
+
+|事件或条件|已交互|v2 兴趣权重|允许训练的目标|
+|---|---|---|---|
+|IMPRESSION|否|0|须另有合格可见回执才能作 26 分母|
+|CLICK|是|1|只有 26 接受的点击才记可见点击正例|
+|LIKE|是|2|偏好目标，不能推断收藏或点击|
+|PLAY，包括负值或缺单位|是|0|不推断有效播放。37 只收独立、实测的进度区间|
+|RATING|是|有限且 4≤值≤5 取原值，其余为 0|评分训练先校验来源的合法评分域，低分保留统计，空值和非法值不得入评分统计|
+|未知动作、格式非法或同号异义|不生成训练行|无|拒绝这批，输出脱敏原因计数。完全相同事件号与内容只计一次|
+
+**生成及消费顺序。**
+
+1. 在 `recsys-offline` 增加 `FeedbackSampleManifest.java`，将 `GenSamplesJob`、`GenSamplesMtJob`、`GenSamplesImprJob` 的写出交给同一封装。原命令默认沿用旧行为。新增显式 `--sample-contract=v2`，必须同时选择 `--feedback-policy=v2`，冲突的 `--min-rating`、全量穿越模式及未经批准的播放阈值拒绝。封存数据集、目录、特征顺序和训练截点，按时间、事件号稳定排序，同时间先生成样本再应用交互。无事件号的静态评分只接受数据集绑定的稳定行号，不能跨数据集去重。用于兴趣的序列只收正权重，负采样排除截至该时刻的已交互集及当行物品，固定种子，候选耗尽计缺额，不用未来行为筛选。训练和验证按时间切，归因窗跨界丢弃计数。
+2. 输出独立目录内的原列 CSV 与 `samples.manifest.json`。单目标 `RATING_PROXY` 表示高分与抽样未交互，双目标 `INTERACTION_PROXY` 中旧两列分别表示评分交互和高分，禁止对外称点击。`gen-samples-impr` 的旧归因只保留 `LEGACY_INTERACTION`，禁止作为 v2 可见标签。需要 `VISIBLE_CLICK` 时新增 `VisibleSampleExport` 从 `FrozenFeedback.trainingRows` 读取，只有五维和点击真值，缺少稀疏列或第二目标的训练器拒绝，不能用 0 补列。`ObjectiveSamplesJob` 保留独立掩码格式。
+3. 清单固定 `schema=2,scope,datasetId,source,kind,policy,policySha,playThreshold=null,cutoffMs,splitAtMs,columns,denseOrder,sequenceOrder,seed,counts,csvSha,observationsSha?`。`counts` 按分区列行数、正负、剔除与重复数。时间 UTC 毫秒，旧秒输入检查溢出后转换。暂存文件关闭后验行数、列顺序与字节摘要，清单最后发布，外部计划固定清单摘要。新目录只建一次，失败目录不可消费，日志不写样本。后续播放策略须另起版本，明确单位、比较边界、去重方式和适用日期，对应 Java、SQL、Flink、Python 一起重建。
+4. 新增 `train/feedback_contract.py` 的 `load_samples(path, manifest_sha, allowed_kinds, required_columns)`。限制在计划目录内的普通文件，拒绝重复键、未知版本、摘要不符、缺列、重复列、稀疏 ID 精度丢失、非有限数、乱序分区和非法二元标签。校验与解析使用同一份字节或只读快照。`scripts/verify_contracts.py` 直接调用该模块的纯规则函数，无需安装深度学习依赖。各训练器在任何拟合、词表学习或制品写入前调用，制品旁记录输入摘要、语义和规则版本，避免破坏严格解析的旧模型包。
+
+|现有训练入口，均在 `recsys-offline/train`|新契约准入及检查|
+|---|---|
+|`train_lgbm.py`、`train_deepfm.py`、`train_dcn.py`、`train_two_tower.py`|`samples.csv` 只接 `RATING_PROXY`，按各自列集和五维或八维顺序校验，双塔额外绑定物品表，正例只取 `label=1` 且 split=train，只用训练行或截点前的目录生成物品和类目词表，不使用验证标签。需训练真实点击头时另用匹配的可见样本与模型版本|
+|`train_mmoe.py`、`train_ple.py`、`train_din.py`、`train_dien.py`、`train_sim.py`|`samples_mt.csv` 只接 `INTERACTION_PROXY`，校验高分蕴含交互，序列物品、类目和长度对齐，SIM 复用 DIN 读入。保留旧模式但不得作正式 CTR|
+|`train_mind.py`、`train_lightgcn.py`、`train_tiger.py`|统一传入文件与摘要，明确各自消费的正例列、序列截断及训练分区。MIND、LightGCN 继续限 `label_like=1` 且 split=train。TIGER 固定语义 ID 版本，保留原时间分区，禁止合并后再次随机切分|
+|`train_objectives.py`、广告及检索训练|分别走 37、广告快照及配对语料契约。不强制它们改读上述 CSV|
+
+**验收与回退。** 扩展 `PositiveFeedbackPostgresTest`、`FeatureWireTest`（解码正例）及 `FeatureWindows` 的窗口测试、新增 `test_feedback_contract.py`，逐行比对 SQL、Java、Flink、Python 各自负责的列及聚合。覆盖 3.9/4/5/6、空值、负播放、相同时间、晚到、跨窗、混用代理和真值、换文件不换摘要。每个训练入口至少一正一反，非法输入写出制品数为 0。保留旧分区和清单，回退整套策略、索引、窗口及训练制品，禁止用同一窗口状态切换语义。Q2 未决时 `playThreshold` 固定为空。
+
+<a id="remaining-26"></a>
+
+### 26　同批可见 CTR 的贯通验证
+
+**现状与边界。** [FrozenFeedback](../../../recsys-offline/src/main/java/com/recsys/offline/FrozenFeedback.java) 已计算成熟度、去重和可见 CTR，[固定真值](#frozen-feedback) 已通过局部验证。剩余任务是证明统计、训练、实验读数和展示使用同一批次。保留 `BehaviorService` 与 Grafana 的事件速率、`AbReportJob` 的旧口径，避免再写一套归因逻辑。
+
+1. **输入。** `AbEvidenceJob`、`VerifiedExperimentJob` 的 A/B 段、`DatasetFeaturesJob`、`ObjectiveSamplesJob` 和 25 共用同一份 A/B 观测文件及外部摘要。A/A 段使用独立授权的前序快照；两段曝光号不得重叠。核对 `scope,dataset,scene,source,policy,version,start,end,horizon,watermark,sourceAccepted` 和实验臂。范围、版本、资格或来源冲突拒绝混合，重算使用新摘要和修订，不覆盖历史。正式来源另核对既有环境摘要及批准，测试仅用 SANDBOX。
+2. **不变量。** 有效资格满足 `issued ≤ visibleAt < expires`，分母为 `[start,end)` 内被接受且去重的合格曝光。点击按事件号去重，同曝光多次合格点击只取最早一次，时间为 `[visibleAt,visibleAt+horizon)`，主体、物品、来源、版本和臂须匹配。前置观察期不计入。只有无洞、水位至少为 `end+horizon` 且分母等于来源声明时才成熟。计数用整数，最终一次除法，空分母为 `NO_DATA`，未成熟为 `INCOMPLETE`，两者 CTR 都为空。缺执行证明保留分母，禁止训练和收益结论。
+3. **输出。** 在 `AbEvidenceJob` 保留前五列及现有 `basis,policy_version,window_state,unique_visible,unique_clicked,visible_ctr` 和排除计数。复用现有 `input_sha256` 和 Plan 已输出的 start、end、horizon、watermark、sourceAccepted，严禁重复创建同名列，明确全批字段在每臂行重复，解析时验证一致且只读一次。`console/src/components/experiment/abReport.ts` 与 `ReportBasis.tsx` 区分原始、调整、旧交付、沙箱可见和已核准可见。旧文件无证据字段时只显示原口径，部分字段或跨行不一致显示“证据不完整”，不以零代缺失。报表仍由现有授权文件入口读，不新建查询和采集表。
+4. **判定。** 新增 `FrozenFeedbackParityTest`，以 [FrozenFeedbackTest](../../../recsys-offline/src/test/java/com/recsys/offline/FrozenFeedbackTest.java) 的 4 次可见 1 次点击为基准，报告总数为 4/1，CTR 为 0.25，臂计数相加一致，按用户首次分组保留交叉用户并单列污染，不平均各臂 CTR。对同一批具备完整训练上下文的样本，Bandit 为 4 次观测和 1 次奖励，25 输出 1 个真值正例，37 在分区剔除前同号标签一致。实验功效不足仍须阻断结论。分别注入水位少 1 ms、窗口右端点击、重复号异义、错主体、无洞但总数不符、合格点击晚到及重新冻结，验证旧结果原样可读。切回旧解析器时隐藏新增证据，正式来源和授权不变。Q4 未定只报告诊断。
+
+<a id="remaining-27"></a>
+
+### 27　隔离诊断入口和业务副作用
+
+**现状。** [排序](#integrated-checks)和[召回](#recall-decision)各有专用 POST。`RecommendOrchestrator.compute` 即使不写缓存也可能执行实验、影子、指标和曝光。`SearchAdsOrchestrator.searchAds` 会经过完整广告管线。`FeedOrchestrator.feed` 会记频次。仅给旧入口传 `explain` 或只读数据库事务都无法隔离跨服务效果。
+
+**实现顺序。**
+
+1. **封住入口。** 在 [现有网关](../../../recsys-gateway/src/main/java/com/recsys/gateway/security/ConsoleWriteFilter.java) 和引擎同时校验 [诊断契约](CONTRACTS.md#batch-debug)。新增 `DiagnosticDecisionController`、`DiagnosticAccess`，保留原两种 POST 形态。启用时网关与服务同时鉴权、可信 edge 身份、ADMIN、固定试验主体、相同 scope 和资源授权缺一不可。原排序补齐响应前复核，原召回保留双查。仅在服务端按模式标记 DIAGNOSTIC。客户端提交 source、用户号、权限、策略路径、计费标志一律拒绝。无权者在获取清单、候选和历史之前返回。限流与审计独立于推荐曝光。
+2. **只注入读取能力。** 将 `DebugDecisionController`、`RecallDecisionController` 可复用部分下沉给 `DiagnosticSnapshotReader` 和 28 的计算器。PG 用隔离数据集的只读角色，Redis 只给固定前缀读权限，禁止在 miss 时回填、续期或取线上默认。模型只读本机已核对包，不允许临时下载或远程 embedding。输入读取限时，并在返回前按版本、删除水位、权限再核验。拒绝依赖未经审计的服务 Bean。用构造器依赖测试禁止引用业务写网关和完整编排器。
+3. **拆纯函数。** `recsys-ad/SimulationJob.java` 的可复算候选与竞价逻辑抽成 `DiagnosticAuction`，只接受受控回放快照、已冻结报价参数、数量上限与随机种子。校验候选唯一、单位一致、非负、排序规则和支持的计价类型。当前单槽 CPC 支持范围外显式 `UNSUPPORTED`，不猜真实预算。多槽先用固定、无令牌的模拟中标列表测 `AdMixer.mix`，标明仅验证位置。FEED 复用同批自然候选和该列表，禁止调用 `AdPipeline.run`、`sandboxFeedCandidates`、投放准备、实验分配、频控和行为网关。广告路径的诊断覆盖与真实可计费交付分开验收。
+4. **隔离旧路径。** [页面矩阵](CONSOLE.md#batch-1-ui)中六个调试入口在隔离模式只允许新只读调用。服务侧独立 `recsys.debug.decisions.isolation-required` 在专用诊断部署拒绝旧推荐解释、覆盖、搜索、广告和混排试跑请求，按服务端入口区分流量。共享部署不通过客户端标记免计费，旧公共 GET 保持业务契约。对旧解释和策略覆盖的可识别结果，在 `RecommendController` → `RecommendOrchestrator` → `ExposureLogger` 的来源分类中排除正式导出。对无法证明来源的旧记录统一按旧交付处理。单独的沙箱提交、回执页不复用诊断结果。
+5. **历史与审计。** 保留本次会话内受权历史，服务端 `DiagnosticHistory` 只在隔离部署内存保存脱敏结果，按 scope、操作者、主体、模式、批次分区，最多 64 批、每批 128 KiB、5 分钟，撤权立即拒读，过期、重启、换实例缺失返回不可用。未获 Q3 保留许可时只对合成快照开启。回看重新授权、匹配原冻结版本，不重新推理或访问业务写服务。审计只留时间、操作、脱敏对象引用、批次、模式、结果码和耗时，禁止查询词、候选明细、向量、原始身份和令牌。只允许独立诊断计数、指定访问审计和内存历史。
+
+**反例和停止。** 新增 `DiagnosticIsolationIT`。启动独占 PG、Redis 及实际消息通道，静止后台任务，先对对照请求确认探针能捕获写入，再对成功两次、超时重试、历史回看、撤权、伪造来源、模型缺件、并行压测做前后差。比对业务行与版本、Outbox/Inbox、消息位点、Redis 键值和写命令、正式指标增量，并断言曝光号、归因、行为、交付记录、实验分配、Uplift、预算预占、账本、频控、GD、DCO、影子执行和外部调用 **全部为零**。超时后等在途排空再验，不能只数行。功能关停先拒新 POST、清理会话，保持专用部署的旧入口禁用；不回退到会产生曝光的 GET。
+
+<a id="remaining-28"></a>
+
+### 28　可复核的同批策略对照
+
+**起点。** [RankComparison](../../../recsys-rank/src/main/java/com/recsys/rank/RankComparison.java) 对固定候选比较规则和 ONNX；[RecallDecisionController](../../../recsys-rec-engine/src/main/java/com/recsys/recengine/RecallDecisionController.java) 只比 I2I 与 Swing。扩展时保留两个兼容响应。新增 `DecisionBatch`、`FrozenRankInputs`、`DiagnosticComparisons`，分别由引擎、rank、引擎持有。优先从现有实现提取接受不可变输入的评分函数，避免诊断重写模型公式。
+
+|步骤|固定输入、文件及输出|
+|---|---|
+|1. 建批|`DiagnosticSnapshotReader` 生成随机 batchId，冻结数据集、受权场景、决策 UTC 毫秒、时序种子、用户与物品特征、缺失掩码、已看、策略参数、实验快照、权重、模型/词表/索引版本及随机种子。跨库只用同一清单引用的不可变代。按版本化字段顺序、长度前缀、UTF-8 和原排序计算输入摘要，禁止把 HashMap 迭代顺序当作契约|
+|2. 排序|输入显式候选时跳过召回与粗排并标 `FIXED`。全流程模式从固定召回池去重后只粗排一次，冻结有序 ID、召回分、特征、类目及向量。两侧复制同一输入，只改变白名单中的排序、重排，关闭影子和动态调参。输出 `preRankDigest` 及各侧实际执行证据|
+|3. 召回|`RecallContext` 共享主体、种子、试验词、语料、过滤条件和配额。每侧独立执行指定通道，记录原始路数、去重、截断、耗时及空集原因。以物品号关联，保留最高有限得分，同分物品号升序。不能对不同候选声称是同候选排序差|
+|4. 证据|`RankRouter.rankWithEvidence` 的请求、实际服务、原因语义复用到纯计算适配器。每侧输出输入摘要、实际策略与制品、各阶段耗时和状态，独立标明回退。未加载、输入不全和执行失败不得把规则分冒充模型分。缺少冻结输入的通道标为不可用，不临时重读|
+|5. 发布结果|用 27 的受权结果返回，两侧限时共享同一绝对截止点，不能先后各等一轮。对时限前已完成的另一侧保留结果。超时、容量满、非法返回、缺件、单侧回退或不同批次时禁止计算跨侧差值。权限或清单在途中变化时丢弃整批|
+
+**适配顺序与准入清单。** 先用 v1、onnx、I2I、SWING 证明新旧相同输入的顺序和数值，再按下表接入。每个被启用的算法至少一个可执行正例和一个缺输入反例。未配包或缺正例时清单明确列缺口，不计为已接入。
+
+|代码来源|适配要求|
+|---|---|
+|`RankRouter` 的 deepfm、dcn、mmoe、ple|冻结训练词表、稀疏 ID、五/八维顺序及多头融合参数，实测输出行数、头和有限区间。禁止比较过程中通过全局配置切换 Bean|
+|din、dien、sim|额外冻结最旧到最新的序列、padding、截断与长度，SIM 预筛条件同版。无历史时按模型约定或明示不可比|
+|`RerankRouter` 的 none、diversity、mmr、dpp|只读同批融合结果、类目与向量。比较重排时锁定排序侧，记录实际重排器，缺矩阵或未知策略禁止隐式回退|
+|`RecallChannel` 的 I2I、SWING、U2U、HOT、TAG、COLD|固定近期种子、邻居、热门榜、类目和冷启随机种子。预载只读快照，禁止走线上懒加载写路径|
+|VECTOR、SEMANTIC、LEXICAL|固定空间、词典、查询样例和索引，禁止从输入传地址。向量近似检索按相同索引和参数记录可复现范围|
+|TWO_TOWER、MULTI_INTEREST、GRAPH、GENERATIVE、TIGER|绑定双塔模型、兴趣头、图向量、语义 ID、解码器与 beam 配置，逐项核对数据集、维度和词表。任一版本冲突不得拼装|
+
+**比较判据。** 两侧均实际完成、证据齐全且固定维度相同才可比较。排序校验输入候选集合完整，截断前缺行、重行、非有限分拒绝；差值 `rankA - rankB` 为正表示 B 前移，以 1 起算。召回报交集、A 独有、B 独有、并集和交并比。两边都空时比值为空，一边合法空时比值 0，超时不等于空。例 `A=[7,9,3]`、`B=[9,7,4]`，交集 2、各独有 1、交并比 0.5；若是固定同候选全量排序，因集合改变必须判不可比。不同版本的历史批仅展示自身，不做显著性检验。
+
+**验收与回退。** `DebugDecisionControllerTest`、`RecallDecisionControllerTest` 扩展超时、撤权与版本漂移；新增 `DecisionBatchTest` 断言读取次数、摘要稳定性和并发不串批，逐算法用真实隔离包或测试索引做固定输入回放。受控时钟与种子相同，除批号和耗时外输出应相同。移除单算法准入先停止新批，保留历史的原始实际执行证据；整体退到现有两种隔离 POST，同时维持 27 的禁写边界。
+
+<a id="remaining-29"></a>
+
+### 29　广告和混排的时间、并发与资源预算
+
+**先分调用性质。** 当前 [AdLane](../../../recsys-ad/src/main/java/com/recsys/ad/AdLane.java) 已有每个正用户一个在途限制和 MDC 恢复。[四路召回](../../../recsys-ad/src/main/java/com/recsys/ad/JdbcAdRecallService.java) 每路 1 工作线程、2 排队，同享默认 1000 ms；[旧混排](../../../recsys-rec-engine/src/main/java/com/recsys/recengine/FeedOrchestrator.java) 的 4 线程、0 排队仍在 `join` 等待。需要区分下面三条调用。
+
+|调用与修改位置|允许的并发及失败行为|
+|---|---|
+|`JdbcAdRecallService.recall` 的关键词、语义、定向、热门|四个独立池，按剩余预算提交，按截止点前实际完成的结果合并。空候选、拒绝、下游错和超时分开计数。相同 adId 的来源优先级及最大分规则不改|
+|`feed/FeedDeliveryService.plan` → `AdServingGateway.sandboxFeedCandidates` → `FeedCandidateService`|只在尚未冻结计划、无资金效果的候选阶段并行。先固定 operationId、请求配置和实验参数，满足发起条件才提交，当前线程取自然结果。无自然候选不准备广告。频控不可读、候选超时或拥塞时锁定 `CANDIDATES_UNAVAILABLE`，合法空集为 `NO_ELIGIBLE_ADS`。迟到结果不得修改冻结计划|
+|已冻结的 `prepareSandbox` 以及旧 `FeedOrchestrator.loadAds` → `SearchAdsOrchestrator`|前者逐槽保持原有 `findSandboxPreparation(childId,subject)`、原号幂等、进度和 fence。响应丢失查原交付，未知不能当拒绝或重算。后者可能已经扣费，没有等价的可靠回查，禁止套用纯候选超时。旧池满时提交前降级，已接收调用排空，不新增重试。低延迟试点关闭旧广告扇出，仍保留自然结果，不自动迁移旧计费|
+
+**预算算法。** 在 `AdProperties` 下新增类型化 `recall.lanes` 及 `feed-candidates` 组，启用默认 false。`AdExecutionConfiguration` 按进程和角色装配受管 `AdLane`，进程内与独立投放端使用同样的 `AdDeadline`。请求入站记录单调时钟，预算从排队前开始。对本次请求固定一次配置：
+
+- 令 `D=min(入站剩余截止点,开始+B)`，`C=min(D-合并及响应预留,开始+广告上限)`。每个阶段 `remaining=min(C-now,本阶段上限,父调用剩余)`。非正时拒绝发起，出队、拿连接、发 SQL 和合并前重新计算。自然结果仍受原时限约束，不把整个预算重新给广告或每个下游。准备写的状态推进沿用可靠交接，不能用延迟指标隐藏未决。
+- 例：仅隔离配置 `B=800 ms`、预留 100 ms、广告上限 500 ms、排队上限 40 ms。入站已耗 120 ms 时广告至多余 380 ms；取连接再用 60 ms 后 SQL 至多余 320 ms。`GrpcAdServingGateway` 给候选 stub 显式传递更小的 deadline，`GrpcDeadlineClientInterceptor` 只兜底。`SandboxDeliveryGrpcService` 取 Context 剩余时间，不传跨机器单调时刻；进程内适配器直接传预算。两侧不叠加重试。
+- `AdRepository` 及读 Mapper 仅在可保证时限的专用读连接上执行。用取连接前的非阻塞许可限制排队，按数据源配置硬等待上限，剩余不足或无许可直接放弃该路。取到连接后用短只读事务及 Mapper XML 中的事务局部 `statement_timeout` 限制 PG 执行，复验归还后连接配置。Redis、向量读及网络另设有限 I/O 超时。当前默认 3000 ms 取连接与 800 ms RPC 的组合不能保证上述示例；不具备短超时和连接余量时禁用该配置，不热改共用池。
+
+**容量与取消。** 初始保留四路 1+2、旧混排 4+0，新增纯候选协调池试验值 4+0，线程 core=max、零空闲回收、命名、AbortPolicy。父子分池，不用调用线程兜底。每路所需线程估算为 `ceil(每实例每秒请求 × 路命中比例 × 平均占槽秒 / 目标利用率)`，排队容量不超过 `floor(可持续每秒完成数 × 允许排队秒)` 和内存限额。对每个物理库逐实例求和 `Σ(副本数 × 各路线程 × 每任务最大同时连接) + 自然、旧投放、后台及预留连接 ≤ 库配额`，并单查池上限。例两投放副本、每路同时一连接，四路合计至多 8，需另计协调、主库和分片连接，超额拒绝配置。到达速率另用按部署总量与受权主体限流，匿名只受全局限制，不能让伪造用户绕过。
+
+新增带状态的任务包装，`QUEUED → RUNNING → EXITED`。入队失败或成功移除未开跑任务只释放一次；已开跑任务只在底层退出的 finally 释放用户、池和连接许可。禁止只取消 CompletableFuture 导致排队任务跳过 finally。提交捕获不可变业务上下文和追踪，执行恢复原上下文，不携事务、会话密钥和连接。中断保留中断位。停机先拒新，排空在途和回查未决，再关池。
+
+**验证与回退。** 扩展 `AdLaneTest`、`FeedDeliveryPostgresTest`、`SandboxDeliveryGrpcTest`，新增 `AdDeadlineIT`。在进程内和回环 gRPC 均测慢 SQL、耗尽连接、卡住 Redis、断连、单人热点、全池满、取消前后、准备写成功但丢回复、旧请求迟到及自然失败。按[负载规程](VERIFICATION.md#batch-load)记录每路队列、拒绝、等待、底层退出、在途、连接与尾延迟。纯广告失败不得减少固定自然结果，未入选槽预占为 0，重复准备至多一个效果，停压后无遗留许可和串号。回退先关新候选并行，再排空，不切到旧扣费链路作兜底。
+
+<a id="remaining-31"></a>
+
+### 31　跨实例热点、迟写与缓存故障
+
+**选择。** [已有机制和开关](#feedback-generation)涵盖反馈事务代号、Redis 同槽投影、页内核验和 [CandidateFlights](../../../recsys-rec-engine/src/main/java/com/recsys/recengine/CandidateFlights.java) 单实例合并。首轮保留每实例一次回源，先证明总回源有界。分布式锁需要处理锁过期、接管和网络分区，只有实测多副本回源超预算才另评估。缓存只保存可重算候选，不能承担交付、撤权或计费裁决。
+
+1. **固定范围。** 在 `RecommendOrchestrator.compute` 增加 `CandidateScopeFactory`，用长度前缀编码 scope、来源、独占命名空间、用户、场景、有效条数、冻结实验和配置摘要、实际策略、向量/索引/特征代、反馈策略及 `SeenGeneration.keyPart()`。与 [RecCache.Scope](../../../recsys-rec-engine/src/main/java/com/recsys/recengine/RecCache.java) 的 v3 载荷同查，变更编码换命名空间。验证 `ExperimentService.freeze` 已含的维度，缺少的加入摘要，不重复取“最新”。新路径只覆盖允许缓存的普通、无查询的旧兼容请求，保留解释、策略覆盖、本人和实际执行证据请求的旁路。来源未知、代号倒退或校验失败不读取旧结果。
+2. **读取和合并。** `freeze(g0) → get → 校验页内 ID → 必要时 enter(scope) → leader 二读 → 有界回源 → 交付前核对 → 各自签发`。页内重合的失效也必须进入同一合并流程，避免所有实例同时回源同一失效页。二读不能重用已判失效内容。跟随者等待 `min(coalesce-wait-ms,请求剩余)`，不得取消首请求。等待者和首请求都在曝光、分发及写入之前复核 g0，发现换代放弃原结果，终结本次共享占位，返回可重试的 503，不在同请求无限循环。核对之后才发生的并发点击以新请求读取代号为界，旧填充只能落在原键。
+3. **有界降级。** 保留 128 个计算范围、每范围 32 个等待者、默认 400 ms 上限，新增每实例 `CandidateOriginBudget`，覆盖本路径缓存 miss 和缓存故障旁路。拿不到许可立即 503，禁止旁路压垮 PG。按 29 计算扣除其他负载后的允许并发。未知反馈在 strict 模式拒绝，兼容模式只允许有界无缓存重算并记录原因。未满页、不合法、重复、带曝光号或空候选不存储。活跃五分钟取更短 TTL，保持向下抖动、不续期，禁止全量删键或把旧代续成新代。
+4. **恢复。** PG 触发器和 Redis 投影各自是独立模式，不混合代号。缺元数据、集合基数不符、恢复旧快照或换源时先停新缓存读写，校验来源水位和重放结果，重建使用新纪元和命名空间，所有副本核对同版后再开放。仅凭基数不能识别等量替换，必须独占投影写入者；恢复时逐项对账。撤权、偏好硬过滤及删除水位不得由缓存替代。
+5. **观测。** 在 `recsys.recommend.result.cache.events` 增加固定 reason 区分 leader、跟随、等待超时、换代、来源故障、回源拒绝和写失败。记录每实例峰值、计算次数、读写失败和过滤后满页率，不以用户或键作指标标签。
+
+**确定性用例。** 扩展 `CandidateFlightsTest`、`RecCacheRedisTest`、`RecommendIntegrationTest`、`FeedbackGenerationTest`，新增 `CandidateMultiInstanceIT`。用两台引擎进程共享同一独占 Redis，分别跑直读 PG 与副本模式。每台并行 8 请求，锁存器保证全部到达同一冷键后才释放，在无故障、未换代且未到期的一轮中最多 2 次计算，16 次完整 3 项交付得到 48 个不同曝光号。阻塞旧代写入并提交点击，再从另一实例请求，有替代内容时无重复。重放同事件不升代，删除最后引用只升一次，断库、迟到旧写、回档换纪元、过期风暴和等量换集合各自留证。全看完允许既有兜底，硬屏蔽零漏出。对真实压力另跑[混合负载](VERIFICATION.md#batch-load)。回退先禁新命名空间读写，保留投影，等原 TTL 耗尽且源一致后再开旧路径。
+
+<a id="remaining-32"></a>
+
+### 32　旧作业分批迁入持久运行账
+
+**边界与取舍。** [DagJob.DEPS 和 PIPELINES](../../../recsys-offline/src/main/java/com/recsys/offline/DagJob.java) 的四条预置管线共涉及 13 个节点。第一轮逐一转换这些节点，保留其他作业的显式处置清单。现有 [JobRunService.Work](../../../recsys-offline/src/main/java/com/recsys/offline/JobRunService.java) 已提供计算、分区摘要和同库发布。直接包一层 `OfflineJob.run` 仍可能先清表或覆盖 Redis，租约失效也无法撤回。选用冻结输入、分区不可变输出和运行库内单点发布。
+
+**预置图映射。** 前两项由既有 `dataset-import` 在独占库显式准备，预置图只验证数据，不能自动清场。下表为新步骤名，括号内为直接输入。排序固定按原项目 ID 升序，区间左闭右开，分区边界随计划保存。
+
+|现有任务|新步骤、分区与输出|完成条件和续跑|
+|---|---|---|
+|import-items|CATALOG_CHECK（datasetId），按物品区间读目录|行数、目录版本、摘要匹配。差异停机等待重制数据集，不补写|
+|import-behavior|BEHAVIOR_CHECK（目录），按主体区间核评分和可用时间|外键、截点、总数和来源无洞，保留分片清单|
+|backfill-embedding|ITEM_VECTOR（目录、编码器摘要），物品块生成独立向量片|维度、有限值、覆盖率、模型空间一致，续跑只算缺片，不在线请求远程模型|
+|user-embedding|USER_VECTOR（行为、物品向量、25），整用户分区|只读正权重历史，校验向量范数和缺失用户数|
+|item-cf|ITEM_CF（行为），按用户发出共现片，再按物品归并|跨片先合计分子与支持度，再排序取 TopN，禁止先截断各片|
+|user-cf|USER_CF（行为），按物品发出用户对，再按用户归并|同分固定顺序，校验无自邻居或重复邻居|
+|swing|SWING（行为），整用户对只归一个分区，归并至物品|共享集合基于完整历史，合计权重后截断，与串行真值比对|
+|hot|HOT（行为），按时窗、物品累计后归并|冻结参考时间和衰减，核总量及同分次序|
+|idf|IDF（目录、词典版），按文档分区|文档内词去重，汇总文档频次与全局文档总数后再取对数|
+|build-features|FEATURES（行为、目录、25），按实体及时间块输出|同刻无穿越、五/八维分开，按 47 生成待验代，不改在线指针|
+|gen-samples|SAMPLES（FEATURES、25），按时间块输出 CSV 片|固定负采样种子、全局切分点及块起始状态，按时间合并并验清单|
+|gen-samples-mt|SAMPLES_MT（行为、25），按时间块输出序列片|保留截点前短序列及统计，检查标签关系和填充方向|
+|data-quality|QUALITY（物品向量、用户向量、HOT），按规则组|输出不含原始样本的计数与摘要，33 独立复核。计算成功不自动授权发布|
+
+**其他可达入口。** 将 `OfflineApplication` 的独立分支和 `JobRunner` 可发现的作业做成 `PipelineCatalogTest` 断言。实现时每个名字必须归入以下一种，新增未分类任务预检即拒绝。后续迁移复用相同协议，先跑只读或隔离输出，两次同输入一致才可去掉旧触发。未转换的命令保留原独立入口，界面明确不可调度。
+
+|分类|作业及迁移约束|
+|---|---|
+|已独立管理|`release-audit`、`release-worker` 沿用现有入口，`ad-simulation` 由广告侧命令和租约管理。`run-dag` 是旧编排入口，不作为子作业|
+|冻结数据依赖|`dataset-preflight`、`dataset-import`、`dataset-vectors`、`dataset-features`、`dataset-recall` 作为来源或新代生成适配器；`import-tower`、`import-r9-embeddings`、`import-semantic-id`、`title-dictionary`、`backfill-multimodal` 按制品摘要和 ID 块校验。只能挂载匹配的隔离代，禁止原地导入|
+|样本及模型|`gen-samples-impr`、`objective-samples`、`gen-ad-cvr-samples`、`gen-ad-uplift-samples`、`export-cvr-snapshot` 按授权快照、时间窗和分区留输出引用。`bandit-stats`、`cold-bandit-stats`、`train-ftrl`、`rec-calibrate`、`tune-fusion`、`eval` 按输入摘要、种子及模型版隔离，非可结合的迭代训练只允许从完整状态恢复或整步重算|
+|报表与广告|`ab-report`、`ab-evidence`、`verified-experiment`、`ad-report`、`ad-attribution`、`ad-calibrate`、`ad-delay`、`ad-explore-stats`、`ad-ocpc`、`ad-quality`、`lookalike` 以业务窗、来源和分片为输入，仅登记新报表或模型摘要。`publish-reports` 需独立批准及条件发布|
+|独立所有者保留|`sync-ad-event-log`、`sync-behavior-log`、`sync-item-catalog` 按原位点和目标投影去重，`billing-reconciliation` 按原账本对账。`seed-ads`、`sim-ad-events`、`sim-ad-uplift-data`、`sim-rec-events` 只准手工隔离造数。均不允许被预置依赖自动拉起|
+
+**文件和事务顺序。**
+
+1. 在 `recsys-offline` 新增 `DatasetBuildPlan`、`DatasetBuildWork` 和 `PipelineCatalog`，四个模板对应 `RECALL_BUILD/RANKING_BUILD/FULL_BUILD/QUALITY_CHECK`。复用 `Dag.plan` 展开原目标，替换前置检查，归并步骤单列，拒绝环、重名、未注册作业、任意路径和外部命令。固定 `schemaVersion,pipeline,scope,target,businessWindow,revision,datasetId,cutoff,policySha,inputs,partitionSpec,seed,codeRevision`；窗口和截点以秒计，输入只含摘要引用。`planId` 取原文字节 SHA-256，`inputDigest` 取排除 revision 的规范输入摘要，包含目标和算法配置。预检不投递，登记只供可信 CLI。
+2. 追加 `db/jobs/V004__build_output.sql`，扩展 `jobs_v1.plan.pipeline` CHECK，保留 RELEASE_AUDIT。新增 `jobs_v1.build_output(run_id PK/FK, scope, target, manifest_sha, part_count, rows_count, published_at)`，按 `(scope,target,published_at,run_id)` 索引，通过 `jobs_api_v1` 新只读视图暴露摘要与数目。表列均注释。沿用 `plan` 业务唯一键、每计划唯一运行、每尝试唯一 fence 及 `(run_id,step,part)` 检查点。旧数据不回填伪成功。
+3. `JobRunService` 保留原 `Work` 适配器，给新 Work 额外传入只读的前置分区引用和尝试上下文。每次计算前校验依赖顺序与租约，耗时计算在事务外。新输出只在独占暂存目录按计划、步骤、分区、fence 创建，完成后按实际摘要不可变存放。一个分区检查点只含 `schema,inputSha,partSha,rows,bounds,stateRef?`，不含 PII、原文或路径。单个不超过 64 KiB，图至多 64 步、每步 1～1024 片。上限外先调整分区方案，不截断。需要历史的分区从截止前快照恢复或有序重放，不用最终态补早期特征。
+4. 沿用 180 秒业务租期。隔离试验每 60 秒由独立受管执行器有条件续租，条件含 owner、fence、RUNNING 和数据库未过期时间，失联即停止新分区。单片有硬时限和取消检查，不续租已卡死进程。每片短事务中续租、保存检查点和推进计数，任一步影响行数异常整片回滚。接管升 fence，重验已提交前缀、字节摘要和前置引用，已确认的坏片暂停并新修订，不就地覆盖。旧尝试最多留下无引用暂存片。
+5. 全部片验证后在事务外生成不可变总清单。`publish` 在运行库同一短事务中复查 fence、片数和摘要，插入 build_output、完成尝试和运行，不跨库更新 Redis 或调用发布服务。只有成功运行的清单可交给 33、47。交接按 runId 和摘要去重，响应不明先查同号。垃圾清理排除活动租约、检查点、发布、回滚和保留期内引用，首版只列孤儿清单。
+6. `ReleaseAuditJob`、`JobCommandQueue` 把按 planId 分派抽成白名单解析器，旧计划字节和执行方式不变。`OfflineApplication` 为 `--job=dataset-build` 增加独立非 Web 启动分支，仅装配 `DatasetBuildJob`、`JobRunner` 和运行所需依赖，拒绝同时指定多个 job。`release-worker` 只装配已支持的执行适配器，`OfflineJobHandler` 增加 `recsysDatasetBuild`，XXL 只传已登记摘要。`JobCommandMapper.xml` 领取按执行器支持的管线过滤。先升级所有消费者并排空旧版再开放新命令，DRAIN 和 CONTROL 独立。控制台 `JobPages`、`JobConsoleController`、`ConsoleJobMapper.xml` 同步按管线核权和分页，见[命令协议](CONTRACTS.md#batch-jobs)。旧 CLI 与新入口隔离数据目录，切换后拒绝同目标旧触发。
+
+**恢复与验收。** `RUN` 对同计划复用原运行；`RESUME` 只允许失败或已到期运行，须原 runId 和版本；`CANCEL` 与最终提交争同一行锁，只有先提交者生效。已取消不可续跑，明确重算另增 revision。命令失联先按原号对账，运行中不自动再算。扩展 `JobRunPostgresTest`、`JobConsolePostgresTest`、`OfflineJobHandlerTest`，分别在写片后、检查点后、总清单后、事务提交后掉电，双执行器并发接管，验证只有一条可见发布、无跳片及重复样本。四图各跑串行基准和断点恢复，同版主键、数值、次序、样本摘要一致。切回时先拒新触发、完成或取消在途、只读核对，再允许旧命令读取原目录；保留新账和向前兼容迁移。
+
+<a id="remaining-33"></a>
+
+### 33　规则版本、告警与晋级判据
+
+**现有依据。** [ReleaseQuality](../../../recsys-offline/src/main/java/com/recsys/offline/ReleaseQuality.java) 已覆盖五类来源；[V002](../../../recsys-offline/src/main/resources/db/jobs/V002__quality.sql) 已有报告、当前判定和告警。`release-v1` 的数据集计数、非默认覆盖、索引、成员、实际采用、回退和准时返回门槛保持不变。运行成功与质量通过分别判断，禁止取历史最佳运行代替最新结果。
+
+**扩展步骤。**
+
+1. `ReleaseAuditPlan` 的 schema 1/2 保持原解析和旧键。增加 schema 3 的独立 DTO，绑定 `policy=release-v2`、原字段、必需 `paritySha`、`buildManifestSha`、`extensionSha` 和计划适用策略列表。`scripts/prepare_release_audit.py` 只接受部署方受控摘要。`ReleaseChecks` 通过新只读 Mapper 和受控快照读取来源；`ReleaseAuditWork` 追加 `BUILD/DELETIONS/CALIBRATION` 步骤。`ReleaseQuality` 按版本选择编译期规则；规则名与策略在同 run 内唯一。v3 的规范输入摘要必须追加三份新增摘要和排序后的策略清单，`ReleaseAuditJob`、`ReleaseChecks` 中原来仅对 v2 校验黄金样本的分支同步覆盖 v3，禁止以未知版本跳过对照。旧 `DataQualityJob` 和 `DataQuality` 的分箱、ECE、PSI 计算保留，不将报告文案解析成准入。
+2. 新增检查如下。门槛为隔离测试选择，Q1、Q4 批准前不得据此放量。分母为零不通过必需规则，计数比较沿用整数交叉相乘。没有适用数据的可选算法在固定计划中标明，不得看完结果再删除必需项。
+
+|新增项与影响|计数或公式|隔离判定|
+|---|---|---|
+|BUILD_MATCH / ALL|按 32 总清单预期片数对照同批且摘要正确的片数|MIN 1，缺输入或跨版本阻断全批|
+|FEEDBACK_MATCH / ALL|25 各消费端逐条契约一致数 / 应比数|MIN 1，代理标签混入真值直接拒绝|
+|INCREMENT_COMPLETE / ALL|从上个已确认高水位至本次冻结位点，逐分区核对无洞数 / 应读分区数|MIN 1，位点倒退、未登记新增分区阻断|
+|DELETE_SAFE / ALL|47 删除样例在当代和回切代均不可读数 / 应核样例数|MIN 1，必须带合成删除探针，不用零删除声明通过|
+|MODEL_MATCH、ADOPTION、FALLBACK / 每个准入模型|匹配摘要且探针通过成员 / 预期成员，实际采用及回退各除以请求该策略的有效次数|沿用 ONNX 的 MIN 1、MIN 0.99、MAX 0.01。无对应真实计数时不从 ONNX 外推其他模型|
+|CALIBRATION_SAFE / OBJECTIVES|37 预先约定的必需头中通过保留集检查的数量 / 必需头数|MIN 1，只阻断五目标。报告按头附 n、覆盖、ECE、Brier、AUC 或 MSE，缺段不可声称改善|
+|PSI、各路独有贡献|同分箱的基线与本期分布，或独有数 / 返回数|记录 PSI 原值与既有分级，独有贡献只观察。缺基线明确 UNKNOWN，不能用其他日期自动补齐|
+
+3. 将未归一化的标量、分箱和分组明细放入不可变扩展报告，追加 `db/jobs/V005__quality_detail.sql` 中 `quality_detail(run_id,metric,strategy,group_code,report_sha,sample_count,value,baseline,reason)`，主键前四列并外键指向 quality_metric。与比率不同的 PSI 用独立 `PSI_OBSERVED` 可选计数表示是否完成观测，绝不将大于 1 的 PSI 塞入分子分母。扩展报告及 `quality_report` 绑定同一计划与制品摘要，按运行号授权读取。表和列加注释，视图只公开聚合。`ReleaseQualityMapper.xml` 同事务写报告、指标、明细、更新当前头、追加告警和完成运行。
+4. **判定次序。** 来源异常、计数非法、未来观测为 UNKNOWN，合法零分母 NO_DATA，已到有效期 STALE，其余为 PASSED 或 BREACHED。有效期取业务窗加 900 秒、来源截止、制品有效期和适用特征年龄期限的最小值。以数据库时钟判定，恰好到期即停。强制检查预期规则集合和报告数，ALL 必需项失败关闭基础资格，单策略失败只封该策略。新建待验版本不得借用旧版成功报告。晋级时重新核实策略适用、scope、目标、数据集、版本、摘要、时间和撤销状态。
+5. **告警和处理。** 同 `scope,target,metric,strategy` 按 `(business_window,revision)` 单调更新。相同次序不同摘要拒绝争用，旧报告只留历史。首次异常或到期写一条 OPEN，持续异常只更换证据，后续新鲜通过才写 RECOVER。运行重试和过期扫描共用唯一键。控制台只读展示原因、时间、关联运行和处理建议，不新增外部通知。缺片查 32，特征差异查 47，实际采用下降查 46 成员，校准退化查 37。
+
+**候选与运行证据分开。** 新增 `extensionSha` 指向受控清单，含 `schema,scope,target,buildRunId,datasetId,featureRelease,featureSha,memberSetSha,phase,evidenceRefs,expiresAt`，每份引用另验原文摘要、成员、观测期与计数。`phase=BUILD` 只验证静态产物、特征和删除，能允许隔离探针，不能晋级。`phase=REPLAY` 从已授权独占组的 46 探针取实际合成回放计数，逐成员、逐策略在相同窗口去重汇总，校验采用与回退之和等于请求数，只允许对应的隔离阶段。先用 BUILD 证明申请探针，再用执行号及测量摘要生成新修订的 REPLAY 证明供核验方读取，不要求执行前已有自己的回放结果。两阶段按不同 target 标识分离当前告警；真实运行的原 `ServingSnapshot` 仍按原受权目标单独校验，禁止把预演请求混入线上计数。
+
+**验收与回退。** `ReleaseQualityPostgresTest` 增加阈值相等与相差一条、0/0、未知、全默认、空分区、异常 PSI、窗口到期、并发旧报告覆盖、撤权和缺成员。先失败两轮，再成功、到期、重跑，逐条核 OPEN/RECOVER，不得重开同一事件。调整阈值用新策略修订，停止新计划并保留历史。旧规则缺新增必需证据时维持新版本禁止晋级。

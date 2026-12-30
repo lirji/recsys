@@ -152,3 +152,65 @@
 |管理域与执行方|model_version、feature_definition、feature_set、release_request、release_member、run_view，均按资源、版本和运行号关联|注册记录不可变，发布指针单写并校验旧版本。管理域持久受理与待发命令同事务，执行方同号去重，运行视图按事件版本更新|
 
 **迁移顺序。** 读取现有迁移历史、表大小、锁预算和数据源绑定 → 先加表及兼容读 → 记录旧水位、分批回填、逐分区摘要核对 → 对照新旧读与增量追平 → 封旧写、核验唯一写入者与接流名单 → 小范围切读写 → 过兼容与保留窗口后再评估回收。大索引单独安排构建并核对有效性。历史脚本不改写，启动过程不自动批量迁移。回退保留已受理事实、映射、审计、原号查询和待办消费者；涉及新增不可逆事实时先走业务补偿与数据恢复，不能只换镜像。
+
+<a id="batch-1-contracts"></a>
+
+## 8　第一批剩余工作的接口增量
+
+[实施索引](PLAN.md#batch-1) · [控制台](CONSOLE.md#batch-1-ui)
+
+基线 `90c17fa6`。第 3 节的接口表是最初提议，以下对本批以实际客户端和服务端为准。已有字段、时间单位、JSON 数值类型和状态码保持兼容。新增接口遵循第 2 节，封闭字段列表、禁止重复键、尾随内容、大小写别名和隐式类型转换，敏感响应 `no-store`。错误复用项目错误目录；以下大写结果原因是 DTO 中的业务状态，不另立 HTTP 错误体系。新能力默认关闭。没有写权限时不能通过重放越权。
+
+<a id="batch-debug"></a>
+
+### 27、28　同一网关路径的诊断版本
+
+所有模式均为 `POST /api/debug/decisions`，精确匹配查询串，只接受下表组合。沿用 `recsys.debug.decisions.enabled`，新模式另须 `recsys.debug.decisions.extended`。网关和服务校验路径、方法、鉴权、Content-Type 与流式字节数，包括分块请求。服务只读上限加一字节，对重复或额外参数、无权、过载、输入版本变化分别按 400、403、429、409 处理。依赖不可验证为 503，不能把错误包装成可比空结果。
+
+|查询串|请求|返回|
+|---|---|---|
+|无，已有|JSON 数组，2～100 个安全精度内的唯一正整数候选，保持 `RankComparison.Result`|原有规则与 ONNX 结果。保留旧响应类型|
+|`mode=recall`，已有|必须空正文，保留原 recall 开关，不经过非空 JSON 分支|`{batch,generation,seeds,i2i,swing}` 原样返回|
+|`mode=capabilities`，新增|`{}`|仅返回获准的 `{revision,options}`，options 逐项列出合法组合 `{mode,scene,fixtureRef,ranks,reranks,channels,scenarioRefs}`，不返回未授权对象和物理地址|
+|`mode=compare`，新增|`{revision,mode,scene,fixtureRef,size,candidateIds?,sides}`，示例如下|返回本批证据。单侧业务失败可为 200 且不可比；整批未授权、版本变化或来源不可核验不返回已算片段|
+|`mode=history`，新增|`{batchId}`，规范 UUID|同主体且仍受权的原脱敏响应，失效或不可见 404，禁止重算|
+
+新模式 JSON ≤4096 字节，拒绝压缩、混合编码和任意查询词，旧数组在兼容范围内加同样边界。候选 ID 为正十进制字符串且可安全转 Java long。`size` 为 1～100 的整数，不超过固定候选数；每次最多两侧。推荐和搜索用 `NATURAL` 模式及部署方登记的合成夹具选择场景，不从 URL 带入用户或原词。
+
+```json
+{"revision":"fixture-r3","mode":"RANK","scene":"feed","fixtureRef":"catalog-a","size":3,"candidateIds":["7","9","3"],"sides":[{"rank":"v1","rerank":"none"},{"rank":"onnx","rerank":"none"}]}
+```
+
+- RANK 两侧均为 `{rank,rerank}`，只改其中一个维度。显式候选仅限此模式。RECALL 两侧各 `{channel}`，使用同一组只读输入。NATURAL 单侧 `{rank,rerank}`，ADS 或 FEED 单侧 `{scenarioRef}`，只允许当前 options 中相同 mode、scene、fixtureRef 下明确列出的 scenarioRefs。其余数组在不适用时为空，禁止跨组合拼装。revision 绑定整份清单和受权范围，每次提交重验，变更返回 409 并需重新选择。要求 `observation` 资源分别为 `rank-decision/{subject}`、`recall-decision/{subject}`；NATURAL 两者都要。ADS 增加 `ad-decision/{subject}`，FEED 要求三者。各自需要 view，subject 来自服务端固定配置。未开通该资源不出现在能力清单，试验只配置独占授权。历史沿用创建时各项权限再核。
+- 返回 `{batchId,mode,revision,observedAt,inputDigest,preRankDigest?,sides,comparable,reasons,diff?}`。侧为 `{requested,served,status,reason?,artifact?,inputDigest,stages,items}`，阶段为 `{name,elapsedMs}`。自然项为 `{itemId,position,score?}`，模拟广告为 `{fixtureItemRef,position,simulated:true}`，不含曝光号、点击令牌、用户或可提交的报价。枚举 `OK/EMPTY/FALLBACK/UNAVAILABLE/TIMEOUT/REJECTED/UNSUPPORTED`，未知值按不可比较。单侧永不出 diff。排序差 `[{itemId,positionA,positionB,delta}]`，召回差 `{intersection,onlyA,onlyB,union,jaccard}` 以前四项计数表示。详见 [28](QUALITY.md#remaining-28)。
+
+<a id="batch-jobs"></a>
+
+### 32、33　运行账和质量明细
+
+- 保留 `/api/console` 下 `GET /job-access、/job-plans、/jobs、/job-commands`，可选单值 `pipeline`，缺省仅 RELEASE_AUDIT。增量为 [32 的四个模板](QUALITY.md#remaining-32)，不可传任意作业名。`pipeline/{code}` 的 view 和动作权限分别核验，游标另绑定 pipeline，首批与翻页同样过滤。`GET /jobs/{id}`、`GET /job-commands/{id}` 经同 scope、原 actor（命令）和服务端受权管线集合过滤；不能先用默认管线授权后读取其他管线。现有 `Detail{run,steps,attempts,moreAttempts,metrics}` 不变。
+- 保留 `PUT /job-commands/{uuid}`，JSON ≤4096 字节，严格为 `{action,pipeline,planId,datasetId,window,expectedVersion,runId?}`。两摘要为 64 位小写十六进制，window 为 UTC 整秒 ISO，expectedVersion 为规范十进制字符串。VALIDATE、RUN 传 `"0"` 且无 runId，RUN 要求本人同一计划预检已成功。RESUME、CANCEL 必须带原 runId 和正版本。指纹包含真实 pipeline，数据库中计划与提交内容必须一致。202 表示受理或处理中，命令 SUCCEEDED、运行 SUCCEEDED、质量 PASSED 各自独立。丢失响应按原号 GET，同号异义 409，404 为未核实，PAUSED 不自动重发。
+- 新增 `GET /jobs/{runId}/output`，只对有权运行返回 `{runId,pipeline,planId,manifestSha?,parts,rows?,quality?}`。quality 为 `{policy,asOf,baseReady,blocked,details}`；明细 `{metric,strategy,groupCode,reportSha,n,value?,baseline?,reason?}`。计数为十进制字符串，值须有限，最多 500 条，超限停止返回并记录原因。无质量报告不返回 quality，禁止视作通过。使用只读视图，禁止下载原始分区，旧客户端不请求新接口。未部署新消费者时只允许旧管线。
+
+<a id="batch-registry"></a>
+
+### 46、47　同一目录的两类证据
+
+**保留写契约。** `PUT /api/console/{model|feature}-commands/{uuid}` 不带查询参数，JSON ≤2048 字节，原 `{resourceId,targetVersion,expectedVersion,action,scopeRef,approvalRef,policyRef}` 的 expectedVersion 保持现有非负安全整数。scopeRef 固定 `strategy/target`，policyRef 为原 Proof 摘要，action 使用目录规定的下一阶段或 ROLLBACK、RETIRED。200 返回 `{commandId,command,state,revision}`，revision 为请求版本加一，仅表示登记成功。原主体 GET 同路径回查。旧版关闭 commands 时照常核对。新增能力不允许从页面传执行任务、成员或制品。
+
+**只读扩展。** 新增 `GET /api/console/{models|features}/{id}/versions/{version}/execution`，无查询参数。按部署范围、资源与版本找最新执行，要求对应 registry/view，模型另需 features/view。返回 `{kind,resource,version,digest,revision,executionId,action,state,observedAt,expiresAt,proofSha?,approvalRef,commandId?,recordedRevision?,expectedEpoch,bindingEpoch?,previousBinding?,currentBinding?,qualityRef,replayQualityRef?,reason?,members}`。新增版本和 epoch 传字符串。members 最多 128 条，每条 `{member,phase,state,loadedBundleSha?,featureSha?,matchedCount?,observedAt?,reason?}`，按登记成员稳定返回，缺员标 MISSING，禁止以少数成员推全局生效。执行号与 digest、revision、回执不匹配时重读目录，仍不一致禁操作。无可见执行 404，依赖未知 503，均不证明从未执行。只在显式开启 `recsys.console.registry.runtime-read` 时加载。
+
+**执行关联。** execution 的 revision 始终是发起预演时的目录修订 r，proofSha 为核验后原文摘要。AWAITING_RECORD 必须有 proofSha，且与当前详情 policyRef、proof.revision=r、approvalRef、digest、action、scopeRef 和对应目标一致。登记前目录 revision=r。登记后 recordedRevision=r+1、commandId 及其原回执固定，后续再发起预演时不得用当前 Proof 解释先前命令。仅模型 ACTIVE、ROLLBACK 能推进 bindingEpoch，特征登记不改变它。
+
+对服务端配置为受执行器管理的隔离目标，确认页在提交前重新读取最新 execution，原 PUT 另带单值 `X-Registry-Execution: <executionId>`。网关保留、校验该 UUID 及 2048 字节正文上限。服务端仍逐对象判权。锁内核对 executionId 对应最新有效 AWAITING_RECORD 和全部关联字段，撤销、缺头或版本冲突不得执行。目录变更、原回执和命令关联一次提交。`ml_execution` 上 `(scope,command_id)` 非空唯一，命令重放先查旧回执及执行关联，同号同意图返回原结果，换执行号 409。未受管的旧目标不要求该头。即使两次预演证明字节相同，旧确认也不能推进新执行。关读开关时受管目标只允许回查，不能退回旧写规则。
+
+**内部执行。** `--job=isolated-release --action=VALIDATE|PROBE|STATUS|RECONCILE --intent-sha256=<固定摘要>` 是新增独占进程的参数形状，不能交给通用浏览器作业入口。VALIDATE 无副作用，PROBE 只领取允许的隔离任务，STATUS 不触发执行，RECONCILE 核对同一执行号和实际绑定。目录核验及应用由独立角色执行。成员回执绑定 `scope,executionId,fence,member,bootId,phase,intentSha,measurementSha` 及 [46 的测量字段](BUSINESS.md#remaining-46)，通过受控投影交接，禁止客户端提供自报通过值。
+
+<a id="batch-evidence"></a>
+
+### 48　追踪和事件证据
+
+现有 `GET /api/console/traces/{traceId}/evidence` 不加参数、不改结构。另设 `GET /api/console/traces/{traceId}/event-evidence`，不带正文和查询参数。复用 `ObservationGuard.traceId` 的非零 32 位十六进制格式，返回 `{traceId,rootStartMs,service,fromMs,toMs,state,facts,hypotheses,gaps,evidence}`，毫秒与原响应一致。
+
+- `state=COMPLETE` 时证据为 `{ref,kind,observedAtMs,incidentId?,version?,value?,unit?,severity?,state?}`，kind 仅 TRACE、QPS、ERROR_RATE、RELEASE、INCIDENT。事实和假设均为 `{code,refs}`，引用必须存在且属于同一请求，文本由站内模板生成。跳转原事件重新判权。禁止日志、可执行文本、任意链接及值班者身份。
+- 来源有缺口或矛盾时 `state=INCOMPLETE`，只传允许的 gaps 代码，如 `SIGNAL_GAP/AMBIGUOUS_EVENT/WINDOW_CONFLICT/LIMIT_EXCEEDED`，其余数组为空。原始追踪不可见、撤权和上游失败分别沿用现有 404、403/404、503，不降级为 200 空成功。开关关闭不注册新路由。详见[证据约束](BUSINESS.md#remaining-48)。

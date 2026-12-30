@@ -180,3 +180,104 @@ mvn -B -DuseFilter=true -pl recsys-advertiser,recsys-offline -am test \
 清单及证据按 ModelRegistryController 的 Manifest、Proof 记录反序列化，UTF-8 原文分别产生 digest、policyRef。登记前应按批准目标核对成员清单。所有阶段均须有独立执行方提供的实际证据、当前修订、前序生效摘要、非空样本和零差异。禁止把样例或自报成功当作真实环境的测量。成员必须逐一匹配，不允许重复、漏报、错版或缺少容量、时延与推理确认。部分失败保留上次核对阶段并阻断写入，未增加隐式状态变更。模型引用需与当前有效特征及其顺序、依赖和消费者完全一致。校验与批准分人，批准号后续固定。替换前版时原记录保留为 STANDBY，回切仅接受直接前版和新证据，旧特征仍被引用时不能退役。不回收文件。
 
 服务端 recsys.console.registry.enabled、commands 与前端 registry、registry-writes 均默认关闭。registry 资源按部署及 models、features 整类授权，使用 view、validate、approve、promote、rollback、retire。入口为 /models、/features，命令 PUT 与回执 GET 使用 /api/console/model-commands/{uuid} 或 feature-commands。scopeRef 固定为策略/目标。关闭写开关保留回查。ModelRegistryPostgresTest 与独占 SpiceDB 核验接口和权限，浏览器使用受控 HTTP。没有部署执行器写权限，也没有真实签发端或线上流量验证。
+
+<a id="remaining-46"></a>
+
+## 46　独立执行、成员验证与模型回切
+
+[总计划](PLAN.md#batch-1) · [已有登记与回执](#registry) · [接口与隔离](CONTRACTS.md#batch-registry) · [特征先行](#remaining-47)
+
+**已有约束。** [ModelRegistryController](../../../recsys-console/src/main/java/com/recsys/console/registry/ModelRegistryController.java) 先核验目标阶段的 Proof，再以旧修订加一写目录回执。`CANARY/ACTIVE/ROLLBACK` 已要求成员实际流量证据。`featureDependency` 要求同策略、同目标的有效 ACTIVE 特征。目录命令不能同时作为产生该份 Proof 的起点。保留现有 `ml_version/ml_evidence/ml_command` 的含义与权限，另设**只在独占环境运行**的预演和应用流程，先对隔离候选组执行合成请求，再核验登记，最后才允许隔离读者采用。无真实流量、共享挂载、外部推理或生产部署。
+
+### 责任与状态
+
+|角色及拟改文件|允许的操作|不可执行的操作|
+|---|---|---|
+|部署方离线入口，`recsys-offline` 新增 `IsolatedReleaseJob`、`ReleaseIntent`|由 `OfflineApplication` 的独立非 Web 分支仅装配此作业与所需依赖。按外置固定摘要读取已授权计划、受控包与成员清单；登记或续办同号隔离任务。只给独占运行账号|任意路径、shell、URL、从控制台下发可执行内容、直接改目录状态或签发证明|
+|隔离成员，`recsys-rec-engine` 新增 `IsolatedMemberProbe`，复用 `ServingBundle`、`OnnxRankService`、`ServingBundleProbe`|从部署配置指定目录读取获准摘要，启动独立候选进程或测试实例，实际加载、固定向量推理与受控请求回放，按成员身份追加本机结果|覆盖现用包、由浏览器选实例、向业务链路写曝光、给其他实例签收|
+|核验方，`recsys-console/registry` 新增非 Web 的 `RegistryEvidenceVerifier`、`RegistryRuntimeMapper.java/xml`|对比成员回执、独立的 33 质量证明与批准记录；沿用当前独占核验角色，在范围锁下写入下一阶段 Proof 和执行投影|授予审批权限、伪造缺失成员、替用户晋级|
+|目录和隔离读者，`ModelRegistryController`、`ModelRegistryMapper.xml`、`RegistryCoordinator`|原命令仍只确认目录阶段。协调器在独立受管进程中关联已确认命令，条件更新隔离组合指针。读者一次请求只取同一组合|把目录 200 当实际切换完成、跳过原成员或特征检查|
+
+`ReleaseIntent` 由部署方提供，含 `schema,environment=ISOLATED,executionId,scope,kind,resource,version,revision,strategy,target,action,manifestSha,bundleSha,featureRelease,featureSha,memberSetSha,qualityRef,approvalRef,previousRegistryDigest,previousBinding,expectedEpoch,fixtureSha,limitsSha,expiresAt`。qualityRef 固定 33 的 BUILD 证明，仅供预检。核验方随后在 ml_execution 追加不可变的 replay_quality_ref，关联同一执行产生的 33 REPLAY 证明，不回改意图。特征阶段的回放只核特征读者，不要求尚未绑定的模型命中。固定成员身份、CPU/内存上限、回放次数、时延上限、允许数据源和包目录由部署方清单查出，参数只传摘要。只接受在配置名单中的独占数据库、合成数据集和测试实例，缺失则停止。批准按阶段和时限绑定，验证、目录审批、执行和核验不能由同一权限替代。尚未批准发布的阶段只允许对应级别的合成预检。
+
+1. **PREPARING。** 校验实际输入、原目录修订、上一有效组合、冻结特征、当前删除水位和剩余双版本容量。对模型目录的 `sample/code/parameters/model/vocabulary/evaluation` 六个摘要分别核字节及来源。`manifestSha` 是目录原文，`bundleSha` 是推理包清单，`artifacts.model` 是模型文件，三者分别核对。首个可执行适配器只接受 [ServingBundle](../../../recsys-rank/src/main/java/com/recsys/rank/ServingBundle.java) 支持的 rec-engine、onnx 与五维。八维、其他策略或 37 的专用包须有相应加载器和实测证据，否则明确阻断。
+2. **PROBING。** 成员按 `(executionId,fence,member,phase)` 领取固定任务。装载、核对张量名/维度/输出范围和探针后执行真实隔离请求，保存实际包、模型字节、特征代、顺序、进程启动标识、命中次数、推理差异、错误数、P95/P99、内存峰值和测量区间。静态文件、健康检查或相同宿主重复报到不充当成员。只准备下一合法阶段，不批量跨级。
+3. **AWAITING_RECORD。** 核验方按原 `verifyProof` 约束检查 1～128 个唯一成员恰好齐全，版本一致、样本非空、差异为零且每个限制通过。`Probe.loaded` 继续表示核对过的目录摘要，单列实际 loadedBundleSha 和模型文件摘要。核验方以当前修订、动作、上一目录摘要及批准号生成 Proof，`policyRef` 仍为其 UTF-8 摘要。绑定 `executionId+proofSha`，按[执行关联契约](CONTRACTS.md#batch-registry)在同一事务校验并记下所确认的执行号、命令号和前后修订，记录有效期为所有来源中最早者。登记人在原页面另行确认，校验人与批准人不同。审批撤销、成员变化和超时均废止未用证明。
+4. **RECORDED → APPLYING。** 协调器只接受匹配动作、原修订、执行摘要和审批的已提交命令。VALIDATED、APPROVED、SHADOW、CANARY 只记录本阶段实测完成，不更新默认组合。特征的 ACTIVE、ROLLBACK 只确认待用代的隔离可读性，保持原模型绑定和 epoch 不变。其他非切换阶段包括 RETIRED 在完成对应核验后结束。仅模型 ACTIVE 或 ROLLBACK 在同一注册库短事务中复核锁、当前目录、双方依赖、执行所有权、有效证明及 `expectedEpoch`，条件写入完整新绑定、前版和递增纪元。任何检查失败均保持旧读者，展示“目录已确认，实例未切换”，冻结该目标后续晋级。
+5. **VERIFYING → SUCCEEDED。** 模型切换时，隔离入口在新请求开始时读取一次组合和批准有效性，将请求路由到已预热的匹配组，不能在途中再取最新特征。先只开放验证请求，所有成员证实实际命中后才允许常规隔离请求。若成员丢失、进程重启或摘要漂移，关闭新组接收，进入 `BLOCKED` 或 `UNKNOWN`，回查原执行与实际绑定。没有成功标记前不向其他请求暴露半套组合。
+
+|目录动作|隔离成员必须提供的事实|
+|---|---|
+|VALIDATED、APPROVED|包和特征对照、推理及容量，通过人工分权核验；不能仅重放上阶段过期 Proof|
+|SHADOW|完全相同的合成批请求基线与候选，记录差异、预算和耗时，只返回基线。允许业务排序差异，`mismatches` 统计违反预期契约的差异|
+|CANARY|按批准夹具中的固定分组算法、种子和名单回放，基线与候选各有样本，逐实例记录实际命中和回退。缺任一组不通过|
+|ACTIVE、ROLLBACK|候选组逐成员完成拟切换版本的合成请求，核对实际服务摘要、停止规则和过期时间，再做上述条件切换及切后核对|
+|RETIRED|先做当前契约所需的末次核验，检查活跃、待执行、前版回滚和在途引用均已解除。只停止新引用，保留清单与审计|
+
+### 持久化、异常与回退
+
+在控制台主库追加 `db/registry/V002__isolated_runtime.sql`。下列均为逻辑列，版本及 fence 用非负 bigint，UUID 为执行与命令号，摘要为校验过的 64 位小写十六进制，时刻为 timestamptz。迁移含表列注释、状态 CHECK、外键、只读视图及分权测试。沿用 `pg_advisory_xact_lock` 的范围锁和固定加锁顺序，在短事务内依次锁执行、目录和绑定，不在锁内发网络调用。
+
+|拟增表|主键、唯一性及访问|
+|---|---|
+|`ml_execution`|PK `(scope,execution_id)`，记录 approval_ref、recorded_revision、quality_ref、replay_quality_ref、kind、resource、version、revision、strategy、target、action、intent_sha、expected_epoch、previous_binding、state、owner、fence、lease_until、expires_at、proof_sha、command_id、reason。按 scope/strategy/target 对非终态建部分唯一索引，模型与特征共用。相同意图返回原执行，异义冲突。UNKNOWN 和切后未决继续占位|
+|`ml_member_result`|PK `(scope,execution_id,fence,member,phase)`，外键指执行，含 boot_id、measurement_sha、loaded_bundle_sha、model_sha、feature_sha、sample_count、matched_count、outcome、observed_at。按成员限定追加，重复同文返回原记录，异义阻断，旧 fence 不能参与汇总|
+|`ml_binding` 和 `ml_binding_history`|当前 PK `(scope,strategy,target)`，历史再加 epoch。记录模型、特征、部署配置、向量与反馈版本、组合摘要、前版摘要、执行号、状态、有效期。切换更新须匹配前版、epoch 和状态并检查影响一行；历史同事务追加。只有协调角色能切隔离指针|
+|`ml_execution_event`|PK `(scope,execution_id,seq)`，记录状态变化、fence、原因、证据摘要与时刻。按执行顺序只追加。部署、核验和控制台账号均无删除权|
+
+- 任务每次领取递增 fence，隔离初值租约 60 秒、20 秒续约，按数据库时钟更新，续约失败不再推进。读取独立质量来源后只在注册库内提交已核验、可撤销、短期有效的证据；来源不可达、版本变化、过期或撤销优先禁止新访问。执行器无控制台写凭据，仅通过受限视图和固定登记、认领动作访问自己范围的任务。目录角色仅获得受限关联函数执行权，函数在同一事务核对本次 ml_command、执行号、证明、修订和范围后填入 recorded_revision 与 command_id，不授权改写成员、证明或绑定。停机先禁领取，查询在途与旧尝试，不盲重发。
+- **回查次序。** 先查 executionId、原命令和绑定 epoch，再读取成员结果。目录尚未确认的失败可作废证据、释放隔离组。目录已确认但绑定未变时保持旧组，按原号续办或以新回滚命令恢复目录。绑定已变而回执丢失不再加一次 epoch。新组实际失败时立即停发；独立批准的回切只接受历史直接前版、当前有效的模型及特征证据和最新墓碑。使用新执行号、更高 epoch 和新回执。若前版已过期、被撤销或无前版，停用试点，不强制恢复。未决占位移交给回切须在同一锁内封存原执行并关联补偿号。
+- **测试。** 扩展 `ModelRegistryPostgresTest`、`ServingBundleTest`，新增 `IsolatedReleaseIT`。两个独立 JVM、独占 PG/Redis，覆盖同版重复提交、同修订同证明重新预演后提交旧执行号、并发不同目标、部分成员未加载、换包、旧进程迟交、审批撤销、核验后过期、目录提交后断电、切换后丢应答、回切和冷启动。每步断言唯一绑定、实际命中组合、原号对账与无业务流量。停用执行器不关闭原查询。没有独立成员和真实推理记录不得将目录推进算作发布成功。
+
+<a id="remaining-47"></a>
+
+## 47　特征自动回填、相容性与新旧代切换
+
+**设计起点。** [FeatureSchema](../../../recsys-common/src/main/java/com/recsys/common/feature/FeatureSchema.java) 已限定五维 BASIC 与八维 EXTENDED 的字段顺序、依赖和容差。[FeatureParityJob](../../../recsys-offline/src/main/java/com/recsys/offline/FeatureParityJob.java) 已按决策时刻逐字段核验。[FeaturePublisher.publish](../../../recsys-offline/src/main/java/com/recsys/offline/FeaturePublisher.java) 同时写清单和 Redis 指针，`RedisFeatureService.bindRelease` 在配置注入时绑定前缀。写成功不会使运行实例自动换代。新流程拆开“生成待验代”和“读者切换”，旧命令保留。
+
+### 从定义到可读代
+
+1. **登记定义。** 新增 `FeatureBuildSpec`，从受控计划读取 `scope,datasetId,definitionSha,calculationSha,feedbackPolicy,cutoffMs,baseRelease?,fromOffsets,toOffsets,deleteWatermark,consumerPins,partitionSpec,mode`。以 `(scope,featureId,version)` 固定 owner、字段与消费者。依赖拓扑用于计算，输出仍按声明顺序装配。拒绝缺列、环、重复依赖、非法 fallback、无单位时长及敏感级别超授权。读写账户分开。目录 `artifacts.generation` 绑定已生成的清单摘要，必须**先完成隔离构建，才登记不可变目录版本**；建前使用定义摘要，不伪造预知的生成摘要。
+2. **自动执行。** 在 32 的 `FEATURES` 步骤接 `FeatureBackfillWork`，手工和 XXL 只认同一已登记计划，禁止再加扫描定时器。按源分区冻结位点，增量范围定义为 `[previousNextOffset,newNextOffset)`，第一代全量。从输入端按实体归并交互、窗口、删除和订正，稳定排序，重复号同文一次，异义或位点缺洞阻断。只更新受影响的实体和依赖闭包，先从已核对的基代复制未变片，再替换受影响片；有全局归一化、词频或共现依赖时重算整个相关集合。基代不完整、修订早于可恢复窗口时要求新全量计划，禁止混用其他代键。
+3. **时间与删除。** 每个实体按 `fieldCode,eventMs,revision` 唯一，`0 ≤ eventMs ≤ availableMs ≤ decisionMs`。先应用截至决策时点的删除上界，排除 `eventMs ≤ tombstoneMs`，再取最大 (eventMs,revision)。任一条件 `decision-event ≥ window` 或 `decision-available ≥ ttl` 时按缺失处理，不向前找更旧值。缺失掩码与 fallback 同存，合法零值保留。在线另查**当前**撤销与删除上界，优先于历史回放。仅有删除后的合法新数据和授权才能恢复。分片缺水位、墓碑不可读或落后时不对外提供该实体。
+4. **物化。** 在 `db/jobs/V006__feature_generation.sql` 增加 `feature_generation(scope,generation,run_id,definition_sha,base_release,cutoff_ms,offsets_sha,delete_watermark,manifest_sha,state,expires_at)`，主键前两列，run_id 外键，索引 (scope,run_id,state)，每次物化用新 UUID。由独立受限投影消费 32 的成功输出，按 runId、步骤和清单摘要幂等领取，失败尝试不可复用同一代。权威删除表由来源方维护，隔离测试另建仅含合成实体引用的 `feature_delete_head(scope,entity,entity_ref,deleted_through_ms,source_revision)`，前三列唯一，按更高修订单调推进。投影经受控只读接口传递，在线不得直读作业底表。表列写注释，读写 SQL 入对应 Mapper XML。
+5. **先封存再对照。** `DatasetFeaturesJob`、`FeaturePublisher` 新增 stage 模式，按 128 个键一批写独占 `rec:{scope}:{generation}:` 前缀，核验批次、占位、过期时间、行数和摘要。复用当前 v2/v3/v4 清单格式和 `FeatureRelease.checkedPrefix`，掩码、删除位点及定义在额外同代清单中绑定，旧读者不能消费依赖新语义的代。只写新清单，不更新 `rec:{scope}:active`。数据七天、清单提前一小时到期沿用现状，剩余寿命必须覆盖拟用窗口和回退窗口。Redis 写成但运行账未确认时按冻结摘要复验，只认一个成功代。失效代靠 TTL 回收，不清全库。多键脚本仅限当前独占单机 Redis。
+6. **对照与审批。** 生命周期仍为 REGISTERED → BACKFILLED → COMPARED → APPROVED → ACTIVE。先核 `FeaturePublisher.verify` 全量键值和 32 片引用，再用 [巡检 v2 黄金样本](QUALITY.md#golden) 与 33 新规则双查。对照读取必须来自新代在线装配结果，不可将离线期望复制给 online。保存样本数、各列缺失差、值差、删除差、延迟与清单摘要。非空、整数精确、浮点绝对差不超过声明容差，全部通过才可提交下一阶段证据。
+
+### 消费者矩阵与回切
+
+|变化|准入结论|
+|---|---|
+|相同定义、同顺序，仅数据重算|仍须新代、完整对照、消费者逐个确认和审批。旧模型引用固定旧摘要，须登记引用新特征的新模型版本，即便权重未变|
+|五维到八维、交换列、维度或类型变化|旧消费者拒绝直接切换。新模型包和加载器显式声明完全相同的顺序；八维不可截成五维，五维不可补零成八维|
+|缺省值、窗口、时区、计算版本、依赖或敏感等级变化|重算全部受影响闭包，重做训练对照、权限复核与质量检查。缺任一消费者阻断|
+|删除、撤权或来源水位回退|所有代即时受限，不能靠旧版本绕过。重建并核实删除覆盖后再试|
+
+**切换次序。** 复用 46 的执行、核验和回执。特征的 ACTIVE 先代表新代已备妥且通过隔离读取，**不单独替换现有模型读者**。原模型与特征绑定保留到完整切换，若旧组合不再有独立使用许可则暂停试点。原组使用切换前冻结的独立许可和组合版本，不依赖新目录阶段覆盖后的 Proof。每次请求仍核验撤销、期限和删除水位。模型校验时须引用该 ACTIVE 特征及完全匹配的 schema、strategy、target 和消费者。新成员进程启动时固定 `recsys.feature.release`、向量、反馈和模型，核对实际 `RedisFeatureService`、`FeatureAssembler` 输出，再由 46 一次更换组合。原 Redis 指针仅由旧模式管理，新旧部署不共用可写命名空间。新请求与在途请求分别按新旧绑定完成，31 同时换缓存命名空间。
+
+**回切与测试。** 先停新组，若前版特征不同，先按原目录规则复核 STANDBY 的直接前代并以新的特征 ROLLBACK 回执恢复其 ACTIVE，再生成对应模型的独立 ROLLBACK 证明并切完整组合。任一步失败停止切换；无模型回执前不混读。增加“特征已登记 ACTIVE 但模型探针失败”和“特征回切成功但模型回切回执丢失”测试，断言只有已确认的模型切换能递增组合 epoch，未决时仍读获准的原组合或停用，先查指针再续办。相同特征时只回切模型。`referenced` 之外再检查在途和回切引用，未经清理批准只列待回收。扩展 `FeatureParityJobTest`、`DatasetFeaturesPostgresTest`、`FeatureReadRedisTest`、`ModelRegistryPostgresTest`；新增 `FeatureGenerationIT`，断点重放与全量逐列相同，时刻恰好到期、同刻修订、迟到墓碑、缺片、掩码错、读者重启、旧代过期、回滚后删除对象复活均有反例。验收要求旧代未被覆盖、错误代进入服务次数为零、跨两实例无模型与特征错配。
+
+<a id="remaining-48"></a>
+
+## 48　把同期事件加入诊断证据
+
+**范围。** [现有同期核对](CONSOLE.md#trace-evidence)由 [DiagnosticAssistantController](../../../recsys-console/src/main/java/com/recsys/console/observation/DiagnosticAssistantController.java) 验证完整单服务追踪、两组指标和发布基线。剩余工作是把受权事件与同一窗口关联。首版使用站内固定模板和结构化摘要；不新增问答输入、公共诊断查询、日志检索、自动处置、外部模型及真实采样。
+
+### 取证顺序
+
+1. [原 GET](CONTRACTS.md#batch-evidence) 保持返回结构。新查询建立独立请求上下文。`TraceController.read` 使用原 `observation/traces/view`，须为同一 scope 的未过期追踪。沿用 `singleService` 的别名映射：engine、recsys-rec-engine、recommendation 归 recommendation，ads、recsys-ad-serving 归 ads，辅助节点不单独决定服务。单根、无环、父节点齐全，跨两个受管服务拒绝自动归属。
+2. 在 `ObservationSettings` 增加受控 `evidenceChecks`，按部署和服务映射已登记 `checks` 的子集。检查键与服务必须明确一一归属，通用 `latency` 或 `data-quality` 无法证明服务时不关联。禁止从 URL、事件正文或相近时间反推权限。未绑定、未获准或映射冲突时不自动扩大范围。仍要求 ADMIN、两项 metric/view 和每个所需 `incident/{checkKey}/view`，无权和未授权引用返回不可见，不泄露命中数。
+3. `EvidencePolicy` 固定 `t=trace.rootStartMs`，`s=t-900000`。依次复用 `MetricSeriesController` 的 qps 和 errorRate，要求 `s+i×15000` 共 61 点齐全、覆盖率 1、各时刻 qps 为正、错误率在 [0,1]。发布来源 `obs_feed` 有效，`obs_release` 在 s 之前恰有一个最近版本且闭区间 [s,t] 无发布。保留原查询的两端采样约定，事件关联使用 `[s,t)`，t 之后的信息不能成为事前证据。
+4. `ObservationMapper.java/xml` 新增受限的 `evidenceSignals` 和 `evidenceEvents`，在同一短只读快照按 scope、授权键和时间窗批量查 `obs_signal`、`obs_incident`、`obs_timeline`。`IncidentCollector` 每分钟最多一个时隙，校验窗口内所有完整分钟均有观测，重复或缺洞不视为正常。只以窗口内 WARN/FAIL 信号关联 `opened_at ≤ at_ms` 且在该时刻尚未 RESOLVE 的唯一事件，状态从时间线还原，不以当前已处理状态反推。多条同刻动作按 seq 决胜；无唯一归属不猜。跨窗存续事件只展示窗口内有证据的观测，不把 `last_seen_at` 当作连续故障。查询上限 32 键、每键最多 16 个分钟槽、最多 20 条事件，读第 21 条判证据超限，禁止静默截断后结论。核对执行计划后按需追加 `db/observation/V002__evidence_index.sql` 中的 `(scope,check_key,opened_at,incident_id)` 与 `(scope,incident_id,at_ms,seq)` 索引，已有等价索引复用。
+5. `DiagnosticAssistantService` 比对取证前后 trace、授权、基线、事件版本、信号集合与时间线摘要。远程读取不持 DB 锁。失效立即丢弃本次全部证据。限制总预算和每源读取次数，隔离初值总计 5 秒，每个外部只读调用至多 1 秒且不能越过总截止，沿用 `BoundedSource` 大小和主机白名单。超时不重试、不返回上次数据。仅保留原受权取证审计，禁止访问日志内容、值班人信息、命令接口或重采样。
+
+### 事实与结论的边界
+
+|证据|允许输出|必须拒绝的推断|
+|---|---|---|
+|T1 追踪、M1 QPS、M2 错误率、R1 发布|各自时间、值、单位和范围。两个峰值分别标时刻，重复峰值取最早|不暗示两个峰值同时发生，R1 不能证明实际命中模型|
+|I1…In 事件|仅给原受权事件编号、受控类别、当时严重度、窗口内首次及末次观测和时间线状态。按首次观测、事件号稳定排序，摘要由代码表生成|同服务同期只说明时间重叠，不是该请求的因果证据。不得用文本中的指令生成调用|
+|模板假设|仅在所有来源完整，存在服务相关异常且同期有非零错误率时，列出“可复查同期服务异常”，引用 T1、M2 和对应 I；没有事件且覆盖齐全时显示“此窗口未观察到关联异常”|不能推出服务健康、ONNX 未就绪为根因或实验有收益。没有逐实例直接证据就不显示此类事实|
+|缺段、无流量、时钟异常、窗口内发布、来源矛盾或缺失|仅返回受控缺口码或原有不可用错误，不生成假设。不以数值可信度代替完整性|权限失败时连部分事实、受限资源存在性与数量都不显示|
+
+**测试与关闭。** 扩展 `ObservationPostgresTest` 及 `console/e2e-extensions/trace-cache.spec.ts`，增加 `DiagnosticEventEvidenceTest` 与 HTTP 夹具。固定 61 点，分别在 s、t−1、t 注入事件，测窗口内解决、窗口后更名、同秒发布、重复根、恶意字符串、跨组织同号、缺一槽、迟到 403、重查时更版、超限与依赖超时。受限读、业务写、外网请求均为 0，每条事实能按原权限回查。关闭事件开关回到原指标核对；再关助手只保留追踪时间线。Q3、Q8 未批准时只做合成诊断，不启用采集。

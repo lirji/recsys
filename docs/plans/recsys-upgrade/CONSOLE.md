@@ -148,3 +148,47 @@ main.tsx / AuthProvider / GlobalUserProvider / BrowserRouter
 ### 19、48 同期证据核对
 
 服务端同时启用 recsys.console.observation 下的 traces、series、assistant，前端同时启用 traces、trace-assistant、series、trace-evidence 才显示核对入口。GET /api/console/traces/{traceId}/evidence 不接受查询参数。仅支持受管服务别名对应单一服务的完整树，使用根调用开始前十五分钟的 61 个采样点。两项指标均需授权，缺测、无流量、基线缺失或窗口内发布时均不返回事实。再次读取追踪和发布基线以核对授权与一致性。M1 和 M2 是各自峰值，R1 是窗口前最后一条发布记录，无法证明实际实例命中。隔离测试使用本机 HTTP 夹具、PostgreSQL 和 Redis，未连接共享采样源或外部模型。
+
+<a id="batch-1-ui"></a>
+
+## 第一批剩余设计 · 现有页面增量
+
+[执行顺序](PLAN.md#batch-1) · [决策比较](DECISIONS.md#batch-1-choices) · [精确接口](CONTRACTS.md#batch-1-contracts)
+
+### 目标与组件
+
+只在现有页面解决四个判断：统计分母是否可信、两次计算能否比较、运行和目录命令是否真正生效、诊断能否回到有权证据。25、29、31、37 的训练、并发、缓存和校准不增独立菜单或后台控制权限。沿用 [设计规范](../../../DESIGN.md)、[令牌](../../../console/src/theme/tokens.ts)、Ant Design、懒加载路由、ScopedPanel 和现有 QueryClient。以下相对 `console/src`，加号表示拟增文件，其余修改已有组件。
+
+```text
+router.tsx + api/nav.ts + config/features.ts
+├─ pages/experiment/BucketBoard、pages/reports/ReportViewer
+│  └─ components/experiment/ReportBasis → ExperimentContext、+VisibleBasis
+├─ pages/online/StrategyLab、RecallLab、RecommendConsole、SearchConsole、SearchAdsConsole、FeedConsole
+│  └─ ScopedPanel → components/debug/+DecisionPanel
+│     ├─ ServingEvidence、RecallEvidence、ResultDiff
+│     └─ +DecisionHistory（只复用 HistoryDrawer 的展示，不复用旧命令）
+├─ pages/project/OpsConsole → components/jobs/JobCenter → JobParts、CommandReceipt
+│  └─ JobDetail → +OutputEvidence、Gate
+├─ pages/ml/Registry → ScopedPanel → +ExecutionEvidence、原阶段确认与回执
+└─ Observability → components/observability/TraceTimeline
+   └─ AssistantPanel → TraceEvidence → +EventEvidence
+```
+
+### 路由、流程与状态
+
+|入口及依赖|用户操作与可见内容|异常、清除与返回|
+|---|---|---|
+|26　`/bucket-board`、`/reports/ab-report?file=…`|`components/experiment/abReport.ts` 解析 [26](QUALITY.md#remaining-26) 的全批来源、成熟度、分母和点击计数，`VisibleBasis` 在原始/CUPED 切换旁独立展示。只走已授权 `ExperimentReportBinding.generateEvidence` 生成的 `ab-report-bound-*` 与当前文件上下文。未绑定的 `ab-evidence-*` 仍为离线诊断|既有报表角色不扩权，生效配置仍限 ADMIN。未成熟或分母空显示“暂不可计算”及原因，不能把空串转成 0。缺证据不渲染显著性、赢家及调整结论。改文件清除派生数据与旧筛选，不加入历史文件强制字段|
+|27、28　`/strategy-lab`、`/recall-lab`|现有 `VITE_DEBUG_DECISIONS_ENABLED=true` 及 `recall-decision` 路径保留。隔离入口在路由、导航和组件同步限 ADMIN。新增 `decision-extensions` 时读取 [能力清单](CONTRACTS.md#batch-debug)，按同一获准组合选择模式、夹具和两侧策略或场景编号，再主动对比。按批次先列“请求 / 实际 / 原因”，再列差异|单侧不可用时仅保留另一侧，未对比、合法空、超时、回退分开显示。改变选择立即使旧结果失效。回看按批号重查，404 显示“历史已不可用”。不在 URL、localStorage 保存输入和结果|
+|27　`/recommend`、`/search`、`/search-ads`、`/feed`|在专用隔离构建启用 decision-extensions 后切至 DecisionPanel，分别使用 NATURAL、NATURAL、ADS、FEED。选择合成夹具，展示限定的单次结果和模拟范围，不提供自然互动、广告操作、回传、实验或重发入口|禁挂载旧页面查询及 `NaturalActions/AdActions`，刷新、撤权、关闭开关、深链、打开历史、错误和浏览器后退均不能触发旧 GET 或行为写。原独立沙箱页面不改动|
+|32、33　`/ops → /ops/runs/:runId`，`job-runs`，命令另需 `job-commands`|新增 `job-builds` 后选已获权管线、窗口和状态，页签分别显示命令、运行、质量。确认框按管线说明将读取的快照、影响、分区和续跑起点。详情显示 [输出](CONTRACTS.md#batch-jobs)、尝试、阈值、观察时间和过期时刻。`/diagnosis` 的 Readiness 只反映实例就绪|失联仅按原号回查。取消和续办各用新号并绑定原运行版本。质量过期、无数据、异常、未适用分开，时间到立即停用通过提示并重查。保留管线、非敏感筛选、游标链与返回焦点，过期回首批|
+|47、46　`/features`、`/models` → `/:id/versions/:version`，`registry`|先查特征代、消费者和对照，再查模型成员。新增 `registry-runtime` 时在详情分列目录回执、执行阶段、实际绑定和每个成员命中。`registry-writes` 仍只允许原阶段命令，确认框列目标、前版、批准号、影响消费者和回切组合。受管目标冻结 executionId、proofSha 和 revision，提交前比对最新执行与目录，重做预演或修订变化使原确认作废。按契约带执行关联头|部分成员缺失、执行未知、审批失效、确认过程中版本变化时禁晋级。AWAITING_RECORD 只可确认匹配的下一阶段，不能以未切换为由阻止必需的阶段确认。ACTIVE 目录回执不显示“部署完成”。未配置执行器时明确“仅目录核对”|
+|48　`/observability` 请求详情 → TraceTimeline → AssistantPanel|保留原单次诊断和同期指标入口。另需 `traces,trace-assistant,series,trace-evidence,incidents,trace-events`。主动核对[事件证据](CONTRACTS.md#batch-evidence)，显示事实、窗口、编号、待验证假设和缺口。受权事件从原 `/alerts` 详情机制回查|缺一引用不出结论，撤权清空证据和关联入口，关闭抽屉取消请求。未观察到事件和采样不完整分别显示。禁自动拉日志、提交事件动作、生成自由链接或发送推理请求|
+
+### 开发顺序和验收
+
+1. 先给 `api/contract.ts` 的既有校验函数补调用用例；新增 `api/decisions.ts`，修改 `api/jobs.ts`、`api/registry.ts`、`api/traces.ts`，覆盖新增 DTO、字段类型、次序、范围、未知枚举和跨版本响应。`ServingEvidence` 当前直接 POST，统一迁入诊断适配器。维持 `api/registry.ts` 的 200 与 revision 加一检查，不能按通用 202 解析。`api/jobs.ts` 的 plan、validateJobIntent、`api/versionCommands.ts` 及 `components/jobs/jobPresentation.ts` 同步白名单，移除固定“发布巡检”说明。新增构建开关由 `VITE_CONSOLE_FEATURES` 逐项打开，`decision-extensions` 本身强制六页隔离，不依赖其他开关组合来避免误发。
+2. `ScopedPanel` 传身份快照；查询键包含身份、业务域、管线或模式、资源版本、批次/执行号。诊断与证据使用 `enabled:false, retry:false, gcTime:0`，仅显式操作请求，禁止自动刷新或在窗口重新聚焦时回放。每次开始先撤销旧 AbortSignal、清空旧展示，新响应须匹配身份 epoch 和提交序号。换号、切组织、退出或撤权时清空缓存、抽屉、选择与草稿。401/403/404 按来源分别清理敏感数据，已提交命令 404 仍保留同身份下的待核对编号。
+3. 先做只读页及角色过滤，再接旧命令确认与 `useVersionReceipt`。状态为“待确认 → 提交中 → 已受理或已完成”，不明时只允许核对。409 重新读版本后另行确认，停写仍可查旧号。对照执行记录的原修订和登记后修订，特征登记不显示组合切换，只有模型已验证且绑定纪元相符才显示实际命中。目录原回执沿用 `api/registry.ts`，不复用不兼容的作业状态机。执行查询与目录分离，禁页面发执行器指令。关闭新能力依次停新提交、核对在途、撤展示；隔离构建先保留原只读 POST 或显示停用，绝不在运行时切回旧业务请求。
+4. 在 `console/e2e-extensions` 的 `fixture.ts` 默认拒绝未声明请求。扩展 `experiment.spec.ts`、`recall.spec.ts`、`jobs.spec.ts`、`registry.spec.ts`、`trace-cache.spec.ts`、`observability.spec.ts` 和新 `decision-isolation.spec.ts`。分别构建原版、已有隔离模式和本批扩展，校验无权深链、重复提交、回退、跨身份迟到、过期和停用。浏览器拦截计数、实际网关授权、后端真实数据副作用分别留证。
+5. 实施时每一轮 UI 变更按 `frontend-design` 运行令牌、渲染截图及修正复验。390 下单列显示完整原因，767/768 和 991/992 检查断点，1440 核对双侧表格。长 ID 可换行、跨侧列头可辨、状态不只靠颜色、键盘可聚焦、弹窗结束焦点回原控件、页面无横向溢出。保留构建与性能预算，新增大面板延迟加载。验收见[分组清单](VERIFICATION.md#batch-1-checks)。

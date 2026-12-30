@@ -215,3 +215,39 @@ python3 scripts/check_local_search.py summary recsys-rec-engine/target/local-sea
 默认仍为上面的单机模式。独占演练库应用 recsys-rec-engine 的 db/personal-images/V001__temporary.sql，所有实例采用相同范围、清单与有效期后可单独打开 recsys.personal.images.shared。主源只记录作用域内主体和会话引用、命令、随机检索号、样板摘要及过期时间。按数据库时钟和部署范围限额核验，跨实例按样板重新计算，向量立即清零。每次候选读取及交付前复查。回收把样板和版本摘要清空，十分钟后清除墓碑。断库拒绝请求，不降级回本机。关闭前先停止新增、清空在途并核对墓碑留存到期。样板元数据可能进入数据库日志及备份，仅限可整体销毁的独占环境。未准入真实图片或跨地域复制。
 
 PersonalDeliveryPostgresTest 使用两个服务对象、同一真实 PostgreSQL，验证跨实例读取、先删后到、检索中删除、到期和撤权。尚未验证跨宿主网络故障与正式清理时限。
+
+<a id="remaining-37"></a>
+
+## 37　完播校准退化的修复设计
+
+[第一批顺序](PLAN.md#batch-1) · [原实验和复现命令](#objectives) · [质量规则](QUALITY.md#remaining-33)
+
+**问题和目标。** `90c17fa6` 的 [训练器](../../../recsys-offline/train/train_objectives.py) 对五列共同拟合斜率、截距，并将拟合结果全部写入模型。已观察到隔离完播 ECE 由约 0.038 升至 0.109。这里的 600 条留出是总行数，只有实测播放且有时长的子集能算完播。小样本、分布变化、极端分箱、标签或实现错误需要分开检验。目标是可复算、能拒绝退化制品；不以改权重掩盖校准误差，不以合成样本宣称业务收益。
+
+### 数据与实验顺序
+
+1. **冻结基准。** 用 `scripts/check_local_objectives.py` 的种子 327 复现旧版，归档代码、依赖版本、五维顺序、三个输入摘要、各分区时间边界、剔除数、各头有效样本和正负数。锁定 `train/calibrate/test=1200/600/600` 的原夹具仅作回归。先比对 [ObjectiveSamplesJob](../../../recsys-offline/src/main/java/com/recsys/offline/ObjectiveSamplesJob.java) 与 Python 掩码，确认同号重投、重叠区间、未点击、未测收藏、未知时长、恰好完播、跨窗都按原定义处理。逐头复算未校准 logits、分箱、校准参数和温度，先定位标签、数值或样本分布差异。
+2. **增加内部选型窗。** 旧 `Row` 不含曝光时刻，不能按文件行号假定时间有序。新增样本 schema 2，在 `Targets` 加 `fitUntil`，满足 `start < trainUntil < fitUntil < calibrateUntil < end`。由 Java 按可见时刻划入 `train/calibration_fit/calibration_select/test`，归因结束恰好在边界可留，跨界行剔除，分别留计数。样本不导出用户号。原 600 校准区间按时间前后各半作为隔离初值，真实行数按有效掩码另计。旧 schema 1 仍走原拟合，只做历史复现。
+3. **先定规则再开留出。** 新增独立合成复核集，由试验计划预先固定新种子、窗口、预期退化样例和评估策略摘要。曾读过的 327 留出仅作回归。训练只读 train，选型函数只能接收 fit 和 select 的固定 logits、标签及掩码，不传 test。冻结每头所选参数、选择理由和摘要，再运行独立评估。评估不通过仅阻止候选发布；不得在同一留出上挑第二名、逐头换回再宣称通过。修改规则须另开新试验和未使用的留出集。
+
+### 候选方法与判据
+
+保持现有 MMoE 专家、门控、损失掩码、随机种子、训练轮数和权重 [0.45,0.25,0.15,0.15]。先冻结网络，按头选择 `sigmoid(a*z+b)`，`z` 为原始 logit。单调正斜率方便验证排序及导出。分段等距回归在少量有效完播样本上可能产生大片并列，首轮不采用。
+
+|方法|拟合和选择|
+|---|---|
+|IDENTITY|固定 `a=1,b=0`，是每头必跑的基准和选型失败时的保守选择|
+|TEMPERATURE|`b=0`，拟合 `a=1/T`，限制到 [0.25,4]。仅调整置信程度|
+|AFFINE|按头拟合 `a∈[0.25,4], b∈[-4,4]`，复用 v1 的优化器初值、100 步与 0.025 学习率，加入 `0.005*((a-1)²+b²)` 惩罚。v1 联合拟合作为单独对照保留|
+
+- 为便于复跑，二元头拟合最小化带掩码的平均 BCE，温度使用与 AFFINE 相同的斜率惩罚与优化设置。`watched` 为连续比例，本轮固定恒等，比较 MSE/MAE，禁用分类 AUC 结论。`completed` 仅在 `play=1` 且时长可核实时参与；`favorite` 与 `play` 都以点击为条件。二元头 fit、select 各至少 30 个有效标签且每类至少 5 个才拟合新参数，否则保留恒等并标 `INSUFFICIENT`。这些是合成测试门槛，不替代 Q4。
+- 对同一有效样本计算 `Brier=mean((p-y)²)`；ECE 用原 10 个等宽箱、左闭右开、1 归最后箱，`Σ |Σ箱内(p-y)| / n`。同时记录每箱 n、均值和真实比例。无标签返回 n=0 和空指标，单类 AUC 为空。组内覆盖率分母为该组总行数，跨组不相加。保留 all、cold/warm、SHORT/MID/LONG/UNKNOWN，另记录每个条件头有效分母。
+- 选型窗内，候选 ECE、Brier 均不得劣于恒等，且至少一项严格改善。符合者按 Brier、ECE、参数数目从小到大排序，数值差 ≤1e-8 视为平局，最终优先恒等。非有限结果拒绝。锁定后不在合并分区重新拟合。保留恒等只说明未采用变换。
+- 留出逐头复核。二元头要求样本和两类数量满足同一门槛，ECE、Brier 不高于原始值加 1e-8，AUC 不低于原始值减 1e-6。有效分层达到上述样本门槛时也检查 ECE 和 Brier，稀疏分层标证据不足。连续头要求 MSE 不退化。另按原公式重放最终分数、资格、类别上限和疲劳项。任一必需头失败、缺证明或分数异常时 33 阻断五目标版本；不改变旧模型。样本少时只保留诊断报告，不能以默认通过代替置信证据。
+
+### 文件、制品和回退
+
+1. `ObjectiveSamplesJob.java` 和 `ObjectiveSamplesJobTest.java` 先加版本解析、四窗边界和跨窗反例。`train/train_objectives.py` 将 `fit` 拆分为网络训练、逐头拟合、选择、独立评价与导出。新增 `train/test_train_objectives.py`，`scripts/check_local_objectives.py` 增加显式 v2 模式和不同合成种子。旧命令保留。对同一 train/fit/select 替换 test 标签，必须得到完全相同的选择、网络参数和探针输出。
+2. `objectives.json` 版本 2 绑定 `calibration=conditional-logit-v2`、策略摘要、选择结果摘要及原有样本、目标、报告和模型摘要。`evaluation.json` 保持 `DIAGNOSTIC_ONLY`，增加 `selection[head]={method,nFit,nSelect,a,b,reason}`、分箱、按头准入和拒绝原因。控制在现有 256 KiB 内，超限分离受控附件并固定摘要。选择阶段输出的摘要按固定头顺序和数值格式复算。报告与制品分别写入新私有目录，失败只留诊断证据，不登记为可用。
+3. `recsys-rank` 的 `MultiObjectivePolicy` 和 [ObjectiveModel.open](../../../recsys-rank/src/main/java/com/recsys/rank/ObjectiveModel.java) 先加严格版本分派，旧版只认 v1，新版逐项核对摘要、五头顺序、区间、样本量、准入结果与实际探针。禁止仅把字符串改成 v1 绕过。ONNX 保留 `dense[N,5] → conditional[N,5]`，参数写进图内，只校准一次。`ObjectivePilot` 继续绑定 scope、特征代、审批与实验，禁止正式来源。
+4. 沿用[双端复现](#objectives)的隔离命令，加测 `N=1,3,7` 和完整留出、缺头、乱序、错误版本、NaN、单类、样本稀疏、极端 logits、恰好在分箱边界、校准明显退化的输入。Python、ONNX Runtime 和 JVM 三个固定向量各头绝对差 <2e-6，核对每项贡献。回退时撤销候选引用，切回上一完整组合或关闭试验回原融合；不修改历史交付得分。验收分别给出“保护生效”“候选通过”“效果改善”三项结论，允许没有可晋级候选。

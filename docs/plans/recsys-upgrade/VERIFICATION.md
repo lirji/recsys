@@ -113,3 +113,53 @@ npm run test:performance
 |业务一致性|按原号核对事实、事件、投影、金额、控制状态与缺口；敏感对象仅留受限引用|
 |停止与恢复|停止时刻、保留的在途义务、回切版本、恢复时间/恢复点、复删与撤权结果、残余风险|
 |结论|代码、隔离、目标环境、发布四栏分别判定，给出下一步和仍阻断的条件|
+
+<a id="batch-1-checks"></a>
+
+## 6　第一批分组验收
+
+[设计与实施入口](PLAN.md#batch-1)。本节是未来实施的验证清单，不是本轮代码测试报告。先在独占目录保存基线版本、配置、原始失败和运行指令，再改最小代码。未安装所需环境或跳过用例写“未验证”。不使用线上样本、真实付费接口、共享库或共享消息主题。
+
+### 现有起跑用例
+
+以下为现有测试名，按涉及的模块选择。新增反例在下一表具名，实施时另行加入命令，检查每个目标类和方法的本次 Surefire XML。JVM 训练制品、负载与真实回环不由这些命令替代。
+
+```sh
+python3 -B scripts/verify_contracts.py
+mvn -B -am -pl recsys-offline,recsys-streaming test -Dsurefire.failIfNoSpecifiedTests=false \
+  -Dtest=SampleGenerationPostgresTest,PositiveFeedbackPostgresTest,FeatureWireTest,FrozenFeedbackTest,AbEvidenceTest,VerifiedExperimentJobTest,ObjectiveSamplesJobTest
+mvn -B -am -pl recsys-rec-engine,recsys-ad-serving,recsys-behavior test -Dsurefire.failIfNoSpecifiedTests=false \
+  -Dtest=DebugDecisionControllerTest,RecallDecisionControllerTest,RankEvidenceTest,AdLaneTest,FeedDeliveryPostgresTest,SandboxDeliveryGrpcTest,CandidateFlightsTest,RecCacheRedisTest,FeedbackGenerationTest
+mvn -B -am -pl recsys-offline,recsys-console,recsys-rank,recsys-feature test -Dsurefire.failIfNoSpecifiedTests=false \
+  -Dtest=DagJobRedisTest,JobRunPostgresTest,OfflineJobHandlerTest,ReleaseQualityPostgresTest,FeatureParityJobTest,JobConsolePostgresTest,ModelRegistryPostgresTest,ServingBundleTest,FeatureReadRedisTest,ObservationPostgresTest
+```
+
+|项|新增或扩展的验收载体|必须留下的证据及停止条件|
+|---|---|---|
+|25|`test_feedback_contract.py`、Java/PG 和 Flink 对照|固件行级差异、清单和训练入口拒绝表。标签误用或未来特征进入任一分区即停|
+|26|`FrozenFeedbackParityTest`、绑定 CSV 及页面解析|同批总数、分臂计数、归因、排除及剔除原因对齐，未成熟 CTR 非空即停|
+|27|`DiagnosticIsolationIT`、`decision-isolation.spec.ts`|隔离前后业务状态差为零、明确拒绝未声明请求，迟到结果也不产生写入|
+|28|`DecisionBatchTest`、真实模型和索引逐项回放|记录准入白名单、有效正例、失败原因、输入和实际执行摘要。未装载不冒充通过|
+|29|`AdDeadlineIT`、沙箱 PG 与回环 gRPC|候选拒绝、提交后未知、终态对账分开。遗漏自然结果或重复预占即停|
+|31|`CandidateMultiInstanceIT`、代号与回源锁存器|稳定代多副本的计算和交付次数分开，换代后错误复用、硬屏蔽漏出即停|
+|32|`PipelineCatalogTest`、四图、两进程持久恢复|逐作业列输入、输出和恢复点，双执行者只能有一个可见输出，无隐式清场|
+|33|`ReleaseQualityPostgresTest`、质量过期与恢复|阈值两侧、错代、旧报告迟到、告警序列和重新核验结果。缺证据不得晋级|
+|37|`test_train_objectives.py` 和 [实包双端测试](PRODUCT.md#objectives)|逐头留出报告、参数选择摘要、退化拒绝记录。未通过也保留原始误差|
+|47|`FeatureGenerationIT`、黄金样本与 Redis 实际读取|同代全量与增量、缺失掩码和墓碑，回切后不能复活已删除实体|
+|46|`IsolatedReleaseIT`、独立实例与注册库|每成员实际摘要和版本、目录回执、切前后 epoch、未知状态回查及前版回切|
+|48|`DiagnosticEventEvidenceTest`、`ObservationPostgresTest`、浏览器|时间窗判定、权限边界、受控引用、缺口与拒绝结论，外发和业务写均为零|
+
+<a id="batch-load"></a>
+
+### 29、31　混合负载和故障实验
+
+**固定输入。** 复用 08 的自然候选 600 次窗口作为回归。新增独立驱动 `scripts/check_isolated_feed_load.py`，只允许本机回环地址、合成数据和已核对的独占依赖。每轮记录提交、JDK/CPU/内存、实例数、DB 与 Redis 连接上限、负载种子、冷启动时刻和实际请求数。不改变原时限或用平均数抵消长尾。建议的下列负载仅用于隔离对照，不代表 Q2 预算。
+
+1. **先对照。** 每种模式跑一次进程冷启，再预热 60 秒。直读 PG 和独占 Redis 副本分别测，进程内与 gRPC 分开，同样配置先测基线再测候选。单独记录自然、纯广告候选、沙箱混排和作业背景负载。禁止对旧收费入口施压。
+2. **逐级施压。** 固定并发 1、8、32，另用开环 10、30、60 请求/秒，驱动最多 64 在途。每级 120 秒、重复 3 轮，记录计划到达、实际发送、驱动丢弃、接收、完成和超时。按固定种子给 70% 普通推荐、20% 沙箱混排、10% 冷启或查询；在普通推荐内另做均匀分布和 80% 集中单主体两组。每个写场景使用独立操作号，故障重投只复用原号。
+3. **单故障及组合。** 在稳定级第 30 秒分别注入 15 秒慢 SQL、短连接池、Redis 失联、gRPC 中断、热点同时失效、在途点击换代，再组合离线构建与热点失效。确认注入确实到达目标层。另用锁存器验证 29 取消、31 迟写，不能靠随机压测证明竞态。故障一旦影响非独占资源、生成真实写入、突破连接上限或泄漏交付，立即停止。
+4. **判定。** 每组分别报成功和全量的 P50/P95/P99、吞吐、错误/拒绝/超时、排队/取连接耗时、广告降级时自然交付完整率、单代计算次数、业务效果和资源峰值。超时样本单列，公布分母和时间上界。驱动丢弃或采样不全不得声称达到目标。固定充足目录下纯广告故障不能改变自然序列、重复预占为零，峰值不越配置，停压后在最长 I/O 截止加排空预算内占位归零，核对前后连接、任务及回执。若尾延迟回退或发生饥饿，保留失败轮次和配置，停在试验状态。没有 Q2、Q5 时不报正式容量达标。
+
+### 联合交付边界
+
+按[控制台用例](CONSOLE.md#batch-1-ui)保留原默认构建、旧隔离构建和新扩展构建。`console/playwright.extensions.config.ts` 内写死扩展开关，实施时单独增加测试配置或显式测试分支，不能只在 shell 外层设置变量就宣称触发。浏览器 mock、独占授权、服务端真实数据库和端到端证据逐栏记录。跨任务完成后复跑本手册第 2 节适用的全仓、恢复、制品和前端门槛。所有新增数据源纳入恢复清单，验证前不得把旧演练写成新表已恢复。
