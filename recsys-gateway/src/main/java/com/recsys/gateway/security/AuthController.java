@@ -9,6 +9,7 @@ import com.nimbusds.jwt.SignedJWT;
 import com.recsys.common.error.ErrorCode;
 import com.recsys.common.error.PublicErrorException;
 import com.recsys.platform.security.AuthProperties;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.security.oauth2.core.OAuth2AccessToken;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -25,9 +26,10 @@ import java.util.Map;
  * 演示用登录端点(P0)。自包含签发 HS256 终端 JWT,无需外部 IdP/JWK 服务器,便于本地一键演示完整的
  * 「登录取 token → 带 Bearer 访问受保护接口 → 网关校验 + 传播身份」闭环。
  *
- * <p><b>仅演示用</b>:用户存内存(admin/advertiser/user)。生产应替换为对接真实 IdP(OIDC/OAuth2)。
+ * <p>仅在未启用 Casdoor 时注册。统一认证由 Casdoor 独立签发令牌，网关不再接受本地账号登录。
  */
 @RestController
+@ConditionalOnProperty(name = "recsys.security.casdoor.enabled", havingValue = "false", matchIfMissing = true)
 @RequestMapping("/api/auth")
 public class AuthController {
 
