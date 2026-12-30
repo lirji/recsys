@@ -34,6 +34,11 @@ class BillingEventsKafkaTest {
         try(var admin=Admin.create(Map.of("bootstrap.servers",KAFKA.bootstrap()))) {
             admin.createTopics(List.of(new NewTopic(topic,2,(short)1).configs(Map.of(
                     "cleanup.policy","delete","retention.ms","-1","retention.bytes","-1")))).all().get(15,TimeUnit.SECONDS);
+            // 创建主题只证明控制器已受理。向两个分区的主节点读取末尾位点，避免首条写入撞上选主。
+            var ends=admin.listOffsets(Map.of(new TopicPartition(topic,0),OffsetSpec.latest(),
+                    new TopicPartition(topic,1),OffsetSpec.latest())).all().get(15,TimeUnit.SECONDS);
+            assertEquals(2,ends.size());
+            ends.values().forEach(end->assertEquals(0L,end.offset()));
         }
     }
     @Test void pilotTopicRetainsOriginalBytesOnBrokerAckLoss() throws Exception {

@@ -32,6 +32,10 @@ public final class PilotBrokerProbe {
         var property=new MockEnvironment().withProperty("recsys.ad.pilot.kafka.bootstrap-servers",bootstrap);
         try(var broker=Admin.create(Map.of("bootstrap.servers",bootstrap))) {
             broker.createTopics(List.of(new NewTopic(name,1,(short)1))).all().get(15,TimeUnit.SECONDS);
+            // 探测单独创建的试点分区，不发送预热消息，保留六条真实投递的计数。
+            var partition=new TopicPartition(name,0);
+            var end=broker.listOffsets(Map.of(partition,OffsetSpec.latest())).partitionResult(partition);
+            assertEquals(0L,end.get(15,TimeUnit.SECONDS).offset());
         }
         Map<String,byte[]> sent=new HashMap<>();
         try(var first=PilotKafkaSink.from(lab.f.scope,property)) {
