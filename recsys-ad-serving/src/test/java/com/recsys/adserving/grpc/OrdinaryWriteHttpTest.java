@@ -16,6 +16,8 @@ import io.github.resilience4j.springboot3.retry.autoconfigure.RetryAutoConfigura
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import io.grpc.*;
 import io.grpc.stub.StreamObserver;
+import io.grpc.netty.shaded.io.grpc.netty.NettyServerBuilder;
+import java.net.InetSocketAddress;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -184,7 +186,9 @@ class OrdinaryWriteHttpTest {
         final ManagedChannel channel;
 
         RpcFixture() throws Exception {
-            server = ServerBuilder.forPort(0).addService(new AdServingServiceGrpc.AdServingServiceImplBase() {
+            // 两端固定到同一回环地址，避免通配监听与 localhost 多地址解析选中不同的端点。
+            var loopback = new InetSocketAddress("127.0.0.1", 0);
+            server = NettyServerBuilder.forAddress(loopback).addService(new AdServingServiceGrpc.AdServingServiceImplBase() {
                 @Override public void recordClick(ClickRequest r, StreamObserver<Ack> o) { respond(r, o, () -> Ack.newBuilder().setOk(ack.get()).build()); }
                 @Override public void recordConversion(ConversionRequest r, StreamObserver<Ack> o) { respond(r, o, () -> Ack.newBuilder().setOk(ack.get()).build()); }
                 @Override public void recordOutcome(OutcomeRequest r, StreamObserver<Ack> o) { respond(r, o, () -> Ack.newBuilder().setOk(ack.get()).build()); }
@@ -193,7 +197,7 @@ class OrdinaryWriteHttpTest {
                     respond(r, o, () -> com.recsys.proto.user.v1.Ack.newBuilder().setOk(ack.get()).build());
                 }
             }).build().start();
-            channel = ManagedChannelBuilder.forAddress("localhost", server.getPort()).usePlaintext().build();
+            channel = ManagedChannelBuilder.forAddress(loopback.getHostString(), server.getPort()).usePlaintext().build();
         }
 
         <T> void respond(Object request, StreamObserver<T> observer, Supplier<T> reply) {
