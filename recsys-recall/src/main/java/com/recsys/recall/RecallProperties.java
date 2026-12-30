@@ -22,6 +22,10 @@ public class RecallProperties {
     public static class CacheBudget {
         private int redisThreads = 2;
         private boolean shareHot;
+        /** 仅当普通 feed 无结果且两条目录兜底路均未成功时，明确报告不可用。 */
+        private boolean rejectUnavailableFeed;
+        public boolean isRejectUnavailableFeed() { return rejectUnavailableFeed; }
+        public void setRejectUnavailableFeed(boolean value) { rejectUnavailableFeed = value; }
         /** 同一榜单的并发读共享已隔离的 Redis 和目录执行器，原热榜优先级不变。 */
         public boolean isShareHot() { return shareHot; }
         public void setShareHot(boolean shareHot) { this.shareHot=shareHot; }

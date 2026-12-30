@@ -174,6 +174,29 @@ class RecallResourceTest {
         assertTrue(rrf.get(0).recallScore() < rrf.get(1).recallScore()); assertEquals(1, rrf.get(1).recallScore());
     }
 
+    /** 双路异常不能伪装成空目录；合法空集、其他路有结果和未开启策略仍按原约定。 */
+    @Test void feedRejectsOnlyWhenBothFallbacksFail() throws Exception {
+        // 测试夹具的快池只有一线程一队列，分开两路以免本例误测到第三路排队拒绝。
+        properties.getParallel().setSlowChannels("COLD");
+        var unavailable=service(List.of(channel(RecallChannel.HOT,c->null),channel(RecallChannel.COLD,c->null),
+                channel(RecallChannel.TAG,c->List.of())),UNUSED_SEEDS);
+        assertTrue(unavailable.recall(new RecallContext(901,3,"feed")).isEmpty());
+        properties.getCacheBudget().setRejectUnavailableFeed(true);
+        await(()->execution.activeRequests()==0);
+        var error=assertThrows(com.recsys.common.error.PublicErrorException.class,
+                ()->unavailable.recall(new RecallContext(902,3,"feed")));
+        assertEquals(503,error.errorCode().httpStatus());
+        await(()->execution.activeRequests()==0);
+        assertTrue(unavailable.recall(new RecallContext(903,3,"search")).isEmpty());
+        await(()->execution.activeRequests()==0);
+        var empty=service(List.of(channel(RecallChannel.HOT,c->List.of()),channel(RecallChannel.COLD,c->null)),UNUSED_SEEDS);
+        assertTrue(empty.recall(new RecallContext(904,3,"feed")).isEmpty());
+        await(()->execution.activeRequests()==0);
+        var other=service(List.of(channel(RecallChannel.HOT,c->null),channel(RecallChannel.COLD,c->null),
+                channel(RecallChannel.TAG,c->List.of(new RecallItem(7L,1,RecallChannel.TAG)))),UNUSED_SEEDS);
+        assertEquals(7L,other.recall(new RecallContext(905,3,"feed")).getFirst().itemId());
+    }
+
     @Test void distinguishNoRouteFailureNullAndReturnedEmpty() throws Exception {
         var service = service(List.of(
                 channel(RecallChannel.HOT, ctx -> List.of()),

@@ -49,8 +49,12 @@ class RecallGatewayProbe extends RecommendIntegrationTest {
     /** 只在探针中按本批合成用户关联请求线程上的真实调用，不打开 explain，不向响应透传。 */
     private void record(String key,int value) {
         String id=org.slf4j.MDC.get("userId");
-        if(id!=null && id.matches("10[0-5][0-9]{2}"))
+        if(id!=null && id.matches("10[0-5][0-9]{2}|20[0-6][0-9]{2}"))
             paths.computeIfAbsent(id,ignored->new ConcurrentHashMap<>()).put(key,value);
+    }
+
+    Map<String,Integer> path(long user) {
+        return Map.copyOf(paths.getOrDefault(Long.toString(user),Map.of()));
     }
 
     private void watchPath() {
@@ -76,7 +80,7 @@ class RecallGatewayProbe extends RecommendIntegrationTest {
     private static final Pattern STARTED=Pattern.compile("Netty started on port:? (\\d+)");
 
     @Test void compare(@TempDir Path dir) throws Exception {
-        if(System.getProperty("batch2.gateway")!=null) watchPath();
+        if(System.getProperty("batch2.gateway")!=null || System.getProperty("batch2.mixed")!=null) watchPath();
         Path bundle=Path.of(System.getProperty("probe.gateway")).toRealPath();
         assertTrue(Files.isRegularFile(bundle) && bundle.getFileName().toString().startsWith("recsys-gateway-"));
         boolean initialize=Boolean.getBoolean("probe.initialize");
@@ -123,6 +127,7 @@ class RecallGatewayProbe extends RecommendIntegrationTest {
             assertEquals(12,issued.size());
             String window=System.getProperty("batch2.gateway");
             if(window!=null) measure(edge,client,target,Path.of(window),issued);
+            afterWarmup(client,target,issued);
         } finally {
             edge.destroy();
             if (!edge.waitFor(10,TimeUnit.SECONDS)) {
@@ -131,6 +136,9 @@ class RecallGatewayProbe extends RecommendIntegrationTest {
             }
         }
     }
+
+    /** 子类复用同一回环网关和首访断言，单独启动混合组。 */
+    void afterWarmup(HttpClient client,int target,HashSet<String> issued) throws Exception { }
 
     private int ready(Process process,Path log) throws Exception {
         long end=System.nanoTime()+TimeUnit.SECONDS.toNanos(90);
@@ -221,6 +229,11 @@ class RecallGatewayProbe extends RecommendIntegrationTest {
                     properties.getCacheBudget().isShareHot(),properties.getCacheBudget().getRefreshAheadMs(),
                     metrics.counter("recsys.recall.hot","outcome","refresh_ahead").count(),
                     metrics.counter("recsys.recall.hot","outcome","database_load").count());
+            metrics.find("recsys.recall.hot").counters().forEach(c ->
+                    System.out.printf("GATEWAY hot=%s count=%.0f%n",c.getId().getTag("outcome"),c.count()));
+            metrics.find("recsys.recall.hot.failure").counters().forEach(c ->
+                    System.out.printf("GATEWAY source=%s reason=%s count=%.0f%n",
+                            c.getId().getTag("source"),c.getId().getTag("reason"),c.count()));
             assertEquals(600,rows.stream().filter(row->row.status().equals("success")).count());
         }
     }
