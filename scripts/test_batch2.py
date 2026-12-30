@@ -24,6 +24,14 @@ class GateTest(unittest.TestCase):
         self.assertFalse(b.complete(['probe(Path)', 'probe'], ['probe']))
         self.assertFalse(b.complete(['probeOther(Path)'], ['probe']))
 
+    def test_parameterized_denominator(self):
+        spec = b.expected_methods('@ParameterizedTest @ValueSource(strings={"a","b,c"}) void probe(String x) {}')
+        self.assertTrue(b.complete(['probe(String)[2]', 'probe(String)[1]'], spec))
+        for names in (['probe(String)[1]'], ['probe(String)[1]']*2, ['probe[1]', 'probe[2]', 'extra']):
+            self.assertFalse(b.complete(names, spec))
+        with self.assertRaises(ValueError):
+            b.expected_methods('@ParameterizedTest @MethodSource void probe(String x) {}')
+
     def test_denominator(self):
         self.assertEqual(21, len(b.SUITES))
         self.assertEqual(set(b.SUITES), set(b.CASES))

@@ -79,6 +79,21 @@ def dfm_input(pin):
     return folder
 
 
+def expected_methods(source):
+    # 参数化用例的每个输入都是必测项。只接受仓库现有的字符串常量列表。
+    methods = re.findall(r'@Test\b[^{};]*?void\s+(\w+)\s*\(', source)
+    require(len(methods) == len(re.findall(r'@Test\b', source)), '核实普通测试方法')
+    multiple = re.findall(r'@ParameterizedTest\s+@ValueSource\(\s*strings\s*=\s*'
+                          r'(\{.*?\})\s*\)\s+void\s+(\w+)\s*\(String\s+\w+\)', source, re.S)
+    require(len(multiple) == source.count('@ParameterizedTest'), '不支持的参数化来源')
+    for literal, name in multiple:
+        values = json.loads('[' + literal[1:-1] + ']')
+        require(values and all(isinstance(v, str) for v in values), '参数列表异常')
+        methods.extend(f'{name}[{i}]' for i in range(1, len(values)+1))
+    require(methods and len(methods) == len(set(methods)), '测试方法缺失或重名')
+    return sorted(methods)
+
+
 def manifest(items, run_id, revision, dfm_pin=None):
     require(set(CASES) == set(SUITES) and sum(map(len, CASES.values())) == 74, '场景目录不完整')
     require(items and items == sorted(set(items)) and set(items) <= set(SUITES), '编号不合法')
@@ -97,10 +112,8 @@ def manifest(items, run_id, revision, dfm_pin=None):
             continue
         require(path.stem not in suites, '测试类重名')
         module, name = file[:-5].split('/src/test/java/')
-        source = path.read_text()
-        methods = re.findall(r'@Test\b[^{};]*?void\s+(\w+)\s*\(', source)
-        require(methods and len(methods) == len(re.findall(r'@Test\b', source)), '核实测试方法 ' + file)
-        suites[path.stem] = dict(module=module, name=name.replace('/', '.'), methods=sorted(methods))
+        suites[path.stem] = dict(module=module, name=name.replace('/', '.'),
+                                 methods=expected_methods(path.read_text()))
     require(set(suites) == required, '缺少测试源码')
     return dict(schema=1, runId=run_id, revision=revision, items=items, suites=suites,
                 profile='component', inputs=inputs,
@@ -140,8 +153,8 @@ def preflight(plan):
 def complete(names, methods):
     # Surefire 对 @TempDir、TestReporter 等注入参数保留类型签名。
     require(isinstance(names, list) and all(isinstance(n, str) for n in names), '方法格式不符')
-    actual = [re.sub(r'\([\w., $\[\]]*\)$', '', n) for n in names]
-    return all(actual.count(m) == 1 for m in methods)
+    actual = [re.sub(r'\([\w., $\[\]]*\)(?=$|\[\d+\]$)', '', n) for n in names]
+    return sorted(actual) == sorted(methods)
 
 
 def report(xml, spec):
