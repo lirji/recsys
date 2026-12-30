@@ -1,3 +1,4 @@
+import { visibleEvidence } from './visibleEvidence';
 import { parseCuped, type CupedReport } from './cuped';
 import { useQuery } from '@tanstack/react-query';
 import {
@@ -36,6 +37,7 @@ export interface AbReportData {
   rows: AbBucketRow[];
   missingFile?: boolean;
   cuped?: CupedReport;
+  evidence?: ReturnType<typeof visibleEvidence>;
   hasSignificance: boolean; // 报表是否带 CI/显著性列(新格式)
 }
 
@@ -70,9 +72,11 @@ export function parseAbTable(table: ReportTable) {
     Object.fromEntries(Object.entries(row).map(([key, value]) => [key, value.trim()])),
   );
   const rows = objects.map(parseRow);
+  const evidence = visibleEvidence(table.columns, objects);
   const bases = rows.filter((r) => r.isBaseline);
   const base = bases[0];
   const hasSignificance =
+    !evidence &&
     table.columns.includes('bucket') &&
     new Set(table.columns).size === table.columns.length &&
     rows.length >= 2 &&
@@ -108,10 +112,16 @@ export function parseAbTable(table: ReportTable) {
       row.isBaseline = false;
       row.lift = row.pValue = row.minSample = row.ciLow = row.ciHigh = NaN;
       row.minSampleInf = false;
-      if (!(row.ctr >= 0 && row.ctr <= 1 && row.impressions > 0)) row.ctr = NaN;
+      if (evidence?.warning || !(row.ctr >= 0 && row.ctr <= 1 && row.impressions > 0))
+        row.ctr = NaN;
     }
   }
-  return { rows, hasSignificance, cuped: parseCuped(table.columns,objects) };
+  return {
+    rows,
+    hasSignificance,
+    evidence,
+    cuped: evidence ? undefined : parseCuped(table.columns, objects),
+  };
 }
 
 export function useAbReport(selected?: string) {

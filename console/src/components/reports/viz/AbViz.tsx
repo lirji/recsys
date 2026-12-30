@@ -16,15 +16,17 @@ export default function AbViz({ table }: { table: ReportTable }) {
   return (
     <ReportBasis report={report} file={table.fileName}>
       <Space direction="vertical" size={16} style={{ width: '100%' }}>
-        <CliCommandCard job="ab-report" note="分桶点击率、置信区间与显著性检验" />
-        {!report.hasSignificance && (
+        {!report.evidence && (
+          <CliCommandCard job="ab-report" note="分桶点击率、置信区间与显著性检验" />
+        )}
+        {!report.evidence && !report.hasSignificance && (
           <Alert
             type="info"
             showIcon
             message="比较条件不足，仅展示观测值。请核对分桶、基线与统计字段。"
           />
         )}
-        {report.rows.length > 0 && (
+        {report.rows.some((row) => Number.isFinite(row.ctr)) && (
           <CollapsibleCard
             title={
               report.hasSignificance
@@ -41,7 +43,7 @@ export default function AbViz({ table }: { table: ReportTable }) {
           title="分桶明细"
           icon={<TableOutlined />}
           accent={ACCENTS.rerank}
-          defaultOpen={false}
+          defaultOpen={!!report.evidence}
         >
           <Table<AbBucketRow>
             size="small"

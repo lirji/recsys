@@ -11,6 +11,7 @@ export default function AbCtrChart({
   hasSignificance,
   fileName,
 }: Pick<AbReportData, 'rows' | 'hasSignificance'> & { fileName: string }) {
+  if (!rows.some((row) => Number.isFinite(row.ctr))) return null;
   const categories = rows.map((r) => r.bucket);
   if (!hasSignificance)
     return (
