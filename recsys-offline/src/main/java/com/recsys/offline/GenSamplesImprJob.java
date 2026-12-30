@@ -70,6 +70,10 @@ public class GenSamplesImprJob implements OfflineJob {
     /** 输入不足时让调度方可见；正常过滤、算法和发布顺序保持原契约。 */
     @Override
     public void run(ApplicationArguments args) throws Exception {
+        if (FeedbackSampleManifest.enabled(args)) {
+            VisibleSampleExport.write(new FeedbackSampleManifest(args), FrozenFeedback.read(args));
+            return;
+        }
         BehaviorSource source = BehaviorQuery.source(args);
         CatalogTable table = ItemQuery.source(args);
         double validFrac = JobArguments.decimal(args, "valid-frac", 0.2);
@@ -210,7 +214,7 @@ public class GenSamplesImprJob implements OfflineJob {
     }
 
     /** (user,item) → 正反馈 ts 列表(click 类 / like 类),按曝光后窗口归因出 click/like 标签。 */
-    private static final class Positives {
+    static final class Positives {
         // userId -> itemId -> [ts...](click 类);like 类单独存
         private final Map<Long, Map<Long, List<long[]>>> map = new HashMap<>();
 

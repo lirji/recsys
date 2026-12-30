@@ -39,11 +39,12 @@ import sys
 
 import numpy as np
 import pandas as pd
+import feedback_contract as fc
 import torch
 import torch.nn as nn
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SAMPLES = os.path.join(HERE, "samples_mt.csv")
+SAMPLES = fc.sample_path(os.path.join(HERE, "samples_mt.csv"))
 MODEL_DIR = os.path.normpath(os.path.join(HERE, "..", "..", "recsys-rank", "src", "main", "resources", "model"))
 MODEL_PATH = os.path.join(MODEL_DIR, "model_mmoe.onnx")
 SCHEMA_PATH = os.path.join(MODEL_DIR, "mmoe_schema.json")
@@ -86,7 +87,7 @@ def main():
     if not os.path.exists(SAMPLES):
         sys.exit(f"找不到 {SAMPLES};请先跑 Java 作业:--job=gen-samples-mt")
 
-    df = pd.read_csv(SAMPLES)
+    df = fc.read_frame(SAMPLES, fc.INTERACTION, USE_EXTENDED)
     if USE_EXTENDED:
         DENSE_COLS.extend(EXTENDED_DENSE)
         print(f"S2 特征扩充:启用,dense_order={DENSE_COLS}")
@@ -94,9 +95,10 @@ def main():
     missing = [c for c in need if c not in df.columns]
     if missing:
         sys.exit(f"samples_mt.csv 缺列 {missing};请用最新 gen-samples-mt 重新生成")
-    print(f"样本 {len(df)} 行 | click {df['label_click'].sum()} | like {df['label_like'].sum()}")
+    primary, secondary = ("评分交互", "高分") if "feedback" in df.attrs else ("click", "like")
+    print(f"样本 {len(df)} 行 | {primary} {df['label_click'].sum()} | {secondary} {df['label_like'].sum()}")
 
-    vocab = build_vocab(df["category"])
+    vocab = build_vocab(fc.training_rows(df)["category"])
     cat_card = len(vocab) + 1
     cardinalities = [USER_BUCKETS, ITEM_BUCKETS, cat_card]
     print(f"类目 vocab 大小 {len(vocab)}(+OOV);稀疏基数 user/item/cat = {cardinalities}")
@@ -116,7 +118,8 @@ def main():
 
     # id-embedding 模型用随机切分(同 DeepFM:保证每个 id 在 train 见过)
     rng = np.random.default_rng(42)
-    is_train = rng.random(len(df)) < 0.85
+    is_train = (df["split"].to_numpy() == "train" if "feedback" in df.attrs
+                else rng.random(len(df)) < 0.85)
 
     from sklearn.metrics import roc_auc_score
 
@@ -161,7 +164,7 @@ def main():
         auc_like = roc_auc_score(y_like[va].numpy(), ctcvr_v)  # CTCVR 对 like
         score = (auc_click + auc_like) / 2
         print(f"epoch {epoch:2d} | loss {total / len(tr):.4f} | "
-              f"AUC click(CTR) {auc_click:.4f} | AUC like(CTCVR) {auc_like:.4f}")
+              f"AUC {primary} {auc_click:.4f} | AUC {secondary} {auc_like:.4f}")
         if score > best_auc:
             best_auc, bad = score, 0
             best_state = {k: v.clone() for k, v in model.state_dict().items()}
@@ -174,6 +177,7 @@ def main():
     if best_state is not None:
         model.load_state_dict(best_state)
     export_onnx(model, vocab, cardinalities)
+    fc.record_input(df, MODEL_DIR, "mmoe")
     print(f"\n✅ 导出完成:\n  {MODEL_PATH}\n  {SCHEMA_PATH}\n  {VOCAB_PATH}")
 
 

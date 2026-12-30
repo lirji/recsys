@@ -16,6 +16,9 @@ import json
 import os
 import sys
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "recsys-offline", "train"))
+import feedback_contract as fc
+
 GOLDEN = os.path.join(
     os.path.dirname(os.path.abspath(__file__)),
     "..", "recsys-rank", "src", "test", "resources", "contract", "rank_encoders.golden.json",
@@ -70,12 +73,12 @@ def main() -> int:
         feedback = json.load(stream)
     if feedback["version"] != "v2" or feedback["playThreshold"] is not None or not feedback["cases"]:
         failures.append("反馈版本或播放政策与当前约定不符")
+    if fc.sha(fc.snapshot(os.path.abspath(contract))) != fc.POLICY_SHA:
+        failures.append("反馈策略摘要不一致")
     for case in feedback["cases"]:
         action, value = case["action"], case["value"]
-        weight = {"CLICK": 1, "LIKE": 2}.get(action, 0)
-        if action == "RATING" and value is not None and 4 <= value <= 5:
-            weight = value
-        if case["weight"] != weight or case["interacted"] != (action != "IMPRESSION"):
+        interacted, weight = fc.feedback(action, value)
+        if case["weight"] != weight or case["interacted"] != interacted:
             failures.append(f"[feedback] {case}")
     total = len(sp["cases"]) + len(sq["cases"]) + len(feedback["cases"])
     if failures:

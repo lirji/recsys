@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 
 import numpy as np
 import pandas as pd
+import feedback_contract as fc
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -27,7 +28,7 @@ DIM = 64
 
 def parse_args():
     p = argparse.ArgumentParser()
-    p.add_argument("--samples", default=os.path.join(HERE, "samples_mt.csv"))
+    p.add_argument("--samples", default=fc.sample_path(os.path.join(HERE, "samples_mt.csv")))
     p.add_argument("--epochs", type=int, default=8)
     p.add_argument("--max-history", type=int, default=50)
     p.add_argument("--num-interests", type=int, default=4)
@@ -85,7 +86,7 @@ def main():
     if not os.path.exists(args.samples):
         sys.exit(f"找不到 {args.samples};请先跑 --job=gen-samples-mt")
     cols = ["label_like", "item_id", "seq_items", "split"]
-    df = pd.read_csv(args.samples, usecols=cols)
+    df = fc.read_frame(args.samples, fc.INTERACTION, usecols=cols)
     df = df[(df.label_like == 1) & (df.split == "train")].copy()
     df["seq"] = df.seq_items.map(parse_seq)
     df = df[df.seq.map(bool)]
@@ -174,6 +175,7 @@ def main():
         sys.exit(f"MIND 兴趣塌缩自检失败:平均 cosine={off_diag:.4f}")
     print(f"MIND ONNX 回读 OK shape={probe.shape},兴趣间平均 cosine={off_diag:.4f}")
     print(f"version={args.model_version};vocab={len(vocab)};samples={len(df)}")
+    fc.record_input(df, MODEL_DIR, "mind")
 
 
 if __name__ == "__main__": main()

@@ -41,6 +41,40 @@ class SampleGenerationPostgresTest {
     }
     @BeforeEach void reset(){db.execute("TRUNCATE user_behavior,behavior_log,item,item_local");}
 
+    @Test void v2BindsEventsToMillisecondsAndRejectsConflictingReplay() throws Exception {
+        db.execute("ALTER TABLE user_behavior ADD COLUMN id BIGINT");
+        try {
+            db.execute("COMMENT ON COLUMN user_behavior.id IS '行为来源事件号，可重放'");
+            db.execute("""
+                    INSERT INTO item VALUES (1,'A',1),(2,'B',1),(3,'C',1),(4,'D',1);
+                    INSERT INTO user_behavior VALUES
+                    (1,1,'PLAY',-1,to_timestamp(1),NULL,1),
+                    (1,2,'CLICK',NULL,to_timestamp(1.001),NULL,2),
+                    (1,2,'CLICK',NULL,to_timestamp(1.001),NULL,2),
+                    (1,3,'RATING',4,to_timestamp(1.002),NULL,3),
+                    (1,4,'RATING',5,to_timestamp(1.003),NULL,4),
+                    (1,4,'UNKNOWN',1,to_timestamp(1.004),NULL,5)
+                    """);
+            var dir = output.toRealPath().resolve("v2");
+            String[] args = {"--sample-contract=v2", "--feedback-policy=v2", "--scope=test",
+                    "--dataset-id=" + FrozenFeedbackTest.DATA, "--sample-dir=" + dir, "--split-at-ms=1003",
+                    "--cutoff-ms=1004", "--neg-ratio=1"};
+            db.execute("INSERT INTO user_behavior VALUES (1,3,'LIKE',1,to_timestamp(1.001),NULL,2)");
+            fail("mt", "JOB_INVALID_ARGUMENT", args);
+            db.execute("DELETE FROM user_behavior WHERE action='LIKE'");
+            run("mt", args);
+            var lines = Files.readAllLines(dir.resolve("samples_mt.csv"));
+            assertEquals(4, lines.size());
+            assertTrue(lines.get(1).endsWith(",2,B,1,0,train"));
+            assertTrue(lines.get(2).startsWith("0,0,1,4,D,"));
+            assertTrue(lines.get(3).endsWith(",2|3,B|C,2,0,valid"));
+            var manifest = FrozenFeedbackTest.JSON.readTree(Files.readAllBytes(dir.resolve("samples.manifest.json")));
+            assertEquals(1, manifest.at("/counts/train/duplicates").asInt());
+        } finally {
+            db.execute("ALTER TABLE user_behavior DROP COLUMN id");
+        }
+    }
+
     @Test void ctrAsOfAndLeakyExtendedKeepEntireOutput() throws Exception {
         seed();run("ctr");check("b62655806fdc95678949abc6f5aadc470259cfd7652ca2fd961d7dc365f5db34",csv("ctr"));
         run("ctr","--leaky","--extended-features","--neg-ratio=1","--seed=99","--valid-frac=0.4");check("14c70326b3a07ff07b1a62b57eec9b4c866593ec510bdbee3ff3a99162c246ac",csv("ctr"));

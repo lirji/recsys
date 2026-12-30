@@ -32,6 +32,14 @@ class FeatureWireTest {
         assertNotEquals(s.fingerprint(), v2.fingerprint());
         var decoder = new FeatureWire(v2);
         long now = System.currentTimeMillis();
+        for (var action : ActionType.values()) {
+            var body = ("""
+                    {"userId":1,"itemId":2,"ts":%d,"action":"%s","value":-1}
+                    """).formatted(now, action).getBytes(StandardCharsets.UTF_8);
+            var event = decoder.decode(record(new byte[0], body, 1, now));
+            assertEquals(action == ActionType.CLICK || action == ActionType.LIKE, event.positive);
+            assertEquals(action == ActionType.CLICK ? 1 : action == ActionType.LIKE ? 2 : 0, event.weight);
+        }
         for (double value : new double[]{-1, 3.9, 4, 5, 6}) {
             var body = ("""
                     {"userId":1,"itemId":2,"ts":%d,"action":"RATING","value":%s}

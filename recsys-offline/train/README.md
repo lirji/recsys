@@ -9,6 +9,38 @@
 | `onnx` | `train_lgbm.py` | `model.onnx`(LightGBM) | 单输入 `dense[N,5]` |
 | `deepfm` | `train_deepfm.py` | `model_deepfm.onnx` + `rank_schema.json` + `category_vocab.json`(PyTorch DeepFM) | 双输入 `dense[N,5]` + `sparse[N,3]` |
 
+## 反馈样本 v2
+
+旧命令默认沿用原文件与归因。新任务先固定输入表快照、物品目录和数据集摘要，使用独立的绝对路径。父目录须已存在，输出目录须未创建。评分来源采用 0.5 到 5 分，静态文件须先导入具有稳定事件号的表。目录只使用截点前可用的物品，训练期间保持只读。
+
+给原 Java 作业追加以下参数，变量由执行计划提供。时间均为 UTC 毫秒，训练取切分点前的事件，验证取切分点到截点前的事件。
+
+```sh
+--sample-contract=v2 --feedback-policy=v2 --scope="$SCOPE" \
+--dataset-id="$DATASET_SHA256" --sample-dir="$NEW_DIR" \
+--split-at-ms="$SPLIT_MS" --cutoff-ms="$CUTOFF_MS" --seed=42
+```
+
+|作业|文件|目标|
+|---|---|---|
+|gen-samples|samples.csv|RATING_PROXY，4 至 5 分为正，未交互抽样为负|
+|gen-samples-mt|samples_mt.csv|INTERACTION_PROXY，label_click 表示评分交互，label_like 表示高分|
+|gen-samples-impr|visible.csv|VISIBLE_CLICK，另传冻结文件 --observations 和 --observations-sha256，只含可见点击、五维特征和分区|
+
+评分代理不可作可见 CTR。评分统计只含合法评分，兴趣序列可包含点击、点赞和高分，播放仅排除负采样。可见归因跨越切分点的样本剔除。清单中正负数按首列统计。完成标记为 samples.manifest.json，重跑须另选新目录。
+
+训练时从独立计划取得清单摘要，避免使用待检目录自报值。以下示例对应双目标输出，训练和验证分区都需要有样本。
+
+```sh
+export RECSYS_SAMPLE_DIR="$NEW_DIR"
+export RECSYS_SAMPLE_MANIFEST_SHA256="$APPROVED_MANIFEST_SHA256"
+python train_din.py
+```
+
+八维样本在支持的模型上配套使用 --extended-features。TIGER 还须提供 RECSYS_SEMANTIC_ID_SHA256。训练成功后在模型目录另写 *.feedback.json。既有稀疏模型不接收 visible.csv。回退须同时恢复旧输入、策略、窗口状态和模型版本，并清除本次训练环境变量。
+
+在本目录运行 `python -m unittest test_feedback_contract`，安装 pandas 后可覆盖所有训练入口的读取步骤。运行 Maven 测试时设置 `RECSYS_CONTRACT_PYTHON` 为 Python 解释器绝对路径，可联验 Java 生成的三类文件。
+
 ## 全流程
 
 ```bash
