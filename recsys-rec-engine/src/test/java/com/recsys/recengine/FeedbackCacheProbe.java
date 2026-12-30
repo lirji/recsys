@@ -57,9 +57,15 @@ final class FeedbackCacheProbe {
         when(pre.preRank(eq(user),anyList(),anyMap(),eq("feed"))).thenAnswer(call->call.getArgument(1));
         when(rank.rank(eq(user),anyList(),eq("feed"),nullable(String.class))).thenAnswer(call->
                 call.<List<Long>>getArgument(1).stream().map(i->new RankedItem(i,.5,Map.of())).toList());
-        when(rerank.rerank(anyString(),anyList(),any())).thenAnswer(call->
-                call.<List<RerankCandidate>>getArgument(1).stream().map(RerankCandidate::itemId).sorted().limit(3)
-                        .map(i->new RecommendItem(i,.5,List.of("HOT"),"test")).toList());
+        boolean before=dir!=null && Files.exists(dir.resolve("before-review"));
+        when(rerank.rerank(anyString(),anyList(),any())).thenAnswer(call->{
+            if(before && old && !Files.exists(dir.resolve("paused"))) {
+                Files.createFile(dir.resolve("paused"));
+                CandidateMultiInstanceIT.waitFor(dir.resolve("advanced"));
+            }
+            return call.<List<RerankCandidate>>getArgument(1).stream().map(RerankCandidate::itemId).sorted().limit(3)
+                        .map(i->new RecommendItem(i,.5,List.of("HOT"),"test")).toList();
+        });
         var orchestrator=new RecommendOrchestrator(recall,rank,pre,mock(ShadowRankRunner.class),mock(ContentGateway.class),
                 cache,props,experiments,rerank,exposures,mock(ColdStartDetector.class),new SeenItemsFilter(source),
                 mock(QueryUnderstandingService.class),mock(PersonalizationScorer.class),mock(RecScoreCalibrator.class),
@@ -69,14 +75,23 @@ final class FeedbackCacheProbe {
         if(dir!=null) {
             resume.countDown();
             if(old) {
-                assertEquals(List.of(1L,2L,3L),ids(orchestrator.recommend(req)));
+                if(before) {
+                    try {
+                        var stale=orchestrator.recommend(req);
+                        if(ids(stale).contains(1L)) Files.createFile(dir.resolve("stale"));
+                        fail("已换代的旧页不应交付");
+                    } catch(PublicHttpException unavailable) {
+                        assertEquals(503,unavailable.getStatusCode().value());
+                    }
+                    verifyNoInteractions(exposures);
+                } else assertEquals(List.of(1L,2L,3L),ids(orchestrator.recommend(req)));
                 Files.createFile(dir.resolve("late"));
             } else {
                 CandidateMultiInstanceIT.waitFor(dir.resolve("paused"));
-                var before=source.generation(user).orElseThrow();
+                var previous=source.generation(user).orElseThrow();
                 SeenRedis.add(redis,user,1L);
                 SeenRedis.add(redis,user,1L);
-                assertEquals(before.generation()+1,source.generation(user).orElseThrow().generation());
+                assertEquals(previous.generation()+1,source.generation(user).orElseThrow().generation());
                 assertEquals(List.of(2L,3L,4L),ids(orchestrator.recommend(req)));
                 Files.createFile(dir.resolve("advanced"));
                 CandidateMultiInstanceIT.waitFor(dir.resolve("late"));
@@ -91,6 +106,42 @@ final class FeedbackCacheProbe {
                 Files.createFile(dir.resolve("turn"+turn));
             }
             assertEquals(1,count.get());
+            // 切到一个没有缓存的代，两个 JVM 各发八个同用户请求，各自最多回源一次。
+            CandidateMultiInstanceIT.waitFor(dir.resolve("turn39"));
+            if(old) {
+                SeenRedis.add(redis,user,22L);
+                Files.createFile(dir.resolve("fresh"));
+            }
+            CandidateMultiInstanceIT.waitFor(dir.resolve("fresh"));
+            try(var pool=Executors.newVirtualThreadPerTaskExecutor()) {
+                var ready=new CountDownLatch(8);
+                var start=new CountDownLatch(1);
+                var requests=new ArrayList<Future<RecommendResponse>>();
+                for(int i=0;i<8;i++) requests.add(pool.submit(()->{
+                    ready.countDown();
+                    assertTrue(start.await(10,TimeUnit.SECONDS));
+                    return orchestrator.recommend(req);
+                }));
+                assertTrue(ready.await(5,TimeUnit.SECONDS));
+                Files.createFile(dir.resolve(old?"readyA":"readyB"));
+                CandidateMultiInstanceIT.waitFor(dir.resolve(old?"readyB":"readyA"));
+                start.countDown();
+                for(var request:requests) {
+                    var page=request.get(10,TimeUnit.SECONDS);
+                    assertEquals(List.of(2L,3L,4L),ids(page));
+                    for(var item:page.items()) issued.add(Objects.requireNonNull(item.exposureId()));
+                }
+            }
+            assertTrue(count.get()<=2);
+            Files.createFile(dir.resolve(old?"doneA":"doneB"));
+            CandidateMultiInstanceIT.waitFor(dir.resolve(old?"doneB":"doneA"));
+            // 集合基数与元数据矛盾时，两个实例都必须拒绝命中现存候选。
+            if(old) {
+                redis.opsForHash().put(com.recsys.common.constant.RedisKeys.seenGeneration(user),"members","999");
+                Files.createFile(dir.resolve("damaged"));
+            }
+            CandidateMultiInstanceIT.waitFor(dir.resolve("damaged"));
+            assertEquals(503,assertThrows(PublicHttpException.class,()->orchestrator.recommend(req)).getStatusCode().value());
             Files.write(dir.resolve(old?"A.ids":"B.ids"),issued);
             return;
         }

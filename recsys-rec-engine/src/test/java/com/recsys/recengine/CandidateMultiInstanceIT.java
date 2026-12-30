@@ -22,6 +22,15 @@ class CandidateMultiInstanceIT {
     @TempDir Path dir;
 
     @Test void lateFillCannotReplaceNewGeneration() throws Exception {
+        race();
+    }
+
+    @Test void generationChangeBeforePublicationRejectsLeader() throws Exception {
+        Files.createFile(dir.resolve("before-review"));
+        race();
+    }
+
+    private void race() throws Exception {
         try(var redis=new GenericContainer<>("redis:7-alpine").withExposedPorts(6379)) {
             redis.start();
             var a=worker(redis,"A");
@@ -30,13 +39,15 @@ class CandidateMultiInstanceIT {
                 try {
                     for(var proc:List.of(a,b)) {
                         assertTrue(proc.waitFor(55,TimeUnit.SECONDS));
-                        assertEquals(0,proc.exitValue());
+                        assertFalse(Files.exists(dir.resolve("stale")),"最终签发前已换代仍返回刚看过的物品");
+                        var role=proc==a?"A":"B";
+                        assertEquals(0,proc.exitValue(),()->"子进程 "+role+" 失败");
                     }
                     var left=Files.readAllLines(dir.resolve("A.ids"));
                     var right=Files.readAllLines(dir.resolve("B.ids"));
-                    assertEquals(60,left.size());
-                    assertEquals(60,right.size());
-                    assertEquals(120,java.util.stream.Stream.concat(left.stream(),right.stream()).distinct().count());
+                    assertEquals(84,left.size());
+                    assertEquals(84,right.size());
+                    assertEquals(168,java.util.stream.Stream.concat(left.stream(),right.stream()).distinct().count());
                 } finally {
                     if(b.isAlive()) b.destroyForcibly().waitFor();
                 }
