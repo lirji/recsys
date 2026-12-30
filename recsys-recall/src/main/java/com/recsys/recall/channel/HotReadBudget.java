@@ -22,6 +22,9 @@ final class HotReadBudget implements AutoCloseable {
     private volatile Snapshot snapshot;
     // 受 lock 保护。一次快照只能触发一次提前刷新，失败也不在到期前反复穿透。
     private Snapshot attempted;
+    private final ScheduledThreadPoolExecutor timer;
+    private ScheduledFuture<?> alarm;
+    private Snapshot armed;
     private volatile boolean closed;
     private final AtomicReference<Batch> batch=new AtomicReference<>();
     private record Batch(int limit,CompletableFuture<List<RecallItem>> done) {}
@@ -33,6 +36,11 @@ final class HotReadBudget implements AutoCloseable {
                 || config.getSnapshotTtlMs() < 1 || config.getSnapshotTtlMs() > 1000
                 || config.getRefreshAheadMs() < 0 || config.getRefreshAheadMs() >= config.getSnapshotTtlMs())
             throw new IllegalArgumentException(ErrorCode.VALIDATION_FAILED.displayMessage());
+        if (config.isTimedRefresh() && (!config.isShareHot() || config.getRefreshAheadMs() == 0))
+            throw new IllegalArgumentException(ErrorCode.VALIDATION_FAILED.displayMessage());
+        timer = config.isTimedRefresh() ? new ScheduledThreadPoolExecutor(1,
+                Thread.ofPlatform().daemon().inheritInheritableThreadLocals(false).name("hot-refresh").factory()) : null;
+        if (timer != null) timer.setRemoveOnCancelPolicy(true);
         this.config = config; this.meters = meters;
         redisPool = RecallExecution.pool("hot-redis", config.getRedisThreads(), 0, meters);
         // pending 限制最多一份真实回源。预留一个交接位置，避免前一任务刚释放锁、工作线程尚未回到取件时误拒绝。
@@ -119,6 +127,7 @@ final class HotReadBudget implements AutoCloseable {
         long lead = deadline != Long.MAX_VALUE && config.isShareHot()
                 ? TimeUnit.MILLISECONDS.toNanos(config.getRefreshAheadMs()) : 0;
         if (cached != null && cached.limit == limit && cached.validUntil - System.nanoTime() > lead) {
+            if (timer != null && lead > 0) arm(cached, database);
             count("snapshot_hit");
             return cached.items;
         }
@@ -137,19 +146,8 @@ final class HotReadBudget implements AutoCloseable {
                 count("refresh_ahead");
             }
             if (current == null || current.isDone() && !current.isCancelled()) {
-                var reference = new AtomicReference<RecallExecution.Task<List<RecallItem>>>();
-                current = new RecallExecution.Task<>(databasePool, Math.min(deadline,System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(config.getDatabaseWaitMs())), () -> {
-                    count("database_load");
-                    var loaded = List.copyOf(database.get());
-                    // 合法空集只满足本批等待者。目录刚从空恢复时，不能让旧空快照持续挡住热门榜。
-                    snapshot = loaded.isEmpty() ? null : new Snapshot(limit,
-                            System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(config.getSnapshotTtlMs()), loaded);
-                    return loaded;
-                }, () -> { synchronized (lock) { if (pending == reference.get()) pending = null; } });
-                reference.set(current); pending = current;
-                try { databasePool.execute(current); }
+                try { current = submitLoad(limit, database, deadline, lead > 0); }
                 catch (RejectedExecutionException rejected) {
-                    current.cancel(false);
                     count("database_rejected");
                     meters.counter("recsys.recall.hot.failure","source","database","reason","rejected").increment();
                     if (hit && System.nanoTime() < cached.validUntil) return cached.items;
@@ -177,9 +175,59 @@ final class HotReadBudget implements AutoCloseable {
         }
     }
 
+    /** 调用方持锁。定时器只提交任务，真正的读仍独占原有的单飞槽和数据库执行器。 */
+    private RecallExecution.Task<List<RecallItem>> submitLoad(int limit, Supplier<List<RecallItem>> database,
+                                                            long deadline, boolean requested) {
+        var reference = new AtomicReference<RecallExecution.Task<List<RecallItem>>>();
+        var task = new RecallExecution.Task<List<RecallItem>>(databasePool,
+                Math.min(deadline, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(config.getDatabaseWaitMs())), () -> {
+            count("database_load");
+            List<RecallItem> rows;
+            try { rows = List.copyOf(database.get()); }
+            catch (RuntimeException error) {
+                if (!requested && timer != null) count("refresh_failed");
+                throw error;
+            }
+            // 空目录不能阻挡后续复灌。定时触发的查询不自我续订，停流后自然停止。
+            var loaded = rows.isEmpty() ? null : new Snapshot(limit,
+                    System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(config.getSnapshotTtlMs()), rows);
+            snapshot = loaded;
+            if (requested && timer != null && loaded != null) arm(loaded, database);
+            return rows;
+        }, () -> { synchronized (lock) { if (pending == reference.get()) pending = null; } });
+        reference.set(task);
+        pending = task;
+        try { databasePool.execute(task); }
+        catch (RejectedExecutionException rejected) { task.cancel(false); throw rejected; }
+        return task;
+    }
+
+    /** 仅保留当前代的一次唤醒。与请求触发共用 attempted，迟到或已换代时不再回源。 */
+    private void arm(Snapshot target, Supplier<List<RecallItem>> database) {
+        synchronized (lock) {
+            if (closed || target != snapshot || armed == target || attempted == target) return;
+            if (alarm != null) alarm.cancel(false);
+            armed = target;
+            long delay = target.validUntil - System.nanoTime() - TimeUnit.MILLISECONDS.toNanos(config.getRefreshAheadMs());
+            alarm = timer.schedule(() -> {
+                synchronized (lock) {
+                    if (closed || snapshot != target || attempted == target || pending != null
+                            || System.nanoTime() >= target.validUntil) return;
+                    attempted = target;
+                    count("timed_refresh");
+                    try { submitLoad(target.limit, database, target.validUntil, false); }
+                    catch (RejectedExecutionException rejected) { count("database_rejected"); }
+                }
+            }, delay, TimeUnit.NANOSECONDS);
+        }
+    }
+
     private void count(String outcome) { meters.counter("recsys.recall.hot", "outcome", outcome).increment(); }
     @Override public void close() {
-        closed = true;
+        synchronized (lock) {
+            closed = true;
+            if (timer != null) timer.shutdownNow();
+        }
         var active=batch.get();
         if(active!=null) active.done.cancel(false);
         RecallExecution.stop(redisPool);
