@@ -80,6 +80,8 @@ class RecallGatewayProbe extends RecommendIntegrationTest {
             assertTrue(redis.delete(key));
             read(client,target,9060,"invalidate",issued);
             assertEquals(12,issued.size());
+            String window=System.getProperty("batch2.gateway");
+            if(window!=null) measure(edge,client,target,Path.of(window),issued);
         } finally {
             edge.destroy();
             if (!edge.waitFor(10,TimeUnit.SECONDS)) {
@@ -116,5 +118,61 @@ class RecallGatewayProbe extends RecommendIntegrationTest {
             assertTrue(issued.add(item.exposureId()));
         }
         return page;
+    }
+
+    record Sample(int seq,long planUs,long sentUs,long endUs,String status,int items,int distinct,int newExposures) {}
+
+    /** 正式窗只请求当前进程创建的回环网关。错主体、重复曝光和未知返回都不得缩小分母。 */
+    private void measure(Process edge,HttpClient client,int target,Path output,HashSet<String> issued) throws Exception {
+        assertFalse(Files.exists(output));
+        var calls=new java.util.ArrayList<java.util.concurrent.Future<Sample>>();
+        var permits=new java.util.concurrent.Semaphore(16);
+        try(var workers=java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            long start=System.nanoTime();
+            for(int i=0;i<600;i++) {
+                int seq=i;
+                long due=500000L*i;
+                long wait=start+due*1000-System.nanoTime();
+                if(wait>0) TimeUnit.NANOSECONDS.sleep(wait);
+                assertTrue(edge.isAlive());
+                if(!permits.tryAcquire()) {
+                    calls.add(java.util.concurrent.CompletableFuture.completedFuture(
+                            new Sample(seq,due,-1,(System.nanoTime()-start)/1000,"notSent",0,0,0)));
+                    continue;
+                }
+                calls.add(workers.submit(()->{
+                    long user=10000L+seq;
+                    var req=HttpRequest.newBuilder(URI.create("http://127.0.0.1:"+target+
+                            "/api/recommend?userId="+user+"&size=3")).timeout(Duration.ofSeconds(10)).GET().build();
+                    long sent=(System.nanoTime()-start)/1000;
+                    String status="error";
+                    int size=0,unique=0,fresh=0;
+                    try {
+                        var response=client.send(req,HttpResponse.BodyHandlers.ofByteArray());
+                        if(response.statusCode()==200) {
+                            var page=objectMapper.readValue(response.body(),RecommendResponse.class);
+                            assertEquals(user,page.userId());
+                            size=page.items().size();
+                            unique=(int)page.items().stream().map(x->x.itemId()).distinct().count();
+                            synchronized(issued) {
+                                for(var item:page.items()) if(item.exposureId()!=null && issued.add(item.exposureId())) fresh++;
+                            }
+                            if(size==3 && unique==3 && fresh==3) status="success";
+                        } else if(response.statusCode()==429 || response.statusCode()==503) status="refused";
+                    } catch(java.net.http.HttpTimeoutException timeout) {
+                        status="timeout";
+                    } catch(java.io.IOException failed) {
+                        status="error";
+                    } finally {
+                        permits.release();
+                    }
+                    return new Sample(seq,due,sent,(System.nanoTime()-start)/1000,status,size,unique,fresh);
+                }));
+            }
+            var rows=new java.util.ArrayList<Sample>();
+            for(var call:calls) rows.add(call.get(15,TimeUnit.SECONDS));
+            Files.write(output,objectMapper.writeValueAsBytes(rows),java.nio.file.StandardOpenOption.CREATE_NEW);
+            assertEquals(600,rows.stream().filter(row->row.status().equals("success")).count());
+        }
     }
 }

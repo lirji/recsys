@@ -1,0 +1,36 @@
+import unittest
+from check_isolated_feed_load import summarize
+
+
+class WindowTest(unittest.TestCase):
+    def setUp(self):
+        self.rows = [dict(seq=i, status='success', planUs=i*500000, sentUs=i*500000+3,
+                          endUs=i*500000+i+4, items=3, distinct=3, newExposures=3) for i in range(600)]
+
+    def test_fixed_window_and_nearest_rank(self):
+        result = summarize(self.rows)
+        self.assertTrue(result['full'])
+        self.assertEqual(2, result['successRps'])
+        self.assertEqual({'50': 300, '95': 570, '99': 594}, result['successUs'])
+
+    def test_failure_keeps_denominator(self):
+        self.rows[0]['status'] = 'notSent'
+        self.rows[1].update(status='timeout', endUs=10_500_003)
+        self.rows[2]['status'] = 'refused'
+        result = summarize(self.rows)
+        self.assertFalse(result['full'])
+        self.assertEqual(599, result['sent'])
+        self.assertEqual(597, result['terminal']['success'])
+        self.assertEqual(600, sum(result['terminal'].values()))
+
+    def test_no_duplicate_or_false_success(self):
+        for mutation in (dict(seq=3), dict(newExposures=2), dict(distinct=1), dict(items=2),
+                         dict(sentUs=-1), dict(planUs=77), dict(status='unknown')):
+            with self.assertRaises(ValueError):
+                summarize([dict(self.rows[0], **mutation)] + self.rows[1:])
+        with self.assertRaises(ValueError):
+            summarize(self.rows[1:])
+
+
+if __name__ == '__main__':
+    unittest.main()
