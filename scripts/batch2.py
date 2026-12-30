@@ -1,0 +1,236 @@
+"""第二批隔离回归。只接受内置套件，专项实链与组件回归分别计数。"""
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+import xml.etree.ElementTree as ET
+
+PROJECT = Path(__file__).resolve().parents[1]
+SUITES = json.loads(Path(__file__).with_name('batch2_suites.json').read_text())
+LAB = PROJECT / 'docs/plans/recsys-upgrade/batch-2/LAB.md'
+CASES = {n: re.findall(r'`([a-z-]+)`', col) for n, col in re.findall(
+    r'^\|\[(\d\d)\]\([^|]+\)\|([^|]+)\|', LAB.read_text(), re.M)}
+ENV = {k: os.environ[k] for k in ('HOME', 'PATH', 'JAVA_HOME', 'LANG', 'TMPDIR', 'USER') if k in os.environ}
+ENV.update(JAVA_TOOL_OPTIONS='-XX:ActiveProcessorCount=2', PYTHONDONTWRITEBYTECODE='1')
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def command(*args):
+    return subprocess.check_output(args, cwd=PROJECT, text=True, env=ENV, timeout=30).strip()
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def write(path, data):
+    # 同目录发布，禁止重试覆盖第一次执行的结果。
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
+        f.write((json.dumps(data, sort_keys=True, ensure_ascii=False) + '\n').encode())
+        f.flush()
+        os.fsync(f.fileno())
+    try:
+        os.link(f.name, path)
+    finally:
+        Path(f.name).unlink()
+
+
+def read(path):
+    require(not path.is_symlink() and path.is_file() and path.stat().st_size <= 4000000, '证据文件异常')
+    return json.loads(path.read_text())
+
+
+def manifest(items, run_id, revision):
+    require(set(CASES) == set(SUITES) and sum(map(len, CASES.values())) == 74, '场景目录不完整')
+    require(items and items == sorted(set(items)) and set(items) <= set(SUITES), '编号不合法')
+    require(str(uuid.UUID(run_id)) == run_id, '运行号不合法')
+    required = set(s for n in items for s in SUITES[n])
+    suites = {}
+    for file in command('git', 'ls-files', '*/src/test/java/*.java').splitlines():
+        path = PROJECT / file
+        if path.stem not in required:
+            continue
+        require(path.stem not in suites, '测试类重名')
+        module, name = file[:-5].split('/src/test/java/')
+        source = path.read_text()
+        methods = re.findall(r'@Test\b[^{};]*?void\s+(\w+)\s*\(', source)
+        require(methods and len(methods) == len(re.findall(r'@Test\b', source)), '核实测试方法 ' + file)
+        suites[path.stem] = dict(module=module, name=name.replace('/', '.'), methods=sorted(methods))
+    require(set(suites) == required, '缺少测试源码')
+    return dict(schema=1, runId=run_id, revision=revision, items=items, suites=suites,
+                profile='component', scenarios={n: CASES[n] for n in items}, scope='b2-' + run_id)
+
+
+def preflight(plan):
+    require(not command('git', 'status', '--porcelain'), '工作树不干净')
+    require(plan == manifest(plan['items'], plan['runId'], command('git', 'rev-parse', 'HEAD')), '计划漂移')
+    for key in ('DOCKER_HOST', 'DOCKER_CONTEXT', 'TESTCONTAINERS_HOST_OVERRIDE',
+                'TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE'):
+        require(not os.getenv(key), '拒绝 Docker 覆盖 ' + key)
+    host = command('docker', 'context', 'inspect', '--format', '{{.Endpoints.docker.Host}}')
+    require(host.startswith('unix:///') and Path(host[7:]).is_socket(), '仅允许本机 Docker')
+    require(Path(host[7:]).samefile('/var/run/docker.sock'), 'Docker 与测试端点不一致')
+    config = Path.home() / '.testcontainers.properties'
+    if config.exists():
+        for line in config.read_text().splitlines():
+            if re.match(r'^\s*docker[.]host\b', line):
+                require(line.partition('=')[2].strip().replace(chr(92), '') == host, '测试端点不一致')
+    java = command('mvn', '-v')
+    require('Java version: 21.' in java, '需要 JDK 21')
+    return dict(runId=plan['runId'], scope=plan['scope'], docker=command('docker', 'info', '--format', '{{.ID}}'),
+                maven=java.splitlines()[0], python=sys.version.split()[0])
+
+
+def report(xml, spec):
+    require(xml.tag == 'testsuite' and xml.attrib['name'] == spec['name'], '测试类不符')
+    tests = xml.findall('testcase')
+    require(len(tests) == int(xml.attrib['tests']) > 0, '测试分母不符')
+    require(not any(int(xml.attrib[k]) for k in ('failures', 'errors', 'skipped')), '存在失败或跳过')
+    names = []
+    for test in tests:
+        require(test.attrib['classname'] == spec['name'] and not any(
+            test.find(tag) is not None for tag in ('failure', 'error', 'skipped', 'flakyFailure', 'flakyError')),
+            '测试结果异常')
+        names.append(test.attrib['name'])
+    require(all(names.count(m) == 1 for m in spec['methods']), '必测方法缺失或重复')
+    return sorted(names)
+
+
+def collect(plan, since):
+    results = {}
+    for key, spec in plan['suites'].items():
+        paths = list(PROJECT.glob('recsys-*/target/surefire-reports/TEST-*.' + key + '.xml'))
+        fresh = [p for p in paths if p.stat().st_mtime_ns >= since]
+        require(len(fresh) == 1, '报告缺失、重名或过期 ' + key)
+        path = fresh[0]
+        require(path.resolve() == PROJECT / spec['module'] / 'target/surefire-reports' /
+                ('TEST-' + spec['name'] + '.xml'), '报告路径错误')
+        results[key] = report(ET.parse(path).getroot(), spec)
+    return results
+
+
+def launch(args, log, seconds):
+    with log.open('xb') as out:
+        proc = subprocess.Popen(args, cwd=PROJECT, env=ENV, stdout=out, stderr=out, start_new_session=True)
+        try:
+            return proc.wait(timeout=seconds)
+        except BaseException:
+            # 只终止自己创建的进程组，保留未完成状态供 inspect 检查。
+            os.killpg(proc.pid, signal.SIGTERM)
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait()
+            raise
+
+
+def run(root, plan, resources):
+    root.mkdir(mode=0o700)
+    write(root / 'plan.json', plan)
+    write(root / 'resources.json', resources)
+    write(root / 'intent.json', dict(runId=plan['runId'], started=time.time_ns(), pid=os.getpid()))
+    if '14' in plan['items']:
+        code = launch([sys.executable, '-B', 'scripts/test_local_authz.py', '-v'], root / 'auth.log', 60)
+        if code:
+            return 1
+    modules = sorted(set(s['module'] for s in plan['suites'].values()))
+    since = time.time_ns()
+    code = launch(['mvn', '-o', '-B', '-fae', '-am', '-pl', ','.join(modules),
+                   '-Dsurefire.failIfNoSpecifiedTests=false', '-Dtest=' + ','.join(sorted(plan['suites'])),
+                   'test'], root / 'build.log', 3600)
+    write(root / 'exit.json', dict(runId=plan['runId'], code=code))
+    if code:
+        return 1
+    methods = collect(plan, since)
+    require(preflight(plan) == resources, '执行期间环境改变')
+    write(root / 'methods.json', dict(runId=plan['runId'], scope=plan['scope'], methods=methods))
+    write(root / 'summary.json', summary(root, plan))
+    return 0
+
+
+def summary(root, plan):
+    require(read(root / 'plan.json') == plan, '批次不符')
+    for key in ('resources', 'intent', 'methods', 'exit'):
+        row = read(root / (key + '.json'))
+        require(row['runId'] == plan['runId'], '跨批次证据')
+    require(row['code'] == 0, '构建失败')
+    record = read(root / 'methods.json')
+    methods = record['methods']
+    require(record['scope'] == plan['scope'] == read(root / 'resources.json')['scope'], '范围漂移')
+    require(set(methods) == set(plan['suites']), '套件缺失')
+    for key, spec in plan['suites'].items():
+        require(all(methods[key].count(m) == 1 for m in spec['methods']), '方法不足')
+    files = ['plan.json', 'intent.json', 'resources.json', 'methods.json', 'exit.json', 'build.log']
+    if '14' in plan['items']:
+        files.append('auth.log')
+        auth = (root / 'auth.log').read_text()
+        require('Ran 3 tests' in auth and auth.rstrip().endswith('OK'), '权限预检不完整')
+    require(all((root / f).is_file() and not (root / f).is_symlink() and (root / f).stat().st_size
+                for f in files), '原始证据缺失')
+    return dict(runId=plan['runId'], revision=plan['revision'], component='PASS',
+                suites=len(methods), tests=sum(map(len, methods.values())),
+                evidence={f: digest(root / f) for f in files},
+                scenarios={n: dict.fromkeys(c, 'NOT_RUN') for n, c in CASES.items()})
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('action', choices=['init', 'check', 'run', 'verify', 'inspect', 'close'])
+    parser.add_argument('--root', type=Path, required=True)
+    parser.add_argument('--plan', type=Path, required=True)
+    parser.add_argument('--item', action='append')
+    parser.add_argument('--case', default='component')
+    args = parser.parse_args()
+    root = args.root.absolute()
+    require(root.resolve() == root and not root.is_relative_to(PROJECT), '证据目录必须在仓库外且无链接')
+    if args.action == 'init':
+        items = sorted(args.item or SUITES)
+        write(args.plan, manifest(items, root.name, command('git', 'rev-parse', 'HEAD')))
+        return 0
+    plan = read(args.plan)
+    require(not args.item or sorted(args.item) == plan['items'], '选择与冻结分母不符')
+    require(args.case == 'component', '尚未接入该专项，不允许回退到组件测试')
+    if args.action in ('check', 'run'):
+        require(root.name == plan['runId'], '目录名须等于运行号')
+        require(not root.exists(), '运行目录已存在')
+        with open(command('git', 'rev-parse', '--absolute-git-dir') + '/batch2.lock', 'a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            resources = preflight(plan)
+            if args.action == 'run':
+                return run(root, plan, resources)
+        return 0
+    require(read(root / 'plan.json') == plan, '运行计划不符')
+    if args.action == 'inspect':
+        print(plan['runId'], sorted(p.name for p in root.iterdir()))
+        return 0
+    expected = summary(root, plan)
+    require(read(root / 'summary.json') == expected, '报告不一致')
+    if args.action == 'close':
+        # 组件容器归各套件的 Testcontainers 生命周期管理。这里仅封存，绝不清共享资源。
+        write(root / 'closed.json', dict(runId=plan['runId'], summary=digest(root / 'summary.json')))
+    print('组件回归通过', expected['suites'], expected['tests'], '专项场景未执行')
+    return 0
+
+
+if __name__ == '__main__':
+    os.umask(0o077)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(2))
+    try:
+        sys.exit(main())
+    except (OSError, ValueError, KeyError, TypeError, ET.ParseError, subprocess.SubprocessError) as error:
+        print('BLOCKED', error, file=sys.stderr)
+        sys.exit(2)

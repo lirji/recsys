@@ -1,0 +1,150 @@
+{
+  "04": [
+    "ImportR9EmbeddingsPostgresTest",
+    "RecallArtifactsTest",
+    "R9RecallPostgresTest"
+  ],
+  "07": [
+    "FeedbackGenerationTest",
+    "EngineInputsPostgresTest",
+    "RecommendIntegrationTest",
+    "RecCacheRedisTest",
+    "CandidateFlightsTest",
+    "VersionedSeenKafkaRedisTest"
+  ],
+  "08": [
+    "ColdCatalogInitializationTest"
+  ],
+  "10": [
+    "FrozenAdCvrPostgresTest",
+    "AdCvrSamplesPostgresTest",
+    "SyncAdEventLogPostgresTest"
+  ],
+  "11": [
+    "DfmCvrServiceTest",
+    "SearchAdsCvrTest"
+  ],
+  "12": [
+    "VerifiedExperimentJobTest"
+  ],
+  "13": [
+    "BudgetAccountPostgresTest",
+    "ClickSettlementPostgresTest",
+    "ConversionSettlementPostgresTest",
+    "BillingRecoveryPostgresKafkaTest",
+    "ReconciliationPostgresTest",
+    "ReconciliationOnlinePostgresTest",
+    "CatalogLeaseExitTest",
+    "CatalogRecoveryTest",
+    "CatalogProjectionPostgresTest",
+    "CatalogProjectionKafkaTest",
+    "BehaviorEventsKafkaTest",
+    "NaturalEventsKafkaTest",
+    "SeenRecoveryPostgresTest",
+    "SeenRecoveryKafkaRedisTest",
+    "FeatureRecoveryTest",
+    "SessionProjectionTest",
+    "FinanceCommandPostgresTest",
+    "CampaignBudgetPostgresTest",
+    "CampaignPostgresTest",
+    "PilotDeliveryPostgresTest",
+    "ConversionInboxPostgresTest",
+    "PilotTradeLoopbackPostgresTest",
+    "SimulationCatalogPostgresTest",
+    "AdSimulationPostgresTest",
+    "ExperiencePostgresTest",
+    "ObservationPostgresTest",
+    "PersonalDeliveryPostgresTest",
+    "ModelRegistryPostgresTest",
+    "FeatureParityJobTest"
+  ],
+  "14": [
+    "GatewaySecurityConfigTest",
+    "PersonalEdgeTest",
+    "ResourceAccessTest",
+    "PreferencePostgresTest"
+  ],
+  "15": [
+    "VerifiedReceiptPostgresTest",
+    "PersonalChainIntegrationTest",
+    "PersonalDeliveryPostgresTest",
+    "SeenRecoveryKafkaRedisTest"
+  ],
+  "17": [
+    "CatalogApplicationTest",
+    "CatalogPhysicalTransactionTest",
+    "CatalogWireKafkaTest",
+    "CatalogLeaseExitTest",
+    "CatalogRecoveryTest",
+    "CatalogProjectionKafkaTest",
+    "CatalogProjectionPostgresTest",
+    "CampaignPostgresTest"
+  ],
+  "18": [
+    "PilotDeliveryPostgresTest",
+    "CampaignBudgetPostgresTest",
+    "ConversionInboxPostgresTest",
+    "BillingEventsKafkaTest",
+    "PilotTradeLoopbackPostgresTest",
+    "PilotDeliveryControllerTest",
+    "PartnerMutualTlsTest"
+  ],
+  "19": [
+    "ObservationPostgresTest",
+    "SystemObservationHttpTest"
+  ],
+  "20": [
+    "ExperimentVersionPostgresTest",
+    "ExperimentVersionCacheTest",
+    "ExperimentReportBindingTest",
+    "ExperimentReportPostgresTest",
+    "ReportPublicationPostgresTest",
+    "ExperimentContextPostgresTest"
+  ],
+  "22": [
+    "FeatureWireTest",
+    "FeatureRedisTest",
+    "FeatureRecoveryTest",
+    "RealtimeProjectionRedisTest"
+  ],
+  "23": [
+    "TrialEvaluationTest",
+    "TrialAssignmentPostgresTest",
+    "PilotDeliveryPostgresTest",
+    "PilotTradeLoopbackPostgresTest",
+    "PartnerMutualTlsTest"
+  ],
+  "35": [
+    "PersonalSessionPostgresTest",
+    "SessionInterestScorerTest",
+    "PersonalDeliveryPostgresTest",
+    "SessionProjectionTest"
+  ],
+  "38": [
+    "TitleDictionaryPostgresTest",
+    "SearchRelevanceScorerTest",
+    "TitleDictionaryJobTest"
+  ],
+  "39": [
+    "SearchPipelineTest",
+    "PersonalDeliveryPostgresTest"
+  ],
+  "40": [
+    "PublishedSearchTest",
+    "SearchPipelineTest",
+    "SearchFusionTest",
+    "SearchExecutionTest",
+    "PersonalDeliveryPostgresTest"
+  ],
+  "41": [
+    "ImageQueryServiceTest",
+    "PersonalDeliveryPostgresTest"
+  ],
+  "45": [
+    "FinanceCommandPostgresTest",
+    "PilotWorkerTest",
+    "CampaignBudgetPostgresTest",
+    "PilotTradeLoopbackPostgresTest",
+    "PilotAdminBoundaryTest"
+  ]
+}

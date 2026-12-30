@@ -1,0 +1,94 @@
+"""只用临时目录与合成测试报告检查验收门禁。"""
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+from xml.etree import ElementTree as ET
+
+import batch2 as b
+
+
+class GateTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.spec = dict(module='recsys-test', name='lab.Test', methods=['probe'])
+        self.plan = dict(runId='one', revision='abc', scope='b2-one', items=['08'], suites={'Test': self.spec})
+        self.xml = ET.fromstring(
+            '<testsuite name="lab.Test" tests="1" skipped="0" failures="0" errors="0">'
+            '<testcase name="probe" classname="lab.Test"/></testsuite>')
+
+    def test_denominator(self):
+        self.assertEqual(21, len(b.SUITES))
+        self.assertEqual(set(b.SUITES), set(b.CASES))
+        self.assertEqual(74, sum(len(set(c)) for c in b.CASES.values()))
+
+    def test_no_skips_or_missing_methods(self):
+        self.assertEqual(['probe'], b.report(self.xml, self.spec))
+        for key in ('skipped', 'failures', 'errors', 'tests'):
+            bad = ET.fromstring(ET.tostring(self.xml))
+            bad.set(key, '0' if key == 'tests' else '1')
+            with self.assertRaises(ValueError):
+                b.report(bad, self.spec)
+        for field in ('name', 'classname'):
+            bad = ET.fromstring(ET.tostring(self.xml))
+            bad[0].set(field, 'other')
+            with self.assertRaises(ValueError):
+                b.report(bad, self.spec)
+        ET.SubElement(self.xml[0], 'skipped')
+        with self.assertRaises(ValueError):
+            b.report(self.xml, self.spec)
+
+    def test_old_missing_duplicate(self):
+        with patch.object(b, 'PROJECT', self.root):
+            with self.assertRaises(ValueError):
+                b.collect(self.plan, 0)
+            for module in ('recsys-test', 'recsys-duplicate'):
+                file = self.root / module / 'target/surefire-reports/TEST-lab.Test.xml'
+                file.parent.mkdir(parents=True)
+                file.write_bytes(ET.tostring(self.xml))
+                if module == 'recsys-test':
+                    self.assertEqual({'Test': ['probe']}, b.collect(self.plan, 0))
+                    with self.assertRaises(ValueError):
+                        b.collect(self.plan, file.stat().st_mtime_ns + 1)
+            with self.assertRaises(ValueError):
+                b.collect(self.plan, 0)
+
+    def test_fresh_directory_and_failed_process(self):
+        root = self.root / 'one'
+        with patch.object(b, 'launch', return_value=1):
+            self.assertEqual(1, b.run(root, self.plan, {}))
+            self.assertFalse((root / 'summary.json').exists())
+            with self.assertRaises(FileExistsError):
+                b.run(root, self.plan, {})
+
+    def test_evidence(self):
+        root = self.root
+        b.write(root / 'plan.json', self.plan)
+        with self.assertRaises(FileExistsError):
+            b.write(root / 'plan.json', {})
+        for key in ('resources', 'intent', 'exit', 'methods'):
+            b.write(root / (key + '.json'), dict(runId='one', scope='b2-one', code=0, methods={'Test': ['probe']}))
+        log = root / 'build.log'
+        log.write_text('ok')
+        original = b.summary(root, self.plan)
+        self.assertEqual(1, original['tests'])
+        self.assertEqual('NOT_RUN', original['scenarios']['08']['cold'])
+        log.write_text('modified')
+        self.assertNotEqual(original, b.summary(root, self.plan))
+        for bad in ('{"runId":"other"}', '{"runId":"one","scope":"wrong","methods":{}}', '{'):
+            (root / 'methods.json').write_text(bad)
+            with self.assertRaises(ValueError):
+                b.summary(root, self.plan)
+
+    def test_remote_endpoint_blocks_before_execution(self):
+        with patch.object(b, 'command', return_value=''), patch.object(b, 'manifest', return_value=self.plan), \
+                patch.dict(b.os.environ, DOCKER_HOST='tcp://example.invalid'), patch.object(b, 'launch') as launch:
+            with self.assertRaises(ValueError):
+                b.preflight(self.plan)
+            launch.assert_not_called()
+
+
+if __name__ == '__main__':
+    unittest.main()
