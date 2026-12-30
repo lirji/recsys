@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.recsys.recengine.persistence.mapper.primary.ImageCommandMapper">
+    <sql id="owner">
+        scope=#{p.scope} AND subject=#{p.subject} AND source=#{p.source} AND device=#{p.device}
+    </sql>
+    <select id="lockScope" resultType="boolean" flushCache="true">
+        SELECT true FROM pg_advisory_xact_lock(hashtextextended('synthetic-images/'||#{scope},0))
+    </select>
+    <select id="now" resultType="long">
+        SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint
+    </select>
+    <update id="expire">
+        UPDATE personal_image_command SET state='EXPIRED',pattern_hash='',pin=''
+        WHERE scope=#{scope} AND state='READY' AND expires_ms &lt;= #{now}
+    </update>
+    <delete id="purge">
+        DELETE FROM personal_image_command WHERE scope=#{scope} AND expires_ms &lt;= #{before}
+    </delete>
+    <select id="owners" resultType="com.recsys.common.personal.PersonalIdentity">
+        SELECT DISTINCT scope,subject,source,device FROM personal_image_command
+        WHERE scope=#{scope} AND state='READY'
+    </select>
+    <select id="available" resultType="boolean">
+        SELECT count(*)&lt;512 AND count(*) FILTER(WHERE subject=#{p.subject})&lt;32
+        <if test="!deleting">
+            AND count(*) FILTER(WHERE state='READY')&lt;32
+            AND count(*) FILTER(WHERE state='READY' AND subject=#{p.subject})&lt;2
+        </if>
+        FROM personal_image_command WHERE scope=#{p.scope}
+    </select>
+    <select id="find" resultType="com.recsys.recengine.persistence.mapper.primary.ImageCommandMapper$Row">
+        SELECT ref,state,pin,pattern_hash,expires_ms FROM personal_image_command WHERE <include refid="owner"/>
+        <choose><when test="command != null">AND command_id=#{command}</when><otherwise>AND ref=#{ref}</otherwise></choose>
+    </select>
+    <insert id="insert">
+        INSERT INTO personal_image_command(scope,subject,source,device,command_id,ref,state,pin,pattern_hash,expires_ms)
+        VALUES(#{p.scope},#{p.subject},#{p.source},#{p.device},#{command},#{row.ref},#{row.state},#{row.pin},
+          #{row.patternHash},#{row.expiresMs})
+    </insert>
+    <update id="remove">
+        UPDATE personal_image_command SET state='DELETED',pattern_hash='',pin='' WHERE <include refid="owner"/>
+        <if test="command != null">AND command_id=#{command}</if>
+    </update>
+</mapper>

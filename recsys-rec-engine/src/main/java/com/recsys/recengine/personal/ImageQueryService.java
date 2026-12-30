@@ -19,7 +19,7 @@ import java.util.function.LongSupplier;
 
 import static com.recsys.platform.web.PersonalRequests.*;
 
-/** 单实例隔离图片试验。仅接受服务端签准的合成样板。保留短时向量，内容字节在本次调用结束前清零。 */
+/** 隔离图片试验。仅接受服务端签准的合成样板。保留短时向量，内容字节在本次调用结束前清零。 */
 @Service
 @ConditionalOnProperty(name={"recsys.personal.images.enabled","recsys.personal.search.enabled"},havingValue="true")
 public final class ImageQueryService implements AutoCloseable {
@@ -38,6 +38,7 @@ public final class ImageQueryService implements AutoCloseable {
     private final Object gate=new Object();
     private final Map<Key,Entry> entries=new HashMap<>();
     private volatile boolean stopped;
+    private SharedImageCommands shared;
 
     private record Key(PersonalIdentity owner,UUID command) {}
     enum State { PENDING, READY, DELETED, EXPIRED }
@@ -60,7 +61,6 @@ public final class ImageQueryService implements AutoCloseable {
     }
 
     /** 只有隔离开关和版本许可均成立时才创建入口。该试验不跨实例保存或传递内容。 */
-    @Autowired
     public ImageQueryService(PersonalSearchService search,
                              @Value("${recsys.integration.scope}") String scope,
                              @Value("${recsys.personal.search.dataset}") String dataset,
@@ -68,6 +68,20 @@ public final class ImageQueryService implements AutoCloseable {
                              @Value("${recsys.personal.images.sha256:}") String pin,
                              @Value("${recsys.personal.images.ttl-seconds:90}") int seconds) throws Exception {
         this(search,loadIndex(file,pin,scope,dataset),seconds,System::currentTimeMillis);
+    }
+
+    /** 共享模式显式绑定主源。开关启用但组件缺失时拒绝退回单机。 */
+    @Autowired
+    public ImageQueryService(PersonalSearchService search,
+                             @Value("${recsys.integration.scope}") String scope,
+                             @Value("${recsys.personal.search.dataset:}") String dataset,
+                             @Value("${recsys.personal.images.manifest:}") String file,
+                             @Value("${recsys.personal.images.sha256:}") String pin,
+                             @Value("${recsys.personal.images.ttl-seconds:90}") int seconds,
+                             @Value("${recsys.personal.images.shared:false}") boolean enabled,
+                             org.springframework.beans.factory.ObjectProvider<SharedImageCommands> store) throws Exception {
+        this(search,scope,dataset,file,pin,seconds);
+        if(enabled) shared=store.getObject();
     }
 
     private static SyntheticPosterIndex loadIndex(String file,String pin,String scope,String dataset) {
@@ -86,8 +100,13 @@ public final class ImageQueryService implements AutoCloseable {
         ttl=seconds*1000L;
     }
 
+    ImageQueryService(PersonalSearchService search,SyntheticPosterIndex index,int seconds,SharedImageCommands shared) {
+        this(search,index,seconds,System::currentTimeMillis);
+        this.shared=Objects.requireNonNull(shared);
+    }
+
     @PostConstruct void start() {
-        if(index==null) return;
+        if(index==null && shared==null) return;
         sweeper.scheduleWithFixedDelay(this::sweep,1,2,TimeUnit.SECONDS);
     }
 
@@ -111,6 +130,12 @@ public final class ImageQueryService implements AutoCloseable {
             if(bytes.length>LocalPaletteEncoder.MAX_BYTES) throw new PublicHttpException(ErrorCode.PAYLOAD_TOO_LARGE);
             input(length<0 || bytes.length==length);
             String hash=index.checkedDigest(media,bytes);
+            if(shared!=null) {
+                authorize(person);
+                var view=shared.store(person,command,index.version(),hash,ttl,index.expiresAt());
+                authorize(person);
+                return view;
+            }
             return accept(new Key(person,command),hash,bytes,media);
         } catch(IOException|IllegalArgumentException invalid) {
             throw badRequest();
@@ -159,6 +184,7 @@ public final class ImageQueryService implements AutoCloseable {
     /** 每次回查都会复核授权。终态没有可继续搜索的引用。 */
     public View read(PersonalIdentity person,UUID command) {
         authorize(person);
+        if(shared!=null) return shared.read(person,command,index.version());
         synchronized(gate) {
             expire(clock.getAsLong());
             var entry=entries.get(new Key(person,command));
@@ -169,6 +195,7 @@ public final class ImageQueryService implements AutoCloseable {
 
     /** 删除只需要原主体，不依赖继续获批上传。先到的删除也登记墓碑，覆盖网络中还未到达的提交。 */
     public View remove(PersonalIdentity person,UUID command) {
+        if(shared!=null) return shared.store(person,command,null,null,0,0);
         synchronized(gate) {
             long now=clock.getAsLong();
             expire(now);
@@ -187,6 +214,17 @@ public final class ImageQueryService implements AutoCloseable {
     /** 检索线程只取得不可逆的候选次序，签发前重新核验同一临时对象。 */
     SearchPipeline.Visual resolve(PersonalIdentity owner,UUID reference) {
         authorize(owner);
+        if(shared!=null) {
+            shared.resolve(owner,reference,index.version());
+            return new SearchPipeline.Visual(index.version(),()->{
+                authorize(owner);
+                String hash=shared.resolve(owner,reference,index.version());
+                return index.nearestExample(hash,100);
+            },()->{
+                authorize(owner);
+                shared.resolve(owner,reference,index.version());
+            });
+        }
         Entry entry;
         synchronized(gate) {
             expire(clock.getAsLong());
@@ -215,6 +253,7 @@ public final class ImageQueryService implements AutoCloseable {
             if(stopped || index==null || clock.getAsLong()>=index.expiresAt()) throw denied();
             search.imagesAllowed(p);
         } catch(RuntimeException denied) {
+            if(shared!=null && !stopped && index!=null) shared.revoke(p);
             synchronized(gate) {
                 entries.forEach((k,entry)->{
                     if(p.equals(k.owner) && entry.live()) entry.clear(State.DELETED);
@@ -226,6 +265,18 @@ public final class ImageQueryService implements AutoCloseable {
 
     /** 独立回收，不依赖页面存活、再次访问或模型可用性。 */
     void sweep() {
+        if(shared!=null) {
+            try {
+                var active=shared.sweep();
+                if(index!=null) for(var p:active) {
+                    try { authorize(p); } catch(PublicHttpException revoked) { /* 已清除该主体引用。 */ }
+                }
+            } catch(RuntimeException unavailable) {
+                // 短时断库不能使调度线程永久退出；查询本身也按库时拒绝过期引用。
+                org.slf4j.LoggerFactory.getLogger(ImageQueryService.class).warn("临时图案回收未完成，下一轮重试");
+            }
+            return;
+        }
         List<PersonalIdentity> owners;
         synchronized(gate) {
             expire(clock.getAsLong());

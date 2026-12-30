@@ -128,6 +128,23 @@ public final class SyntheticPosterIndex {
         return encoder.embedImage(image);
     }
 
+    /** 跨实例只传递批准样板的摘要，由当前实例重建并立即清理查询向量。 */
+    public List<Long> nearestExample(String hash,int limit) {
+        for(var sample:examples) {
+            byte[] data=Base64.getDecoder().decode(sample.data());
+            float[] vector=null;
+            try {
+                if(!digest(data).equals(hash)) continue;
+                vector=encode(sample.mediaType(),data);
+                return nearest(vector,limit);
+            } finally {
+                Arrays.fill(data,(byte)0);
+                if(vector!=null) Arrays.fill(vector,0);
+            }
+        }
+        throw new IllegalArgumentException("未授权的样板引用");
+    }
+
     /** 仅在同空间内求余弦，返回稳定名次，不向外公开向量或相似度。 */
     public List<Long> nearest(float[] values,int limit) {
         return nearest(values,limit,.96);

@@ -421,4 +421,38 @@ class PersonalDeliveryPostgresTest {
         assertThat(PublicReasonProjector.project(List.of("I2I","U2U"))).isNull();
         assertThat(PublicReasonProjector.display("wrong","TRENDING")).isNull();
     }
+    @Test void sharedSyntheticReferencesRespectDeletionExpiryAndRevocation(@org.junit.jupiter.api.io.TempDir java.nio.file.Path temp) throws Exception {
+        db.execute(new ClassPathResource("db/personal-images/V001__temporary.sql").getContentAsString(StandardCharsets.UTF_8));
+        var index=ImageQueryServiceTest.index(temp,System.currentTimeMillis());
+        var gate=mock(PersonalSearchService.class);
+        var example=index.examples().getFirst();
+        var data=Base64.getDecoder().decode(example.data());
+        try(var a=new ImageQueryService(gate,index,90,new SharedImageCommands(session,"test"));
+            var b=new ImageQueryService(gate,index,90,new SharedImageCommands(session,"test"))) {
+            java.util.function.Function<UUID,ImageQueryService.View> submit=command ->
+                    a.put(PERSON,command,example.mediaType(),data.length,new java.io.ByteArrayInputStream(data));
+            var view=submit.apply(id);
+            assertThat(b.read(PERSON,id)).isEqualTo(view);
+            assertThatThrownBy(()->b.read(OTHER,id)).isInstanceOf(com.recsys.platform.web.PublicHttpException.class);
+            var visual=b.resolve(PERSON,UUID.fromString(view.imageRef()));
+            assertThat(visual.reader().call()).containsExactly(10L);
+            b.remove(PERSON,id);
+            assertThatThrownBy(visual.check()::run).isInstanceOf(com.recsys.platform.web.PublicHttpException.class);
+            assertThat(submit.apply(id).state()).isEqualTo("DELETED");
+            UUID early=UUID.randomUUID();
+            b.remove(PERSON,early);
+            assertThat(submit.apply(early).imageRef()).isNull();
+            UUID stale=UUID.randomUUID();
+            submit.apply(stale);
+            db.update("UPDATE personal_image_command SET expires_ms=expires_ms-100000 WHERE command_id=?",stale);
+            b.sweep();
+            assertThat(a.read(PERSON,stale).state()).isEqualTo("EXPIRED");
+            UUID revoked=UUID.randomUUID();
+            submit.apply(revoked);
+            doThrow(com.recsys.platform.web.PersonalRequests.denied()).when(gate).imagesAllowed(PERSON);
+            b.sweep();
+            assertThat(db.queryForObject("SELECT count(*) FROM personal_image_command WHERE pattern_hash!=''",Integer.class)).isZero();
+            assertThat(a.storedVectors()+b.storedVectors()).isZero();
+        }
+    }
 }
