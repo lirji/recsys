@@ -30,7 +30,7 @@ python3 -B scripts/batch2.py verify --plan "$PLAN" --root "$ROOT"
 python3 -B scripts/batch2.py close --plan "$PLAN" --root "$ROOT"
 ```
 
-省略 init 的全部 `--item` 才选 21 项。04 要求已核对的 `BATCH2_MIND` 文件。11 需要 `BATCH2_DFM` 指向合成训练目录，`BATCH2_DFM_PIN` 取事先复核的训练清单摘要。不要现场从待验模型生成准入摘要。目录创建后不会复用，失败用 inspect 和受限日志定位，重新执行需另起 UUID。inspect、verify、close 可省略 --plan，使用批次内的计划。verify 从 Git 原始提交重新读取测试方法，旧提交必须在本地可读。close 只写封存标记。容器由各测试自行回收，异常退出不能按端口或名称猜测归属。
+省略 init 的全部 `--item` 才选 21 项。04 要求已核对的 `BATCH2_MIND` 文件。11 需要 `BATCH2_DFM` 指向合成训练目录，`BATCH2_DFM_PIN` 取事先复核的训练清单摘要。不要现场从待验模型生成准入摘要。目录创建后不会复用，失败用 inspect 和受限日志定位，重新执行需另起 UUID。inspect、verify、close 可省略 --plan，使用批次内的计划。verify 从 Git 原始提交重新读取测试方法，旧提交必须在本地可读。close 首次封存时等待 Testcontainers 回收，按日志里记录的完整 ID 核实容器已不存在。失败或中断后用 `python3 -B scripts/batch2.py inspect --root "$ROOT" --live` 查询未回收项。Docker 前后身份必须与批次一致。查询缺项、镜像不符或仍有容器时禁止首次封存。命令不发停止或删除操作。已有封存支持断网复验。未写入日志的资源、网络和卷不能从零条启动记录推断已清理。
 
 ### 扩展专项
 
@@ -114,7 +114,7 @@ mvn -o -B -pl recsys-gateway,recsys-behavior,recsys-advertiser,recsys-ad,recsys-
 - 每域 journal 需有独立、有序的提交记录。seq 从 1 连续编号，另含 mode、commitId、atMs 和回放前 recoverable 布尔值。首个缺口后停止推进连续水位，首条即缺且无已知恢复点时拒绝。独立复核联合及各模式 RPO，单模式超标不能通过。
 
 ```bash
-(cd scripts && python3 -B -m unittest test_batch2 test_batch2_search test_batch2_observation test_batch2_recovery test_recovery_evidence test_isolated_feed_load test_cvr_rollout test_local_authz)
+(cd scripts && python3 -B -m unittest test_batch2 test_batch2_resources test_batch2_search test_batch2_observation test_batch2_recovery test_recovery_evidence test_isolated_feed_load test_cvr_rollout test_local_authz)
 ```
 
 <a id="bootstrap"></a>

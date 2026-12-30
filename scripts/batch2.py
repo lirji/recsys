@@ -14,6 +14,8 @@ import time
 import uuid
 import xml.etree.ElementTree as ET
 
+import batch2_resources
+
 PROJECT = Path(__file__).resolve().parents[1]
 SUITES = json.loads(Path(__file__).with_name('batch2_suites.json').read_text())
 LAB = PROJECT / 'docs/plans/recsys-upgrade/batch-2/LAB.md'
@@ -130,16 +132,13 @@ def manifest(items, run_id, revision, dfm_pin=None, *, archived=False):
                 scenarios={n: CASES[n] for n in items}, scope='b2-' + run_id)
 
 
-def preflight(plan):
-    require(not command('git', 'status', '--porcelain'), '工作树不干净')
-    require(plan == manifest(plan['items'], plan['runId'], command('git', 'rev-parse', 'HEAD'),
-                             plan.get('inputs', {}).get('dfm')), '计划漂移')
+def local_docker(required=True):
     for key in ('DOCKER_HOST', 'DOCKER_CONTEXT', 'TESTCONTAINERS_HOST_OVERRIDE',
                 'TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE'):
         require(not os.getenv(key), '拒绝 Docker 覆盖 ' + key)
     # 仅冷启单测没有容器依赖，仍保留对环境覆盖的拒绝检查。
     docker = None
-    if set(plan['suites']) != {'ColdCatalogInitializationTest'}:
+    if required:
         host = command('docker', 'context', 'inspect', '--format', '{{.Endpoints.docker.Host}}')
         require(host.startswith('unix:///') and Path(host[7:]).is_socket(), '仅允许本机 Docker')
         require(Path(host[7:]).samefile('/var/run/docker.sock'), 'Docker 与测试端点不一致')
@@ -150,6 +149,14 @@ def preflight(plan):
                     require(line.partition('=')[2].strip().replace(chr(92), '') == host, '测试端点不一致')
         docker = command('docker', 'info', '--format', '{{.ID}}')
         require(docker, '未获得 Docker 身份')
+    return docker
+
+
+def preflight(plan):
+    require(not command('git', 'status', '--porcelain'), '工作树不干净')
+    require(plan == manifest(plan['items'], plan['runId'], command('git', 'rev-parse', 'HEAD'),
+                             plan.get('inputs', {}).get('dfm')), '计划漂移')
+    docker = local_docker(set(plan['suites']) != {'ColdCatalogInitializationTest'})
     if '04' in plan['items']:
         mind_input()
     if '11' in plan['items']:
@@ -288,7 +295,9 @@ def main():
     parser.add_argument('--plan', type=Path)
     parser.add_argument('--item', action='append')
     parser.add_argument('--case', default='component')
+    parser.add_argument('--live', action='store_true', help='只读核对已记录的容器 ID')
     args = parser.parse_args()
+    require(not args.live or args.action=='inspect', '--live 仅用于 inspect')
     root = args.root.absolute()
     require(root.resolve() == root and not root.is_relative_to(PROJECT), '证据目录必须在仓库外且无链接')
     if args.action in ('init', 'check', 'run'):
@@ -321,6 +330,11 @@ def main():
     require(root.name == plan['runId'], '跨目录复用')
     if args.action == 'inspect':
         print(plan['runId'], sorted(p.name for p in root.iterdir()))
+        if args.live:
+            resources = read(root / 'resources.json')
+            require(resources['runId'] == plan['runId'] and resources['scope'] == plan['scope'], '资源批次不符')
+            states = batch2_resources.observe(root / 'build.log', resources['docker'], local_docker, ENV)
+            print('启动记录', len(states), '未回收', {k:v for k,v in states.items() if v != 'absent'})
         return 0
     require(plan == manifest(plan['items'], plan['runId'], plan['revision'], plan['inputs'].get('dfm'), archived=True),
             '测试分母与原始提交不符')
@@ -329,9 +343,16 @@ def main():
     sealed = root / 'closed.json'
     seal = dict(runId=plan['runId'], summary=digest(root / 'summary.json'))
     if sealed.exists() or sealed.is_symlink():
-        require(read(sealed) == seal, '封存摘要漂移')
+        stored = read(sealed)
+        if 'absent' in stored:
+            seal['absent'] = sorted(batch2_resources.inventory(root / 'build.log'))
+        require(stored == seal, '封存摘要漂移')
     elif args.action == 'close':
-        # 组件容器归各套件的 Testcontainers 生命周期管理。这里仅封存，绝不清共享资源。
+        # 由 Testcontainers 自行回收。只等待已登记的全 ID，禁止按名字推测归属。
+        states = batch2_resources.observe(root / 'build.log', read(root / 'resources.json')['docker'],
+                                         local_docker, ENV, wait=45)
+        require(all(v == 'absent' for v in states.values()), '仍有容器未回收，使用 inspect --live 核对')
+        seal['absent'] = sorted(states)
         write(sealed, seal)
     print('组件回归通过', expected['suites'], expected['tests'], '专项场景未执行')
     return 0
