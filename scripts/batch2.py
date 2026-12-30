@@ -98,8 +98,13 @@ def expected_methods(source):
 
 
 def manifest(items, run_id, revision, dfm_pin=None, *, archived=False):
-    require(set(CASES) == set(SUITES) and sum(map(len, CASES.values())) == 74, '场景目录不完整')
-    require(items and items == sorted(set(items)) and set(items) <= set(SUITES), '编号不合法')
+    catalog = SUITES
+    if archived:
+        # 测试目录也按运行提交读取，防止新增套件后旧报告被错误判为缺项。
+        require(re.fullmatch(r'[0-9a-f]{40}', revision), '提交号无效')
+        catalog = json.loads(command('git', 'show', revision + ':scripts/batch2_suites.json'))
+    require(set(CASES) == set(catalog) and sum(map(len, CASES.values())) == 74, '场景目录不完整')
+    require(items and items == sorted(set(items)) and set(items) <= set(catalog), '编号不合法')
     require(str(uuid.UUID(run_id)) == run_id, '运行号不合法')
     inputs = {}
     if '04' in items:
@@ -107,11 +112,10 @@ def manifest(items, run_id, revision, dfm_pin=None, *, archived=False):
     if '11' in items:
         require(re.fullmatch('[a-f0-9]{64}', dfm_pin or ''), '提供 BATCH2_DFM_PIN 锁定合成训练清单')
         inputs['dfm'] = dfm_pin
-    required = set(s for n in items for s in SUITES[n])
+    required = set(s for n in items for s in catalog[n])
     suites = {}
     if archived:
         # 旧回执按原提交核验。当前分支后续增删用例不应篡改已冻结分母。
-        require(re.fullmatch(r'[0-9a-f]{40}', revision), '提交号无效')
         files = command('git', 'ls-tree', '-r', '--name-only', revision).splitlines()
     else:
         files = command('git', 'ls-files', '*/src/test/java/*.java').splitlines()
@@ -136,7 +140,7 @@ def local_docker(required=True):
     for key in ('DOCKER_HOST', 'DOCKER_CONTEXT', 'TESTCONTAINERS_HOST_OVERRIDE',
                 'TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE'):
         require(not os.getenv(key), '拒绝 Docker 覆盖 ' + key)
-    # 仅冷启单测没有容器依赖，仍保留对环境覆盖的拒绝检查。
+    # 冷启与热门榜受控单测没有容器依赖，仍保留对环境覆盖的拒绝检查。
     docker = None
     if required:
         host = command('docker', 'context', 'inspect', '--format', '{{.Endpoints.docker.Host}}')
@@ -156,7 +160,8 @@ def preflight(plan):
     require(not command('git', 'status', '--porcelain'), '工作树不干净')
     require(plan == manifest(plan['items'], plan['runId'], command('git', 'rev-parse', 'HEAD'),
                              plan.get('inputs', {}).get('dfm')), '计划漂移')
-    docker = local_docker(set(plan['suites']) != {'ColdCatalogInitializationTest'})
+    offline = {'ColdCatalogInitializationTest', 'SharedHotReadTest', 'HotReadFailureTest'}
+    docker = local_docker(not set(plan['suites']).issubset(offline))
     if '04' in plan['items']:
         mind_input()
     if '11' in plan['items']:

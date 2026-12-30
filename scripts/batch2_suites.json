@@ -10,10 +10,13 @@
     "RecommendIntegrationTest",
     "RecCacheRedisTest",
     "CandidateFlightsTest",
+    "CandidateMultiInstanceIT",
     "VersionedSeenKafkaRedisTest"
   ],
   "08": [
-    "ColdCatalogInitializationTest"
+    "ColdCatalogInitializationTest",
+    "SharedHotReadTest",
+    "HotReadFailureTest"
   ],
   "10": [
     "FrozenAdCvrPostgresTest",
