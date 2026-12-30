@@ -23,6 +23,12 @@ import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.test.annotation.DirtiesContext;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.ArgumentMatchers.*;
+import org.springframework.boot.test.mock.mockito.SpyBean;
+import com.recsys.recall.execution.RecallExecution;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /** 显式运行的首访实验，独立网关进程只访问本次回环端口，PG 与 Redis 随用例销毁。 */
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
@@ -35,9 +41,42 @@ class RecallGatewayProbe extends RecommendIntegrationTest {
     @Autowired ItemCatalogReader catalog;
     @Autowired RecallProperties properties;
     @LocalServerPort int port;
+    @SpyBean RecallExecution execution;
+    @SpyBean com.recsys.recall.MultiChannelRecallService recall;
+    @SpyBean com.recsys.rank.PreRankService preRank;
+    private final Map<String,Map<String,Integer>> paths=new ConcurrentHashMap<>();
+
+    /** 只在探针中按本批合成用户关联请求线程上的真实调用，不打开 explain，不向响应透传。 */
+    private void record(String key,int value) {
+        String id=org.slf4j.MDC.get("userId");
+        if(id!=null && id.matches("10[0-5][0-9]{2}"))
+            paths.computeIfAbsent(id,ignored->new ConcurrentHashMap<>()).put(key,value);
+    }
+
+    private void watchPath() {
+        doAnswer(call->{
+            Object result=call.callRealMethod();
+            RecallExecution.ChannelOutcome outcome=call.getArgument(1);
+            Integer n=call.getArgument(2);
+            record(call.getArgument(0).toString()+"."+outcome.code(),n==null?-1:n);
+            return result;
+        }).when(execution).channelOutcome(any(),any(),any());
+        doAnswer(call->{
+            var rows=(java.util.List<?>)call.callRealMethod();
+            record("merged",rows.size());
+            return rows;
+        }).when(recall).recall(any());
+        doAnswer(call->{
+            record("filtered",((java.util.List<?>)call.getArgument(1)).size());
+            var rows=(java.util.List<?>)call.callRealMethod();
+            record("preRanked",rows.size());
+            return rows;
+        }).when(preRank).preRank(anyLong(),any(),any(),any());
+    }
     private static final Pattern STARTED=Pattern.compile("Netty started on port:? (\\d+)");
 
     @Test void compare(@TempDir Path dir) throws Exception {
+        if(System.getProperty("batch2.gateway")!=null) watchPath();
         Path bundle=Path.of(System.getProperty("probe.gateway")).toRealPath();
         assertTrue(Files.isRegularFile(bundle) && bundle.getFileName().toString().startsWith("recsys-gateway-"));
         boolean initialize=Boolean.getBoolean("probe.initialize");
@@ -122,7 +161,7 @@ class RecallGatewayProbe extends RecommendIntegrationTest {
         return page;
     }
 
-    record Sample(int seq,long planUs,long sentUs,long endUs,String status,int httpCode,int items,int distinct,int newExposures) {}
+    record Sample(int seq,long planUs,long sentUs,long endUs,String status,int httpCode,int items,int distinct,int newExposures,Map<String,Integer> path) {}
 
     /** 正式窗只请求当前进程创建的回环网关。错主体、重复曝光和未知返回都不得缩小分母。 */
     private void measure(Process edge,HttpClient client,int target,Path output,HashSet<String> issued) throws Exception {
@@ -139,7 +178,7 @@ class RecallGatewayProbe extends RecommendIntegrationTest {
                 assertTrue(edge.isAlive());
                 if(!permits.tryAcquire()) {
                     calls.add(java.util.concurrent.CompletableFuture.completedFuture(
-                            new Sample(seq,due,-1,(System.nanoTime()-start)/1000,"notSent",0,0,0,0)));
+                            new Sample(seq,due,-1,(System.nanoTime()-start)/1000,"notSent",0,0,0,0,Map.of())));
                     continue;
                 }
                 calls.add(workers.submit(()->{
@@ -171,12 +210,17 @@ class RecallGatewayProbe extends RecommendIntegrationTest {
                     } finally {
                         permits.release();
                     }
-                    return new Sample(seq,due,sent,(System.nanoTime()-start)/1000,status,code,size,unique,fresh);
+                    return new Sample(seq,due,sent,(System.nanoTime()-start)/1000,status,code,size,unique,fresh,
+                            Map.copyOf(paths.getOrDefault(Long.toString(user),Map.of())));
                 }));
             }
             var rows=new java.util.ArrayList<Sample>();
             for(var call:calls) rows.add(call.get(15,TimeUnit.SECONDS));
             Files.write(output,objectMapper.writeValueAsBytes(rows),java.nio.file.StandardOpenOption.CREATE_NEW);
+            System.out.printf("GATEWAY shareHot=%s leadMs=%d refreshes=%.0f loads=%.0f%n",
+                    properties.getCacheBudget().isShareHot(),properties.getCacheBudget().getRefreshAheadMs(),
+                    metrics.counter("recsys.recall.hot","outcome","refresh_ahead").count(),
+                    metrics.counter("recsys.recall.hot","outcome","database_load").count());
             assertEquals(600,rows.stream().filter(row->row.status().equals("success")).count());
         }
     }

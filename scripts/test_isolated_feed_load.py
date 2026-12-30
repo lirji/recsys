@@ -35,6 +35,18 @@ class WindowTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             summarize(self.rows)
 
+    def test_correlate_empty_page(self):
+        for row in self.rows:
+            row.update(httpCode=200, path={'HOT.results': 12, 'merged': 12, 'filtered': 12, 'preRanked': 12})
+        self.rows[244].update(status='empty', items=0, distinct=0, newExposures=0,
+                              path={'HOT.failed': -1, 'COLD.timeout': -1, 'merged': 0})
+        stages = summarize(self.rows)['stages']
+        self.assertEqual({'recall': 1}, stages['failures'])
+        self.assertEqual(1, stages['channels']['COLD.timeout'])
+        self.rows[245]['path'] = {}
+        with self.assertRaises(ValueError):
+            summarize(self.rows)
+
     def test_no_duplicate_or_false_success(self):
         for mutation in (dict(seq=3), dict(newExposures=2), dict(distinct=1), dict(items=2),
                          dict(sentUs=-1), dict(planUs=77), dict(status='unknown')):

@@ -6,6 +6,37 @@ import math
 from pathlib import Path
 
 
+def stages(events):
+    """仅从同一合成请求的实测计数定位阶段。没有证据时保留未知。"""
+    results, channels = Counter(), Counter()
+    for row in events:
+        path = row.get('path')
+        if not isinstance(path, dict) or any(type(v) is not int or v < -1 for v in path.values()):
+            raise ValueError('请求阶段记录缺失或无效')
+        for key in path:
+            if '.' in key:
+                channels[key] += 1
+        if row['status'] == 'success':
+            if any(path.get(k, 0) < 3 for k in ('merged', 'filtered', 'preRanked')):
+                raise ValueError('成功页缺少完整召回和排序记录')
+            if not any(k.endswith('.results') and n > 0 for k, n in path.items()):
+                raise ValueError('成功页缺少实际通道命中')
+            continue
+        if row['status'] != 'empty':
+            results[row['status']] += 1
+        elif path.get('merged') == 0:
+            results['recall'] += 1
+        elif path.get('filtered') == 0:
+            results['filter'] += 1
+        elif path.get('preRanked') == 0:
+            results['preRank'] += 1
+        elif path.get('preRanked', 0) > 0:
+            results['afterPreRank'] += 1
+        else:
+            results['unknown'] += 1
+    return dict(failures=dict(results), channels=dict(channels))
+
+
 def summarize(events):
     if len(events) != 600 or sorted(row['seq'] for row in events) != list(range(600)):
         raise ValueError('请求账不完整')
@@ -54,7 +85,8 @@ def summarize(events):
         return {str(p): values[math.ceil(p * len(values) / 100) - 1] if values else None for p in (50, 95, 99)}
 
     elapsed = max(300_000_000, max(row['endUs'] for row in events))
-    return dict(planned=600, sent=len(latency), terminal=dict(counts), http=dict(http), successRps=len(success)*1e6/elapsed,
+    return dict(stages=stages(events) if any("path" in r for r in events) else None,
+                planned=600, sent=len(latency), terminal=dict(counts), http=dict(http), successRps=len(success)*1e6/elapsed,
                 successUs=percentiles(success), allSentUs=percentiles(latency), lateUs=percentiles(lateness),
                 full=len(success) == 600, capacity='MEASURED')
 
