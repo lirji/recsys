@@ -20,7 +20,8 @@ LAB = PROJECT / 'docs/plans/recsys-upgrade/batch-2/LAB.md'
 CASES = {n: re.findall(r'`([a-z-]+)`', col) for n, col in re.findall(
     r'^\|\[(\d\d)\]\([^|]+\)\|([^|]+)\|', LAB.read_text(), re.M)}
 ENV = {k: os.environ[k] for k in ('HOME', 'PATH', 'JAVA_HOME', 'LANG', 'TMPDIR', 'USER') if k in os.environ}
-ENV.update(JAVA_TOOL_OPTIONS='-XX:ActiveProcessorCount=2', PYTHONDONTWRITEBYTECODE='1')
+ENV.update(JAVA_TOOL_OPTIONS='-XX:ActiveProcessorCount=2', PYTHONDONTWRITEBYTECODE='1',
+           NACOS_ADDR='127.0.0.1:1', NACOS_DISCOVERY='false', SPRING_CLOUD_NACOS_CONFIG_ENABLED='false')
 
 
 def require(ok, message):
