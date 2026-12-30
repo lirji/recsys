@@ -41,7 +41,7 @@ public class DebugDecisionController {
     }
 
     /** 输入仅为有序物品号数组。不可比较时仍保留可用侧，不转发推荐请求。 */
-    @PostMapping(value = "/api/debug/decisions", consumes = "application/json")
+    @PostMapping(value = "/api/debug/decisions", params = "!mode", consumes = "application/json")
     public RankComparison.Result compare(@RequestBody List<Long> candidates) {
         // 每次重查授权，绑定部署范围和固定测试主体，不沿用上次结果。
         if (!scope.equals(access.scope())) throw new PublicHttpException(ErrorCode.FORBIDDEN);

@@ -1,3 +1,5 @@
+import RecallEvidence from '../../components/debug/RecallEvidence';
+import { isolatedRecall } from '../../config/features';
 import ItemMetaNotice from '../../components/explain/ItemMetaNotice';
 import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
@@ -33,6 +35,14 @@ type Params = { userId: number; size: number; scene: string; q: string; recallCh
 // 最终存活多少、哪些 item 被多路协同命中。复用 ?explain=true 的 channelRecall/channelContribution + recallFrom。
 // recallChannels 非空时走后端调试覆盖,只跑指定通道(对齐 eval --recall-only)。
 export default function RecallLab() {
+  return isolatedRecall ? (
+    <RecallEvidence />
+  ) : (
+    <LegacyRecallLab />
+  );
+}
+
+function LegacyRecallLab() {
   const { initial, applied, setApplied, key, userId, scene } = useDebugParams<Params>({
     userId: 1,
     size: 30,

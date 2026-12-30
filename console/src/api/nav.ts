@@ -1,4 +1,4 @@
-import { features } from '../config/features';
+import { features, isolatedRecall } from '../config/features';
 import { personalEnabled, personalSearch } from '../config/personal';
 
 // 轻量导航 holder(类比 notify.ts):让「非 React」模块(client.ts 的 401 拦截器)能触发跳转到登录页。
@@ -49,7 +49,7 @@ export const NAV_DESTINATIONS: NavDestination[] = [
   { path: '/search-ads', label: '搜索广告', group: '在线链路', keywords: 'search ads sem bidding guanggao' },
   { path: '/feed', label: '混排 Feed', group: '在线链路', keywords: 'feed mixed hunpai xinxiliu' },
   { path: '/query', label: 'Query 理解', group: '在线链路', keywords: 'query understanding nlp lijie' },
-  { path: '/recall-lab', label: '召回沙盘', group: '在线链路', keywords: 'recall lab channel zhaohui shapan tongdao' },
+  { path: '/recall-lab', roles: isolatedRecall ? ['ADMIN'] : undefined, label: '召回沙盘', group: '在线链路', keywords: 'recall lab channel zhaohui shapan tongdao' },
   { path: '/strategy-lab', label: '策略对比台', group: '在线链路', keywords: 'strategy compare rank rerank celue duibi' },
   { path: '/user-interests', label: '冷启动兴趣', group: '在线链路', keywords: 'cold start interests lengqidong xingqu', roles: ['ADMIN'] },
   // —— 实验与增长 ——

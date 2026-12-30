@@ -231,3 +231,7 @@ java -jar "$OFFLINE_JAR" --job=release-audit --action=CONTROL
 ### 32、33、47 黄金样本巡检
 
 RELEASE_AUDIT 的 schemaVersion=1 兼容原文件和运行键。版本 2 追加 paritySha，指向同一受控目录中按原文 SHA-256 命名的 JSON 文件，限 64 KiB。文件按 FeatureParityJob.Golden 绑定 scope、datasetId、featureRelease、featureSha、schema 和 samples。样本只用独占合成输入，按字段提供修订、决策毫秒、删除高水位和在线值及缺失标记，禁止携带主体信息。决策时刻不晚于计划的秒级截点。预检与登记均拒绝不匹配，实际 FEATURES 步骤重新读取并核验原文件，只有原 Redis 全量核对与黄金样本同时通过，PARITY/ALL 才通过。运行账只记录计数，续跑沿用原检查点。若要更换样本，重新签入计划并增加修订。该检查不改变遗留作业的写入或发布权限。
+
+### 27、28 固定种子召回对照
+
+在上述隔离构建启用 recsys.debug.decisions.recall，或使用 compose.debug-decisions.yml。仅对 observation 的 recall-decision/测试用户号授予 view。浏览器入口由 VITE_DEBUG_DECISIONS_ENABLED=true 或 recall-decision 打开，仅管理员主动触发 POST /api/debug/decisions?mode=recall，不接收正文或其他参数。服务端从已绑定 v3/v4 清单读取一次近期正反馈，复用 ItemCF 与 Swing 只读倒排，各取最多 100 个候选，同分按物品号升序。两路共享一秒执行窗口，超时或繁忙保留另一路，不能解释为零贡献。提交前后均核对清单及权限。无交付、缓存写、选组和收费。未覆盖所有召回路与广告混排，不开放旧诊断回退。

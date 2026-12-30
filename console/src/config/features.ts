@@ -10,6 +10,7 @@ export function consoleFeatures(keys = '', build = '', rate = '') {
     personalSearch: has('personal') && has('personal-search'),
     personalSuggestions: has('personal') && has('personal-search') && has('personal-suggestions'),
     personalImages: has('personal') && has('personal-search') && has('personal-images'),
+    recallDecision: has('recall-decision'),
     registry: has('registry'),
     registryWrites: has('registry') && has('registry-writes'),
     readiness: has('readiness'),
@@ -48,3 +49,6 @@ export const features = consoleFeatures(
   import.meta.env.VITE_CONSOLE_BUILD,
   import.meta.env.VITE_EXPERIENCE_SAMPLE_RATE,
 );
+
+export const isolatedRecall =
+  features.recallDecision || import.meta.env.VITE_DEBUG_DECISIONS_ENABLED === 'true';

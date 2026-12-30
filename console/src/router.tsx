@@ -1,4 +1,4 @@
-import { features } from './config/features';
+import { features, isolatedRecall } from './config/features';
 import { lazyPage } from './utils/lazyPage';
 import { Suspense, useEffect, type ReactNode } from 'react';
 import { Spin } from 'antd';
@@ -105,7 +105,7 @@ export default function AppRoutes() {
         <Route path="/search-ads" element={<SearchAdsConsole />} />
         <Route path="/feed" element={<FeedConsole />} />
         <Route path="/query" element={<QueryParseConsole />} />
-        <Route path="/recall-lab" element={<RecallLab />} />
+        <Route path="/recall-lab" element={isolatedRecall ? <RequireRole roles={['ADMIN']}><RecallLab /></RequireRole> : <RecallLab />} />
         <Route path="/strategy-lab" element={<StrategyLab />} />
         <Route path="/experiment" element={<RequireRole roles={['ADMIN']}><ExperimentConsole /></RequireRole>} />
         <Route path="/bucket-board" element={<RequireRole roles={['ADMIN']}><BucketBoard /></RequireRole>} />

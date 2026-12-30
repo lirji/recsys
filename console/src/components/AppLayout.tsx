@@ -1,3 +1,4 @@
+import { isolatedRecall } from '../config/features';
 import { showApiError } from '../api/errors';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
@@ -409,6 +410,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
 
   const path = location.pathname;
   const hasOwnControls =
+    (isolatedRecall && path === '/recall-lab') ||
     (import.meta.env.VITE_DEBUG_DECISIONS_ENABLED === 'true' && path === '/strategy-lab') ||
     (import.meta.env.VITE_FEED_EXPOSURE_SANDBOX_ENABLED === 'true' && path === '/feed') ||
     (import.meta.env.VITE_NATURAL_EXPOSURE_SANDBOX_ENABLED === 'true' &&
