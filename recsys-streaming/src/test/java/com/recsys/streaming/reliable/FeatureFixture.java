@@ -18,10 +18,15 @@ import static org.junit.jupiter.api.Assertions.*;
 final class FeatureFixture {
     static final String SOURCE = "7948deba-fce8-493b-9626-b56c7333fc30";
     static byte[] event(long id, long item, long ts, ActionType action) {
+        return event(id,1,item,ts,action);
+    }
+
+    /** 分区交错测试保留真实用户键，不用单用户乘法代替多用户事件。 */
+    static byte[] event(long id,long user,long item,long ts,ActionType action) {
         var e = new LegacyBehaviorAccepted(LegacyBehaviorAccepted.TYPE, 1, SOURCE, Long.toString(id),
                 LegacyBehaviorAccepted.identity(SOURCE, Long.toString(id)), Origin.BEHAVIOR_POST, PriorPublication.NOT_ATTEMPTED,
                 new java.time.format.DateTimeFormatterBuilder().appendInstant(6).toFormatter().format(Instant.ofEpochMilli(ts)),
-                new Behavior("1", Long.toString(item), action, 0, null, null, null, ts), null);
+                new Behavior(Long.toString(user), Long.toString(item), action, 0, null, null, null, ts), null);
         return new LegacyBehaviorCodec().encode(e).getBytes(java.nio.charset.StandardCharsets.UTF_8);
     }
     static void await(BooleanSupplier test, int seconds) throws Exception {
