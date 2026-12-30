@@ -26,8 +26,12 @@ const pages: Record<string, [Option['mode'], string, string]> = {
 const labels: Record<string, string> = {
   'v1/none': '规则排序',
   'v1/diversity': '规则排序 + 类目打散',
+  'v1/mmr': '规则排序 + MMR',
+  'v1/dpp': '规则排序 + DPP',
   'onnx/none': 'ONNX 排序',
   'onnx/diversity': 'ONNX 排序 + 类目打散',
+  'onnx/mmr': 'ONNX 排序 + MMR',
+  'onnx/dpp': 'ONNX 排序 + DPP',
   none: '未完成',
   I2I: 'ItemCF',
   SWING: 'Swing',
