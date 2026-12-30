@@ -249,3 +249,9 @@
 `PilotTradeLoopbackPostgresTest` 在真实环回 gRPC、内部令牌和 PostgreSQL 中使用合成 C17 快照、固定候选和预测分数，验证复核入金、计划发布、CPA 预占、早到转化、可见确认、续办与最终余额。重复回传只有一次扣费。跨角色、跨范围及冒领拒绝。`PartnerMutualTlsTest` 启动临时 Tomcat，用三个短期证书验证接收、未绑定、无证书、伪造头和普通管理路径。此项以受控接收器隔离网络边界，未连真实订单系统。执行 `python3 scripts/check_local_authz.py --suite console` 验证含 8 个新增操作的独占 SpiceDB，包含跨用户、范围、动作和即时撤权。
 
 `BillingEventsKafkaTest#pilotTopicRetainsOriginalBytesOnBrokerAckLoss` 复用隔离 Kafka 与 PostgreSQL。三份 CPC 事实收到持久确认后模拟本地未记成功，经过 30 秒租约，重启生产者续发。主题终点 6，按键归并为 3 份原文，每份两次且字节一致。账本保持一笔入金和一笔扣费，演练余额 100 → 98。
+
+### 13、21 恢复时复核撤销与未核准目标
+
+ExperiencePostgresTest 在两套独占 PG16 间以 pg_dump 和 pg_restore 恢复旧聚合。源端在备份后撤销，恢复端按范围、政策版本和构建重新核对授权，确认拒读、拒收、再次清理和清理重放。未连接真实用户数据。
+
+没有 Q5 目标时可用 python3 scripts/recovery_evidence.py --measure-only 快照文件，仅接受未包含 approvedTargets 的隔离快照。仍须提交两种宿主、完整分区与源清单、撤销及删除引用和资金一致性证据。测量成功返回退出码 3、withinTargets=null，禁止当作通过或切换授权。常规模式仍要求已核准目标，0 表示达到目标，1 表示未达到，2 表示证据无效。两种模式均不改变任何环境。

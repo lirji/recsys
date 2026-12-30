@@ -103,6 +103,46 @@ class ExperiencePostgresTest {
         assertThrows(PublicHttpException.class,this::summary);
     }
 
+    /** 数据备份早于撤权。目标库隔离恢复，仅在补齐最新审批状态、复删并验证后才可交回读端。 */
+    @Test void restoreBeforeRevocationRequiresReapplyingPolicyAndPurge() throws Exception {
+        send(EVENT,EVENT);
+        var dump=PG.execInContainer("pg_dump","-U",PG.getUsername(),"-Fc","-t","experience_policy",
+                "-t","experience_minute","-f","/tmp/experience.dump",PG.getDatabaseName());
+        assertEquals(0,dump.getExitCode(),dump.getStderr());
+        assertEquals(1,db.update("UPDATE experience_policy SET state='REVOKED',can_read=false WHERE scope='pilot'"));
+        new ExperienceCleanup(mapper,access).purge();
+        assertEquals(0,db.queryForObject("SELECT count(*) FROM experience_minute",Integer.class));
+        try(var target=new PostgreSQLContainer<>("postgres:16-alpine");
+            var restored=new AnnotationConfigApplicationContext()) {
+            target.start();
+            byte[] bytes=PG.copyFileFromContainer("/tmp/experience.dump",in->in.readAllBytes());
+            target.copyFileToContainer(org.testcontainers.images.builder.Transferable.of(bytes),"/tmp/restore.dump");
+            var load=target.execInContainer("pg_restore","-U",target.getUsername(),"--exit-on-error",
+                    "-d",target.getDatabaseName(),"/tmp/restore.dump");
+            assertEquals(0,load.getExitCode(),load.getStderr());
+            var source=new DriverManagerDataSource(target.getJdbcUrl(),target.getUsername(),target.getPassword());
+            var isolated=new JdbcTemplate(source);
+            assertEquals(2,isolated.queryForObject("SELECT sum(samples) FROM experience_minute",Integer.class));
+            // 只按同一部署、版本与构建回放撤销记录。来源不可达或条件未命中时不能解封。
+            var latest=db.queryForMap("SELECT scope,version,build,state FROM experience_policy WHERE scope='pilot'");
+            assertEquals("REVOKED",latest.get("state"));
+            assertEquals(1,isolated.update("UPDATE experience_policy SET state=?,can_read=false WHERE scope=? AND version=? AND build=?",
+                    latest.get("state"),latest.get("scope"),latest.get("version"),latest.get("build")));
+            restored.getBeanFactory().registerSingleton("dataSource",source);
+            restored.register(ConsolePersistenceConfiguration.class);
+            restored.refresh();
+            var recovered=restored.getBean(ExperienceMapper.class);
+            var cleanup=new ExperienceCleanup(recovered,access);
+            controller=new ExperienceController(recovered,access,new DataSourceTransactionManager(source),true,true,
+                    java.util.Optional.of(cleanup));
+            assertThrows(PublicHttpException.class,this::summary);
+            assertEquals(403,assertThrows(PublicHttpException.class,()->send(EVENT)).getStatusCode().value());
+            cleanup.purge();
+            assertTrue(recovered.purge("pilot").isEmpty());
+            assertEquals(0,isolated.queryForObject("SELECT count(*) FROM experience_minute",Integer.class));
+        }
+    }
+
     @Test void concurrentBatchesCountExactly() throws Exception {
         try(var workers=Executors.newFixedThreadPool(4)) {
             var start=new CountDownLatch(1);

@@ -59,6 +59,22 @@ class RecoveryTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             json.loads('{"x":1,"x":0}',object_pairs_hook=unique)
 
+    def test_measurement_is_not_an_approval(self):
+        doc = fixture()
+        with self.assertRaises(ValueError):
+            verify(doc, measure_only=True)
+        del doc["approvedTargets"]
+        with self.assertRaises(KeyError):
+            verify(doc)
+        result = verify(doc, measure_only=True)
+        self.assertIsNone(result["withinTargets"])
+        self.assertFalse(result["switchAuthorized"])
+        self.assertEqual(result["rtoMs"], 10)
+        self.assertEqual(result["sources"]["catalog"], {"rpoMs": 0, "lostRows": 0})
+        doc["restoredRefs"]["revocation"] = "stale"
+        with self.assertRaises(ValueError):
+            verify(doc, measure_only=True)
+
     def test_times_and_missing_rows(self):
         doc=fixture()
         result=verify(doc)

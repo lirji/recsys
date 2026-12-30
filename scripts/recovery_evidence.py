@@ -81,7 +81,7 @@ def reconcile(run):
         check(type(run[key]) is list and len(run[key]) == len(events) and set(run[key]) == events, key)
 
 
-def verify(doc):
+def verify(doc, *, measure_only=False):
     check(doc["isolated"] is True and doc["externalSending"] is False and doc["realCharging"] is False,
           "unsafe_target")
     check(set(doc["runs"]) == MODES, "host_coverage")
@@ -106,19 +106,27 @@ def verify(doc):
 
     fault, ready, checked, drained = [natural(doc[k]) for k in ("faultMs", "readyMs", "checkedMs", "drainedMs")]
     check(fault <= ready <= checked and fault <= drained, "clock")
-    targets = doc["approvedTargets"]
-    identity(targets["approvalRef"])
-    check(set(doc["sources"]) == DOMAINS == set(targets["sources"]), "missing_domain")
+    # 未签发目标时仍能测量，缺少来源证明始终拒绝。调用者不能用测量选项掩盖已登记的超标结果。
+    check(set(doc["sources"]) == DOMAINS, "missing_domain")
+    if measure_only:
+        check("approvedTargets" not in doc, "targets_present")
+        targets = None
+    else:
+        targets = doc["approvedTargets"]
+        identity(targets["approvalRef"])
+        check(set(targets["sources"]) == DOMAINS, "missing_domain")
     result = {"rtoMs": checked - fault, "drainMs": drained - fault, "sources": {}, "switchAuthorized": False}
-    passed = result["rtoMs"] <= natural(targets["rtoMs"])
+    passed = None if measure_only else result["rtoMs"] <= natural(targets["rtoMs"])
     for key, source in doc["sources"].items():
         check(identity(source["expectedDigest"]) == source["restoredDigest"], "state_divergence")
         latest, recovered, count, continuous = [natural(source[k]) for k in
                                                 ("committedMs", "continuousMs", "committedRows", "continuousRows")]
         check(recovered <= latest <= fault and continuous <= count, "recovery_point")
         rpo, lost = latest - recovered, count - continuous
-        target = targets["sources"][key]
-        passed &= rpo <= natural(target["rpoMs"]) and lost <= natural(target["lostRows"])
+        if not measure_only:
+            target = targets["sources"][key]
+            limit_ms, limit_rows = natural(target["rpoMs"]), natural(target["lostRows"])
+            passed &= rpo <= limit_ms and lost <= limit_rows
         result["sources"][key] = {"rpoMs": rpo, "lostRows": lost}
     result["withinTargets"] = passed
     return result
@@ -132,14 +140,17 @@ def unique(pairs):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("snapshot", type=Path)
+    parser.add_argument("--measure-only", action="store_true", help="仅测量尚未签发恢复目标的快照，退出码 3")
     args = parser.parse_args()
     try:
         with args.snapshot.open("rb") as stream:
             raw = stream.read(16 * 1024 * 1024 + 1)
         check(len(raw) <= 16 * 1024 * 1024, "size")
-        result = verify(json.loads(raw, object_pairs_hook=unique))
+        result = verify(json.loads(raw, object_pairs_hook=unique), measure_only=args.measure_only)
         result["sha256"] = hashlib.sha256(raw).hexdigest()
         print(json.dumps(result, sort_keys=True))
+        if args.measure_only:
+            return 3
         return 0 if result["withinTargets"] else 1
     except (ValueError, KeyError, TypeError, OSError, OverflowError, RecursionError, AttributeError) as err:
         code = str(err) if type(err) is ValueError and str(err).isidentifier() else "invalid_evidence"
