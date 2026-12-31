@@ -23,6 +23,11 @@
 - **召回时限**　`1e76dda0` 的 RecallCohortIT 在宽松对照前先执行默认时限，再按人比对四路来源和候选。单路及总时限均为 150 ms，预取 40 ms。两轮串行均完整返回 67 人的 29,465 对候选，零超时、零漂移。首轮 P95/P99 为 70.384/99.325 ms，追加 `-Dprobe.requireFull=true` 复测为 52.644/64.464 ms。MIND 1 次、LightGCN 16 次空集均与对照一致。尚缺并发、真实网关及最终曝光验收。
 - **广告主隔离**　`1bccf545` 通过 `python3 -B scripts/check_local_authz.py --suite console`。12 次 MockMvc 请求经签名过滤器、远程授权服务与隔离 SpiceDB 核验主体、范围、账户归属和资金动作。撤权及授权服务中断时均未调用账本替身。未修改权限策略，真实 Casdoor 会话与账本仍需另验。
 
+**2026-12-31 隔离向量构建**
+
+- **32**　`c224f766` 为[冻结构建入口](QUALITY.md#dataset-check)接入 ITEM_VECTOR、USER_VECTOR，累计 4/13 个预置节点。用 `-Ddataset.vector.real=true -Ddataset.check.path="$PROJECT/recsys-offline/data/ml-latest-small"` 运行 DatasetBuildPostgresTest。本机 BGE 版本 `d85e8601…0218ff` 在隔离双库验证了 9,742 部电影、100,836 条评分、9,742 条物品向量和 609 条用户画像。用户 442 无四星及以上评分。26 个来源片、77 个物品片和 5 个画像片合计 120,929 行，按训练库实体集合逐片回读通过。
+- 首轮 36 项通过，追加 4 项通过（含旧 CLI 复验）。覆盖独立 JVM 登记、版本错配、文件损坏、终态回滚和只补用户检查点。未迁移共享运行库，未切换在线索引。下一步实现 ITEM_CF 跨片共现归并，并补齐长分片续租与取消验证。完整管线尚未验收。
+
 **2026-12-31 冻结来源核验与 MIND 回退**
 
 - **32**　`b647ac80` 新增[独立来源核验入口](QUALITY.md#dataset-check)。两项只读步骤接入持久运行账，训练库与运行库分离。使用项目 MovieLens small 数据执行 `DatasetBuildPostgresTest`，通过 `-Ddataset.check.path="$PROJECT/recsys-offline/data/ml-latest-small"` 传入目录。9,742 部影片和 100,836 条评分共 26 片，重复 RUN 保留一个清单、一次尝试。覆盖独立 JVM 登记、最终事务失败后恢复、输入漂移拒绝、范围隔离及旧控制台只接收巡检。V004 仅在独占库执行。下一步是物品向量片及归并验证，另外 11 个预置节点和完整管线仍未迁入。

@@ -409,13 +409,14 @@ RELEASE_AUDIT 的 schemaVersion=1 兼容原文件和运行键。版本 2 追加 
 
 <a id="dataset-check"></a>
 
-**已实现的首批范围**　`dataset-build` 仅接受 `DATASET_CHECK`，依次运行 `CATALOG_CHECK` 和 `BEHAVIOR_CHECK`。它核验已导入的 MovieLens small 版本，不创建或清空训练数据，不更新线上指针。下文四套完整构建模板及其他节点仍是后续计划。此次产物只有有序检查点及清单，不需要另建样本文件。
+**已实现的范围**　`dataset-build` 的第 1 版计划 `DATASET_CHECK` 依次执行目录和评分核验。第 2 版计划 `VECTOR_BUILD` 先执行同样的核验，再运行 `ITEM_VECTOR` 和 `USER_VECTOR`。两版都要求已导入的 MovieLens small 版本，不清空训练数据，不更新线上指针。下文四套完整构建模板仍待接入。
 
-**隔离执行**　训练库已有 `training_v1` 发布版本。设置只读 `DATASET_JDBC_URL`、`DATASET_DB_USER`、`DATASET_DB_PASSWORD` 与已挂载的原始文件目录 `MOVIELENS_PATH`。独立运行库按顺序应用 `db/jobs/V001` 至 `V004__build_output.sql`，设置 `JOBS_JDBC_URL`、`JOBS_DB_USER`、`JOBS_DB_PASSWORD`。继续使用原有 `JOBS_SCOPE`、`JOBS_PLAN_DIR` 与受控文件签入方式。只从绝对目录读取 `<pin>.json`，pin 是已核准的完整文件 SHA-256。计划必须恰好包含以下字段。
+**隔离执行**　训练库已有 `training_v1` 发布版本。设置只读 `DATASET_JDBC_URL`、`DATASET_DB_USER`、`DATASET_DB_PASSWORD` 与已挂载的原始文件目录 `MOVIELENS_PATH`。独立运行库按顺序应用 `db/jobs/V001` 至 `V005__vector_build.sql`，设置 `JOBS_JDBC_URL`、`JOBS_DB_USER`、`JOBS_DB_PASSWORD`。继续使用原有 `JOBS_SCOPE`、`JOBS_PLAN_DIR` 与受控文件签入方式。只从绝对目录读取 `<pin>.json`，pin 是已核准的完整文件 SHA-256。计划必须恰好包含以下字段。
 
 |字段|含义|
 |---|---|
-|schemaVersion、pipeline|整数 1 和字符串 DATASET_CHECK|
+|schemaVersion、pipeline|整数 1 和 DATASET_CHECK，或整数 2 和 VECTOR_BUILD|
+|vectorVersion|仅第 2 版必填，第 1 版禁止出现。用 VectorRevision.of 绑定 scope、datasetId、cutoff 和本机模型，取 64 位小写十六进制版本|
 |scope、datasetId|运行范围与已发布数据集的 64 位小写十六进制摘要|
 |businessWindow、cutoff、revision|窗口、原导入截点均为 Unix 秒，窗口不早于截点，修订号为正整数|
 
@@ -426,6 +427,10 @@ java -jar "$OFFLINE_JAR" --job=dataset-build --action=RUN --plan-sha256="$pin"
 ```
 
 预检比对文件、已发布库头与物理总数。执行时目录按物品号、评分按用户号和物品号分片，每片约 4096 行，同一用户不拆开。逐行比较原行号、内容和时间，检查点仅含版本、摘要、行数和排序偏移。每片计算前后在短事务中核对租约，单次查询限时 30 秒。失败或租约到期后，用原计划加 `--action=RESUME --run-id="$run" --expected-version="$version"`，重验已保存的片后才接续。已提交片漂移须停下核对数据，不能覆盖旧片。停止运行中任务用相同参数改为 `CANCEL`，保留账和检查点。成功后重发 RUN 返回原回执。只读视图 `jobs_api_v1.build_outputs` 提供成功运行的摘要和数量。旧巡检视图及投递仍限定 RELEASE_AUDIT，未授予新访问权限。
+
+**第 2 版运行条件**　设置 `EMBEDDING_PROVIDER=local`，通过 `BGE_MODEL_PATH`、`BGE_VOCAB_PATH` 指定项目 BGE 模型和词表，使用空查询前缀。预先创建仅运行账户可访问的 `JOBS_VECTOR_DIR`，使用无符号链接的真实绝对路径和支持硬链接的本地文件系统。预检和登记都要核对实际加载的模型版本。恢复要挂载同一目录。取消不需要读取向量。
+
+**向量验收**　物品按标题和类型生成 768 维单位向量。用户只聚合截点内 4 星及以上的物品向量，均值归一化，无合格评分的用户跳过。两步分别按编号升序每 128 个实体一片。文件包含实体编号和向量，按敏感数据管理。先写临时文件，再用硬链接发布为 `<计划摘要>-<步骤>-<片号>-<文件摘要>.vec`，禁止覆盖。运行账记录版本、片摘要和行数。恢复先校验已提交片并重载物品向量，最终提交前再回读全部向量片。成功清单的行数含目录、评分、物品向量与用户画像四项。失败或取消后可能留下尚未登记的文件，现阶段不自动清理。成功回执不替代下游读取时的文件校验。
 
 **边界与取舍。** [DagJob.DEPS 和 PIPELINES](../../../recsys-offline/src/main/java/com/recsys/offline/DagJob.java) 的四条预置管线共涉及 13 个节点。第一轮逐一转换这些节点，保留其他作业的显式处置清单。现有 [JobRunService.Work](../../../recsys-offline/src/main/java/com/recsys/offline/JobRunService.java) 已提供计算、分区摘要和同库发布。直接包一层 `OfflineJob.run` 仍可能先清表或覆盖 Redis，租约失效也无法撤回。选用冻结输入、分区不可变输出和运行库内单点发布。
 
