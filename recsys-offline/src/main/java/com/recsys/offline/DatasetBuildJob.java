@@ -50,6 +50,8 @@ public final class DatasetBuildJob implements OfflineJob {
             var pipeline = DatasetPipeline.read(directory, id, env.getProperty("JOBS_SCOPE", ""));
             if (action.equals("PIPELINE_REGISTER_RUN")) {
                 pipeline.run(id, this, database(), true, "cli");
+            } else {
+                pipeline.checkProjection(featurePlan());
             }
             LoggerFactory.getLogger(DatasetBuildJob.class).info("冻结管线完成 action={} preset={} pipeline={}",
                     action, pipeline.preset(), id);
@@ -106,6 +108,17 @@ public final class DatasetBuildJob implements OfflineJob {
                     action.equals("RESUME"), version, "cli");
         }
         log.info("冻结数据核验 plan={} run={} state={} version={}", id, result.runId(), result.state(), result.version());
+    }
+
+    /** 未绑定特定样本计划时保持原构建行为，调度参数不能选择 Redis 目标。 */
+    String featurePlan() { return env.getProperty("JOBS_FEATURE_PLAN_SHA256", ""); }
+
+    /** 仅在完成运行与全部分片验证后调用。 */
+    void project(JobDatabase db, DatasetBuildPlan plan, DatasetBuildWork work,
+                   DatasetBuildMapper.Receipt receipt, java.util.List<JobRunMapper.Part> parts,
+                   LeasePartExecutor reader) throws Exception {
+        require(plan.samples() && work.plan().planId().equals(featurePlan()));
+        new FeatureProjection(db, env).stage(plan, work, receipt, parts, reader);
     }
 
     private JobDatabase database() throws Exception {

@@ -23,6 +23,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 import org.springframework.mock.env.MockEnvironment;
+import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -77,7 +78,8 @@ class DatasetBuildPostgresTest {
                 new ClassPathResource("db/jobs/V006__cf_build.sql"),
                 new ClassPathResource("db/jobs/V007__index_build.sql"),
                 new ClassPathResource("db/jobs/V008__sample_build.sql"),
-                new ClassPathResource("db/jobs/V009__quality_check.sql")).execute(jobs);
+                new ClassPathResource("db/jobs/V009__quality_check.sql"),
+                new ClassPathResource("db/jobs/V010__feature_generation.sql")).execute(jobs);
     }
 
     /** 外部目录仅供读取，测试计划与小样本始终在临时目录中生成。 */
@@ -224,19 +226,18 @@ class DatasetBuildPostgresTest {
     @EnabledIfSystemProperty(named = "dataset.pipeline.admin", matches = ".+")
     void pipelineCallbacksAcrossTwoWorkers() throws Exception {
         var input = Path.of(System.getProperty("dataset.pipeline.path")).toRealPath();
-        load("local", input.toString());
-        String check = plan;
-        invoke("REGISTER");
-        writePlan(document(check).put("schemaVersion", 5).put("pipeline", "SAMPLE_BUILD").put("dimensions", 8));
-        invoke("REGISTER");
-        pipeline("ranking", check, plan);
-        try (var admin = new PipelineAdminFixture(directory)) {
+        projectionPlan(input.toString());
+        authorizeProjection();
+        try (var redis = projectionRedis(); var admin = new PipelineAdminFixture(directory)) {
             admin.start(Path.of(System.getProperty("dataset.pipeline.admin")).toRealPath());
             for (int id : List.of(81, 82)) {
                 var worker = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
                         "-XX:ActiveProcessorCount=2", "-Xmx768m", "-cp", System.getProperty("surefire.test.class.path",
                         System.getProperty("java.class.path")), OfflineApplication.class.getName(), "--job=release-worker");
                 configure(worker, "local", input, false);
+                for (String key : List.of("DATASET_REDIS_HOST", "DATASET_REDIS_PORT", "JOBS_FEATURE_PLAN_SHA256")) {
+                    worker.environment().put(key, environment.getRequiredProperty(key));
+                }
                 admin.worker(worker, plan, id);
             }
             try (var gate = ledger.getDataSource().getConnection(); var statement = gate.createStatement()) {
@@ -270,6 +271,8 @@ class DatasetBuildPostgresTest {
             admin.sql(again);
             admin.await("SELECT COUNT(*) FROM xxl_job_log WHERE job_id=" + retry
                     + " AND trigger_code=200 AND handle_code=200 AND handle_msg LIKE '%" + plan + "%'", "1", 90);
+            assertEquals(1, number("SELECT count(*) FROM jobs_v1.feature_generation WHERE state='BACKFILLED'"));
+            assertEquals("0", redis.execInContainer("redis-cli", "exists", "rec:local:active").getStdout().trim());
             // 仅移除临时目录中的首片，验证历史成功不会掩盖文件丢失。
             Files.delete(upstreamFile("FEATURES", samples, ".features"));
             admin.sql(again);
@@ -1221,6 +1224,106 @@ class DatasetBuildPostgresTest {
             assertEquals(XxlJobContext.HANDLE_CODE_SUCCESS, dispatch(handler, pin, 1));
             assertEquals(XxlJobContext.HANDLE_CODE_SUCCESS, dispatch(handler, pin, 1));
             assertEquals(2, number("SELECT count(*) FROM jobs_v1.job_attempt WHERE trigger_ref='xxl/1/12'"));
+        }
+    }
+
+    /** 来源方只在隔离运行库中显式授权本次冻结批次。 */
+    private void projectionPlan(String external) throws Exception {
+        load("local", external);
+        String check = plan;
+        invoke("REGISTER");
+        writePlan(document(check).put("schemaVersion", 5).put("pipeline", "SAMPLE_BUILD").put("dimensions", 8));
+        String sample = plan;
+        invoke("REGISTER");
+        pipeline("ranking", check, sample);
+        environment.setProperty("JOBS_PIPELINE_SHA256", plan);
+        environment.setProperty("JOBS_FEATURE_PLAN_SHA256", sample);
+    }
+
+    private GenericContainer<?> projectionRedis() {
+        var redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
+        redis.start();
+        environment.setProperty("DATASET_REDIS_HOST", redis.getHost());
+        environment.setProperty("DATASET_REDIS_PORT", redis.getMappedPort(6379).toString());
+        return redis;
+    }
+
+    @Test void projectionPinMustBeTheListedSample() throws Exception {
+        projectionPlan(null);
+        environment.setProperty("JOBS_FEATURE_PLAN_SHA256", plan);
+        assertThrows(PublicErrorException.class, () -> invoke("PIPELINE_CHECK"));
+        assertThrows(PublicErrorException.class, () -> invoke("PIPELINE_REGISTER_RUN"));
+        assertEquals(0, number("SELECT count(*) FROM jobs_v1.job_attempt"));
+    }
+
+    private void authorizeProjection() {
+        ledger.update("INSERT INTO jobs_v1.feature_source_head(scope,plan_id,delete_watermark) VALUES ('local',?,17)",
+                environment.getRequiredProperty("JOBS_FEATURE_PLAN_SHA256"));
+    }
+
+    @Test void projectionRequiresAuthorityAndRecoversLostConfirmation() throws Exception {
+        projectionPlan(null);
+        try (var redis = projectionRedis()) {
+            assertThrows(PublicErrorException.class, () -> invoke("PIPELINE_REGISTER_RUN"));
+            assertEquals(0, number("SELECT count(*) FROM jobs_v1.feature_generation"));
+            authorizeProjection();
+            ledger.execute("ALTER TABLE jobs_v1.feature_generation ADD CONSTRAINT crash CHECK (state!='BACKFILLED')");
+            assertThrows(DataIntegrityViolationException.class, () -> invoke("PIPELINE_REGISTER_RUN"));
+            String generation = ledger.queryForObject("SELECT generation::text FROM jobs_v1.feature_generation", String.class);
+            ledger.execute("ALTER TABLE jobs_v1.feature_generation DROP CONSTRAINT crash");
+            var handler = new DatasetPipelineHandler(job);
+            assertEquals(XxlJobContext.HANDLE_CODE_SUCCESS, dispatch(handler, plan, 1));
+            assertEquals(generation, ledger.queryForObject(
+                    "SELECT generation::text FROM jobs_v1.feature_generation WHERE state='BACKFILLED'", String.class));
+            assertEquals(XxlJobContext.HANDLE_CODE_SUCCESS, dispatch(handler, plan, 1));
+            assertEquals(1, number("SELECT count(*) FROM jobs_v1.feature_generation"));
+            assertEquals(2, number("SELECT count(*) FROM jobs_v1.job_attempt"));
+            assertEquals("0", redis.execInContainer("redis-cli","exists","rec:local:active").getStdout().trim());
+            ledger.execute("UPDATE jobs_v1.feature_source_head SET delete_watermark=18");
+            assertEquals(XxlJobContext.HANDLE_CODE_FAIL, dispatch(handler, plan, 1));
+            ledger.execute("DELETE FROM jobs_v1.feature_source_head");
+            assertEquals(XxlJobContext.HANDLE_CODE_FAIL, dispatch(handler, plan, 1));
+        }
+    }
+
+    @Test void projectionReplacesAbandonedAttemptAndRejectsDamagedVersion() throws Exception {
+        projectionPlan(null);
+        authorizeProjection();
+        try (var redis = projectionRedis()) {
+            var handler = new DatasetPipelineHandler(job);
+            ledger.execute("ALTER TABLE jobs_v1.feature_generation ADD CONSTRAINT crash CHECK (state!='BACKFILLED')");
+            assertEquals(XxlJobContext.HANDLE_CODE_FAIL, dispatch(handler, plan, 1));
+            ledger.execute("ALTER TABLE jobs_v1.feature_generation DROP CONSTRAINT crash");
+            String old = ledger.queryForObject("SELECT generation::text FROM jobs_v1.feature_generation", String.class);
+            redis.execInContainer("redis-cli","del","rec:local:" + old + ":manifest");
+            assertEquals(XxlJobContext.HANDLE_CODE_FAIL, dispatch(handler, plan, 1));
+            ledger.execute("UPDATE jobs_v1.feature_generation SET claim_until=clock_timestamp()-interval '1 second'");
+            assertEquals(XxlJobContext.HANDLE_CODE_FAIL, dispatch(handler, plan, 1));
+            assertEquals(1, number("SELECT count(*) FROM jobs_v1.feature_generation WHERE state='FAILED'"));
+            assertEquals(XxlJobContext.HANDLE_CODE_SUCCESS, dispatch(handler, plan, 1));
+            String fresh = ledger.queryForObject(
+                    "SELECT generation::text FROM jobs_v1.feature_generation WHERE state='BACKFILLED'", String.class);
+            assertNotEquals(old, fresh);
+            redis.execInContainer("redis-cli","del","rec:local:" + fresh + ":manifest");
+            assertEquals(XxlJobContext.HANDLE_CODE_FAIL, dispatch(handler, plan, 1));
+            assertEquals(2, number("SELECT count(*) FROM jobs_v1.feature_generation"));
+        }
+    }
+
+    @Test
+    @EnabledIfSystemProperty(named = "dataset.projection.path", matches = ".+")
+    void projectionRealMovieLens() throws Exception {
+        projectionPlan(System.getProperty("dataset.projection.path"));
+        authorizeProjection();
+        try (var redis = projectionRedis()) {
+            invoke("PIPELINE_REGISTER_RUN");
+            job.scheduled(plan, "xxl/1/12");
+            assertEquals(1, number("""
+                    SELECT count(*) FROM jobs_v1.feature_generation g JOIN jobs_v1.build_output b USING(run_id)
+                    WHERE g.state='BACKFILLED' AND g.source_sha=b.manifest_sha AND b.target='SAMPLE_BUILD'
+                      AND g.cutoff_ms=1537799250000 AND g.delete_watermark=17 AND g.expires_at>clock_timestamp()
+                    """));
+            assertEquals("0", redis.execInContainer("redis-cli","exists","rec:local:active").getStdout().trim());
         }
     }
 }

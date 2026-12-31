@@ -52,8 +52,15 @@ record DatasetPipeline(String preset, List<Node> nodes) {
         }
     }
 
+    /** 只允许本机绑定清单中明确列出的样本计划，预检与执行沿用同一规则。 */
+    void checkProjection(String projection) {
+        require(projection.isEmpty() || nodes.stream().anyMatch(n -> n.plan().samples() && n.id().equals(projection)));
+    }
+
     /** 逐节点登记并执行。失败或取消必须由原控制协议处理，重放不自动接管。 */
     void run(String id, DatasetBuildJob job, JobDatabase db, boolean register, String trigger) throws Exception {
+        String projection = job.featurePlan();
+        checkProjection(projection);
         var service = new JobRunService(db, 180);
         var mapper = db.sql.getMapper(JobRunMapper.class);
         if (!register) {
@@ -74,7 +81,11 @@ record DatasetPipeline(String preset, List<Node> nodes) {
             try (var reader = new LeasePartExecutor(180, Duration.ofMinutes(10), () -> {})) {
                 var replay = reader.execute(() -> job.work(node.plan(), node.id(), db));
                 require(work.plan().equals(replay.plan()));
-                verify(reader, replay, mapper.checkpoints(result.runId()), receipt.manifestSha());
+                var parts = mapper.checkpoints(result.runId());
+                verify(reader, replay, parts, receipt.manifestSha());
+                if (node.id().equals(projection)) {
+                    job.project(db, node.plan(), replay, receipt, parts, reader);
+                }
             }
             log.info("冻结管线节点完成 pipeline={} preset={} plan={} run={} manifest={}",
                     id, preset, node.id(), result.runId(), receipt.manifestSha());

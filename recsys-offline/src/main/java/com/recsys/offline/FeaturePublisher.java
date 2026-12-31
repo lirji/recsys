@@ -55,8 +55,13 @@ final class FeaturePublisher {
     /** 仅封存随机新代。脚本不接收线上指针键，后续核验无需更改服务版本。 */
     FeatureRelease stage(String scope, String dataset, long cutoff, DatasetFeaturesJob.Data data) throws Exception {
         var release = new FeatureRelease(scope, java.util.UUID.randomUUID());
-        seal(release, "", dataset, cutoff, data, false);
+        stage(release, dataset, cutoff, data);
         return release;
+    }
+
+    /** 持久投影必须先登记随机代号，沿用同一独占写入检查。 */
+    void stage(FeatureRelease release, String dataset, long cutoff, DatasetFeaturesJob.Data data) throws Exception {
+        seal(release, "", dataset, cutoff, data, false);
     }
 
     private void seal(FeatureRelease release, String expected, String dataset, long cutoff,
