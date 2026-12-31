@@ -217,6 +217,12 @@ java -jar "$OFFLINE_JAR" --job=release-audit --action=CONTROL
 
 ## 07、31　点击生效和并发回源
 
+**消费积压时的短期过滤。** 仅在行为服务与引擎使用同一独占 Redis、同一数据范围时，为两端设置相同的 `recsys.behavior.recent-click-scope`（1～48 位英文字母、数字、下划线或连字符）。默认空值关闭。行为服务需要启用可靠事件捕获与 LIVE 投递，引擎使用 `seen-source=replica` 且开启已看过滤。先上线支持该配置的两端，再启用读端和写端。只对启用后经普通行为接口首次提交且曝光归因通过的 CLICK 生效。个人回执、直读库和历史导入沿用原路径。
+
+行为服务在事务提交后、HTTP 应答前写独立有序集合，按范围和用户分开。Redis 时钟计时，最多保留最近 5 分钟内的 128 个不同物品。重试、碰撞、回滚和纯曝光不续期。写失败计入 `recsys.behavior.recent_click.failures`，已提交点击仍交给 LIVE 消费。提示不修改已看集合、反馈代或位点。普通推荐将提示纳入候选缓存与并发合并的键，过滤后重排补位。签发前发现新增提示时拒绝旧结果，返回 503。读取异常按原反馈策略处理，严格模式拒绝，兼容模式旁路缓存。提示缺失、过期、超出容量、写失败或仍未提交时无法保证消费前去重，全部候选均已看仍沿用既有兜底。
+
+回退时清空两端的该项配置并重新加载，保留可靠投递和正式副本，临时键自行过期。若有积压，停用后可能再次看到未投影的点击。隔离复验使用 `scripts/check_local_serving.py --delayed-feedback`，消费启动前清除本次测试提示，确认最终过滤独立来自 LIVE 副本。
+
 **开关和数据。** 旧键 v2 与原 v3 全集摘要保持可用。只开 `recsys.cache.candidate-checks=true` 时，命中一次只核对页内 ID。PG 用一次 EXISTS，Redis 用一次 SMISMEMBER。命中已看项时整页重算，沿用全看完回退。硬屏蔽、本人偏好与实际模型证据交付各走独立路径，不复用普通结果。曝光和重复事件不算新的已看物品。
 
 开启 `recsys.cache.feedback-generations=true` 还需要独立的 `recsys.integration.scope`、`recsys.cache.snapshot-namespace` 和已看过滤。每个来源用自己的库或 Redis 实例。先完成下列准备，再让所有读写者同步切换。
