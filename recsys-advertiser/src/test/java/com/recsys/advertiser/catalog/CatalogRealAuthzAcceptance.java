@@ -1,7 +1,29 @@
 package com.recsys.advertiser.catalog;
 
 import com.fasterxml.jackson.databind.*;
+import com.lrj.authz.protocol.AuthzEngine;
+import com.lrj.authz.sdk.RemoteAuthzEngine;
+import com.recsys.advertiser.authz.AdvertiserAuthz;
+import com.recsys.advertiser.pilot.FinanceController;
+import com.recsys.advertiser.pilot.PilotAccess;
+import com.recsys.advertiser.pilot.PilotCapabilitiesController;
+import com.recsys.platform.security.AuthProperties;
+import com.recsys.platform.security.InternalToken;
+import com.recsys.platform.security.InternalTokenAuthFilter;
 import com.recsys.platform.security.ResourceAccess;
+import com.recsys.platform.web.GlobalExceptionHandler;
+import com.recsys.proto.pilot.PilotClient;
+import org.springframework.beans.factory.support.StaticListableBeanFactory;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 import org.testcontainers.containers.GenericContainer;
 import java.net.*;
 import java.net.http.*;
@@ -41,8 +63,9 @@ public final class CatalogRealAuthzAcceptance {
             until(()->send(authUrl,"/actuator/health",null,null).statusCode()==200,40);
             if (scenario.equals("console-resources")) {
                 verifyConsoleResources();
+                verifyPilotOwners(server);
                 Files.writeString(evidence.resolve("result.json"),JSON.writeValueAsString(Map.of(
-                        "status","PASS","scenario",scenario,"sharedEnvironment",false)));
+                        "status","PASS","scenario",scenario,"pilotOwnerIsolation",true,"sharedEnvironment",false)));
                 return;
             }
             relations(List.of(relation("platform","recsys","admin","user","creator","TOUCH"),relation("platform","recsys","admin","user","other-admin","TOUCH"),
@@ -147,6 +170,77 @@ public final class CatalogRealAuthzAcceptance {
                 relations(List.of(relation(type,id,grant,"user","actor","DELETE")));
                 assertThat(fullCheck("actor",permission,type,id)).isFalse();
             }
+        }
+    }
+
+    /** 从签名身份到真实 SDK、独占权限服务和 SpiceDB。账本只作为禁止调用的边界。 */
+    private static void verifyPilotOwners(Process server) throws Exception {
+        var auth = new AuthProperties();
+        auth.setInternalSecret(UUID.randomUUID().toString());
+        var beans = new StaticListableBeanFactory();
+        beans.addBean("engine", new RemoteAuthzEngine(authUrl, token, Duration.ofSeconds(1), Duration.ofSeconds(3)));
+        var guard = new AdvertiserAuthz("enforce", beans.getBeanProvider(AuthzEngine.class));
+        var access = new PilotAccess(auth, guard, "test");
+        var ledger = mock(PilotClient.class);
+        var mvc = MockMvcBuilders.standaloneSetup(new PilotCapabilitiesController(access, false, false, false, true),
+                        new FinanceController(ledger, access))
+                .addFilters(new InternalTokenAuthFilter(auth))
+                .setControllerAdvice(new GlobalExceptionHandler()).build();
+        String owner = UUID.randomUUID().toString(), other = UUID.randomUUID().toString();
+        String seven = ResourceAccess.objectId("test", "7"), eight = ResourceAccess.objectId("test", "8");
+        String page = "/api/advertiser/7/operation-access";
+        String command = "/api/advertiser/7/finance/commands/" + UUID.randomUUID();
+        String body = """
+                {"action":"TOP_UP","accountId":"7","expectedVersion":"0","amount":"10.00","currency":"CNY","reasonCode":"LAB"}
+                """;
+        // 同一主体对 7 有归属，对 8 仅有动作。另一主体只有其他部署的动作，即使是管理员也不放行。
+        relations(List.of(relation("advertiser","7","owner","user",owner,"TOUCH"),
+                relation("advertiser","7","member","user",other,"TOUCH"),
+                relation("advertiser","8","owner","user",other,"TOUCH"),
+                relation("ad_operations",seven,"grant_finance_read","user",owner,"TOUCH"),
+                relation("ad_operations",seven,"grant_finance_make","user",owner,"TOUCH"),
+                relation("ad_operations",eight,"grant_finance_read","user",owner,"TOUCH"),
+                relation("ad_operations",ResourceAccess.objectId("elsewhere","7"),"grant_finance_read","user",other,"TOUCH")));
+        // 无签名的直连和同一主体的普通用户身份均不应获得管理权限。
+        SecurityContextHolder.clearContext();
+        mvc.perform(get(page)).andExpect(status().isUnauthorized());
+        signed(mvc, auth, owner, "USER", get(page)).andExpect(status().isForbidden());
+        signed(mvc, auth, owner, "ADVERTISER", get(page)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.financeMake").value(true)).andExpect(jsonPath("$.financeReview").value(false));
+        signed(mvc, auth, owner, "ADVERTISER", get("/api/advertiser/8/operation-access")).andExpect(status().isForbidden());
+        signed(mvc, auth, other, "ADMIN", get(page)).andExpect(status().isForbidden());
+        signed(mvc, auth, other, "ADMIN", get("/api/advertiser/8/finance/accounts/8")).andExpect(status().isForbidden());
+
+        // 查看后立即撤销动作，再恢复动作并撤销归属。两种拒绝都必须在账本调用之前发生。
+        relations(List.of(relation("ad_operations",seven,"grant_finance_make","user",owner,"DELETE")));
+        signed(mvc, auth, owner, "ADVERTISER", get(page)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.financeMake").value(false));
+        signed(mvc, auth, owner, "ADVERTISER", put(command).contentType("application/json").content(body))
+                .andExpect(status().isForbidden());
+        relations(List.of(relation("ad_operations",seven,"grant_finance_make","user",owner,"TOUCH"),
+                relation("advertiser","7","owner","user",owner,"DELETE")));
+        signed(mvc, auth, owner, "ADVERTISER", put(command).contentType("application/json").content(body))
+                .andExpect(status().isForbidden());
+        signed(mvc, auth, owner, "ADVERTISER", get("/api/advertiser/7/finance/accounts/7")).andExpect(status().isForbidden());
+        relations(List.of(relation("advertiser","7","owner","user",owner,"TOUCH")));
+        signed(mvc, auth, owner, "ADVERTISER", get(page)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.financeMake").value(true));
+        server.destroy();
+        assertThat(server.waitFor(10, TimeUnit.SECONDS)).isTrue();
+        signed(mvc, auth, owner, "ADVERTISER", put(command).contentType("application/json").content(body))
+                .andExpect(status().isServiceUnavailable());
+        verifyNoInteractions(ledger);
+    }
+
+    /** 独立 MockMvc 请求显式清理线程身份，防止前次请求的授权污染后续断言。 */
+    private static ResultActions signed(MockMvc mvc, AuthProperties auth, String actor, String role,
+                                        MockHttpServletRequestBuilder request) throws Exception {
+        String signed = InternalToken.mint(actor, role, "edge", 120, Instant.now().getEpochSecond(), auth.getInternalSecret());
+        SecurityContextHolder.clearContext();
+        try {
+            return mvc.perform(request.header(auth.getInternalHeader(), signed));
+        } finally {
+            SecurityContextHolder.clearContext();
         }
     }
 
