@@ -78,13 +78,17 @@ public final class DatasetVectorsJob implements OfflineJob {
         }
         var result = tx.execute(status -> {
             var counts = mapper.counts(version);
-            if (counts.published() || counts.movies() != counts.items()) return counts;
+            if (counts.published() || counts.items() < counts.movies()) return counts;
+            if (counts.items() > counts.movies()) throw new PublicErrorException(ErrorCode.JOB_EXECUTION_FAILED);
             if (counts.eligible() == 0) throw new PublicErrorException(ErrorCode.JOB_NO_BEHAVIOR);
             mapper.profiles(version);
             var ready = mapper.counts(version);
             if (ready.users() != ready.eligible()) throw new PublicErrorException(ErrorCode.JOB_EXECUTION_FAILED);
             mapper.publish(version);
-            return mapper.counts(version);
+            // 并行续跑者可能已发布。仅在确认发布可见后提交本次画像，否则整体回滚。
+            var verified = mapper.counts(version);
+            if (!verified.published()) throw new PublicErrorException(ErrorCode.JOB_EXECUTION_FAILED);
+            return verified;
         });
         LoggerFactory.getLogger(DatasetVectorsJob.class).info("向量版本={} 覆盖={}", version, result);
     }

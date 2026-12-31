@@ -44,7 +44,28 @@
         ON CONFLICT DO NOTHING
     </insert>
     <update id="publish">
-        UPDATE training_v1.vector_release SET published_at=now() WHERE version=#{version} AND published_at IS NULL
+        UPDATE training_v1.vector_release v SET published_at=now()
+        WHERE v.version=#{version} AND v.published_at IS NULL
+        <!-- 在发布语句的同一个快照中核对两侧实体和单位向量，避免孤儿行抵消缺口。 -->
+        AND NOT EXISTS (
+            SELECT 1 FROM
+              (SELECT item_id FROM training_v1.published_movie WHERE dataset_id=v.dataset_id) m
+              FULL JOIN
+              (SELECT item_id,embedding FROM training_v1.item_vector_v2 WHERE version=v.version) i
+              USING(item_id)
+            WHERE m.item_id IS NULL OR i.item_id IS NULL
+               OR vector_norm(i.embedding) NOT BETWEEN 0.999 AND 1.001
+        )
+        AND NOT EXISTS (
+            SELECT 1 FROM
+              (SELECT DISTINCT user_id FROM training_v1.published_rating
+               WHERE dataset_id=v.dataset_id AND rating BETWEEN 4 AND 5 AND event_seconds &lt;= v.cutoff_seconds) r
+              FULL JOIN
+              (SELECT user_id,embedding FROM training_v1.user_vector_v2 WHERE version=v.version) u
+              USING(user_id)
+            WHERE r.user_id IS NULL OR u.user_id IS NULL
+               OR vector_norm(u.embedding) NOT BETWEEN 0.999 AND 1.001
+        )
     </update>
     <select id="nearest" resultType="long">
         SELECT item_id FROM training_v1.item_vector_v2 i

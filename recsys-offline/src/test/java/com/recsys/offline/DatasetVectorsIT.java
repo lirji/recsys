@@ -1,5 +1,7 @@
 package com.recsys.offline;
 
+import com.recsys.common.error.ErrorCode;
+import com.recsys.common.error.PublicErrorException;
 import com.recsys.offline.persistence.mapper.dataset.DatasetVectorMapper;
 import com.recsys.persistence.spring.SpringSqlSessions;
 import org.junit.jupiter.api.Test;
@@ -49,6 +51,24 @@ class DatasetVectorsIT {
         assertTrue(mapper.nearest(id, 1, 3).isEmpty());
         var first = jdbc.queryForObject("SELECT created_at FROM training_v1.item_vector_v2 WHERE item_id=1",
                 java.sql.Timestamp.class);
+        // 污染暂存区。配额只够再算一条，孤儿行恰好抵消缺失影片，行数会错误地显示满覆盖。
+        jdbc.update("INSERT INTO training_v1.item_vector_v2(version,item_id,embedding) " +
+                "SELECT version,99,embedding FROM training_v1.item_vector_v2 WHERE item_id=1");
+        var failure = assertThrows(PublicErrorException.class, () -> run(dataset, 1));
+        assertEquals(ErrorCode.JOB_EXECUTION_FAILED, failure.errorCode());
+        assertEquals(new DatasetVectorMapper.Counts(3, 3, 1, 0, false), mapper.counts(id));
+        assertTrue(mapper.nearest(id, 1, 3).isEmpty());
+        jdbc.update("DELETE FROM training_v1.item_vector_v2 WHERE item_id=99");
+        // 直接验证发布语句也会拒绝截点之后才合格的用户和未归一化的向量。
+        jdbc.update("INSERT INTO training_v1.item_vector_v2(version,item_id,embedding) " +
+                "SELECT version,3,embedding FROM training_v1.item_vector_v2 WHERE item_id=1");
+        jdbc.update("INSERT INTO training_v1.user_vector_v2(version,user_id,embedding) " +
+                "SELECT version,2,embedding FROM training_v1.item_vector_v2 WHERE item_id=1");
+        assertEquals(0, mapper.publish(id));
+        jdbc.update("UPDATE training_v1.user_vector_v2 SET user_id=1,embedding=embedding+embedding");
+        assertEquals(0, mapper.publish(id));
+        jdbc.update("DELETE FROM training_v1.user_vector_v2");
+        jdbc.update("DELETE FROM training_v1.item_vector_v2 WHERE item_id=3");
         run(dataset, 2);
         assertEquals(new DatasetVectorMapper.Counts(3, 3, 1, 1, true), mapper.counts(id));
         assertEquals(first, jdbc.queryForObject("SELECT created_at FROM training_v1.item_vector_v2 WHERE item_id=1",
