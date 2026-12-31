@@ -50,6 +50,11 @@ def configs(args):
     require(enabled in ("true", "false"), "精排包开关无效")
     if enabled == "true":
         app.extend(["-f", str(Path(args.app).with_name("compose.rank-bundle.yml"))])
+    admission = os.getenv(ADMISSION, "false")
+    require(admission in ("true", "false"), "精排准入开关无效")
+    if admission == "true":
+        require(enabled == "true", "精排准入需要只读模型包")
+        app.extend(["-f", str(Path(args.app).with_name("compose.model-admission.yml"))])
     a = json.loads(
         docker(
             "compose",
@@ -123,10 +128,36 @@ RANK_DIR = "RECSYS_RANK_ONNXBUNDLEDIR"
 RANK_SHA = "RECSYS_RANK_ONNXBUNDLESHA256"
 
 
+ADMISSION = "RECSYS_EXPERIMENT_VERSIONS_MODEL_ADMISSION"
+PROBE_FILE = "RECSYS_RANK_PROBE_FILE"
+PROBE_SHA = "RECSYS_RANK_PROBE_SHA256"
+RELEASE = "RECSYS_FEATURE_RELEASE"
+POLICY = "RECSYS_FEEDBACK_POLICY"
+
+
+def check_feature_manifest(container, probe):
+    """只查固定代，不能跟随 active 指针，否则旧实例无法复核或回退。"""
+    key = "rec:" + probe["release"] + ":manifest"
+    raw = json.loads(docker("exec", container, "redis-cli", "--json", "GET", key))
+    require(isinstance(raw, str) and len(raw) <= 448, "Redis 特征清单缺失或过长")
+    parts = raw.split("|")
+    counts, digests = {"v2": (5, 1), "v3": (11, 1), "v4": (12, 3)}.get(parts[0], (0, 0))
+    require(counts and len(parts) == 2 + counts + digests
+            and all(re.fullmatch("[1-9][0-9]{0,11}", n) for n in parts[2:2 + counts])
+            and all(re.fullmatch("[a-f0-9]{64}", d) for d in parts[-digests:])
+            and parts[1] == probe["dataset"]
+            and hashlib.sha256(raw.encode()).hexdigest() == probe["featureDigest"],
+            "Redis 特征清单缺失或与精排探针不一致")
+    ttl = docker("exec", container, "redis-cli", "--raw", "TTL", key)
+    require(ttl.isdigit() and int(ttl) > 0, "Redis 特征清单有效期异常")
+
+
 def check_rank_bundle(service, recall):
     """核对只读挂载和已批准的内容，模型实际推理另由 verify-serving-bundle.py 验证。"""
     env = service["environment"]
+    admission = env.get(ADMISSION) == "true"
     if RANK_DIR not in env and RANK_SHA not in env:
+        require(not admission, "精排准入需要只读模型包")
         return
     target = env.get(RANK_DIR)
     binds = [v for v in service.get("volumes", []) if v["target"] == target]
@@ -162,6 +193,27 @@ def check_rank_bundle(service, recall):
             "精排文件集合不匹配")
     for name, digest in hashes.items():
         verified(name, digest, 256 << 20 if name.endswith(".onnx") else 65536)
+
+    if not admission:
+        return None
+    require(env.get("RECSYS_EXPERIMENT_VERSIONS_ENABLED") == "true"
+            and env.get(POLICY) == "v2" and env.get(PROBE_FILE) == target + "/probe.json",
+            "精排准入需要实验版本、v2 特征和只读探针")
+    require(env.get("REDIS_HOST") == "recsys-redis" and env.get("REDIS_PORT", "6379") == "6379",
+            "精排准入需要本项目 Redis")
+    probe = json.loads(verified("probe.json", env.get(PROBE_SHA), 32768).read_bytes())
+    scope = data.get("scope")
+    release = env.get(RELEASE, "")
+    require(re.fullmatch(r"[a-zA-Z0-9_-]{1,48}:[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", release)
+            and release.split(":")[0] == scope == probe.get("scope") == env.get("RECSYS_INTEGRATION_SCOPE")
+            and release == probe.get("release"), "精排探针与特征版本或授权范围不符")
+    require(probe.get("schemaVersion") == 1 and data.get("featureVersion") == "dense-v5"
+            and probe.get("manifest") == env[RANK_SHA] and probe.get("artifact") == hashes["model/model.onnx"]
+            and re.fullmatch("[a-f0-9]{64}", probe.get("dataset", ""))
+            and probe["dataset"] == data.get("datasetId")
+            and probe.get("probeRef") and probe["probeRef"] == entries[0].get("probeRef")
+            and re.fullmatch("[a-f0-9]{64}", probe.get("featureDigest", "")), "精排探针与模型清单不符")
+    return probe
 
 
 def switches(services):
@@ -239,7 +291,7 @@ def switches(services):
             "实验写入依赖不完整",
         )
     recall = check_recall_bundle(services["rec-engine"])
-    check_rank_bundle(services["rec-engine"], recall)
+    probe = check_rank_bundle(services["rec-engine"], recall)
     mode = engine.get("AD_SERVING_MODE", "grpc")
     require(mode in {"grpc", "in-process"}, "未知广告宿主模式")
     for name in ("rec-engine", "ad-serving"):
@@ -354,6 +406,7 @@ def switches(services):
             len(scopes) == 1 and re.fullmatch("[a-zA-Z0-9_-]{1,48}", scopes.pop()),
             "授权范围不一致",
         )
+    return probe
 
 
 def port_guard(mapping, actual):
@@ -379,7 +432,7 @@ def container_env(entries):
 
 
 def inspect_stack(app, infra, stage):
-    switches(app["services"])
+    probe = switches(app["services"])
     names = set(docker("ps", "-a", "--format", "{{.Names}}").splitlines())
     volume = infra["volumes"]["recsys-pgdata"]["name"]
     require(
@@ -479,11 +532,19 @@ def inspect_stack(app, infra, stage):
             require(
                 network in c["NetworkSettings"]["Networks"], name + " 未连接专用网络"
             )
+            if core and name == "recsys-redis" and probe:
+                check_feature_manifest(cname, probe)
             if core or name == "console":
                 continue
             env = container_env(c["Config"]["Env"])
             if name == "rec-engine":
                 wanted = spec["environment"]
+                require(env.get(ADMISSION, "false") == wanted.get(ADMISSION, "false"), "精排准入开关漂移")
+                if probe:
+                    for field in (PROBE_FILE, PROBE_SHA, RELEASE, POLICY, "REDIS_HOST", "REDIS_PORT"):
+                        require(env.get(field) == wanted.get(field), "精排特征或探针配置漂移")
+                    actual = docker("exec", cname, "sha256sum", wanted[PROBE_FILE])
+                    require(actual.split()[0] == wanted[PROBE_SHA], "运行中的精排探针漂移")
                 for field in (RANK_DIR, RANK_SHA):
                     require(env.get(field) == wanted.get(field), "精排包配置漂移")
                 if wanted.get(RANK_DIR):

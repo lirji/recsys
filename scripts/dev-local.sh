@@ -101,6 +101,9 @@ fi
 if [ "${RECSYS_RANK_BUNDLE_ENABLED:-false}" = true ]; then
   APP_COMPOSE+=(-f "$REPO/docker/compose.rank-bundle.yml")
 fi
+if [ "${RECSYS_EXPERIMENT_VERSIONS_MODEL_ADMISSION:-false}" = true ]; then
+  APP_COMPOSE+=(-f "$REPO/docker/compose.model-admission.yml")
+fi
 compose() { docker compose "${APP_COMPOSE[@]}" "$@"; }
 check_runtime() {
   python3 "$SCRIPT_DIR/check-runtime-config.py" "$1" \

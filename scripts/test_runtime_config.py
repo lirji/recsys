@@ -6,6 +6,7 @@ import runpy
 import tempfile
 import socket
 import unittest
+from unittest.mock import Mock, patch
 from pathlib import Path
 
 guard = runpy.run_path(str(Path(__file__).with_name("check-runtime-config.py")))
@@ -136,6 +137,62 @@ class DeploymentTest(unittest.TestCase):
             (root / "model/model.onnx").write_bytes(b"changed")
             with self.assertRaisesRegex(Rejected, "摘要"):
                 check(self.services)
+
+    def test_pinned_feature_manifest(self):
+        verify = guard["check_feature_manifest"]
+        probe = dict(release="local:00000000-0000-0000-0000-000000000001", dataset="a" * 64)
+        for version, counts, hashes in (("v2", 5, 1), ("v3", 11, 1), ("v4", 12, 3)):
+            raw = "|".join([version, probe["dataset"]] + ["1"] * counts + ["b" * 64] * hashes)
+            probe["featureDigest"] = hashlib.sha256(raw.encode()).hexdigest()
+            for value, ttl in ((raw, "10"), (None, "-2"), (raw, "-1"), (raw, "0"),
+                               (raw + " ", "10"), (raw.replace("b", "c"), "10")):
+                docker = Mock(side_effect=[json.dumps(value), ttl])
+                with patch.dict(verify.__globals__, docker=docker):
+                    if value == raw and ttl == "10":
+                        verify("cache", probe)
+                    else:
+                        with self.assertRaises(Rejected):
+                            verify("cache", probe)
+                self.assertTrue(all(c.args[-1] == "rec:" + probe["release"] + ":manifest"
+                                    for c in docker.call_args_list))
+
+    def test_admission_requires_matching_probe(self):
+        verify = guard["check_rank_bundle"]
+        env = dict(RECSYS_EXPERIMENT_VERSIONS_MODEL_ADMISSION="true")
+        service = dict(environment=env)
+        with self.assertRaisesRegex(Rejected, "只读模型包"):
+            verify(service, None)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "model").mkdir()
+
+            def write(name, obj):
+                raw = json.dumps(obj).encode()
+                (root / name).write_bytes(raw)
+                return hashlib.sha256(raw).hexdigest()
+
+            files = [dict(path=n, sha256=write(n, {})) for n in ("model/model.onnx", "model/feature_order.json")]
+            manifest = dict(schemaVersion=1, host="rec-engine", scope="local", datasetId="a" * 64,
+                            featureVersion="dense-v5", strategies=[dict(code="onnx", required=True,
+                                                                    files=files, probeRef="csv")])
+            service["volumes"] = [dict(type="bind", source=directory, target="/rank", read_only=True)]
+            env.update(RECSYS_RANK_ONNXBUNDLEDIR="/rank", REDIS_HOST="recsys-redis",
+                       RECSYS_RANK_ONNXBUNDLESHA256=write("manifest.json", manifest),
+                       RECSYS_RANK_PROBE_FILE="/rank/probe.json", RECSYS_FEEDBACK_POLICY="v2",
+                       RECSYS_INTEGRATION_SCOPE="local", RECSYS_EXPERIMENT_VERSIONS_ENABLED="true",
+                       RECSYS_FEATURE_RELEASE="local:00000000-0000-0000-0000-000000000001")
+            probe = dict(schemaVersion=1, scope="local", release=env["RECSYS_FEATURE_RELEASE"],
+                         dataset="a" * 64, manifest=env["RECSYS_RANK_ONNXBUNDLESHA256"],
+                         featureDigest="b" * 64, artifact=files[0]["sha256"], probeRef="csv")
+            env["RECSYS_RANK_PROBE_SHA256"] = write("probe.json", probe)
+            self.assertEqual(verify(service, None), probe)
+            for key in ("scope", "release", "manifest", "artifact", "dataset", "probeRef"):
+                env["RECSYS_RANK_PROBE_SHA256"] = write("probe.json", dict(probe, **{key: "c" * 64}))
+                with self.assertRaises(Rejected):
+                    verify(service, None)
+            write("probe.json", probe)
+            with self.assertRaisesRegex(Rejected, "摘要"):
+                verify(service, None)
 
     def test_recall_bundle_requires_immutable_matching_files(self):
         with tempfile.TemporaryDirectory() as directory:
