@@ -34,6 +34,11 @@ final class JobRunService {
         void publish(UUID runId, List<Part> parts, long now);
     }
 
+    /** 需要复核源数据的任务在接管时逐片只读校验，沿用旧巡检的恢复语义。 */
+    interface VerifiedWork extends Work {
+        void verifySaved(Part part) throws Exception;
+    }
+
     record Result(UUID runId, String state, long version) {}
     private record Claim(Result result, Lease lease) {}
 
@@ -143,6 +148,10 @@ final class JobRunService {
                 if (results.size() < saved.size()) {
                     Part previous = saved.get(results.size());
                     if (!previous.equals(signed(plan, step.step(), part, previous.payload()))) throw invalid();
+                    if (work instanceof VerifiedWork verified) {
+                        db.tx.executeWithoutResult(s -> owned(mapper.renew(lease)));
+                        verified.verifySaved(previous);
+                    }
                     results.add(previous);
                     continue;
                 }

@@ -17,6 +17,13 @@ public class OfflineApplication {
         var requested = new DefaultApplicationArguments(args).getOptionValues("job");
         // 独立 worker 不经过 JobRunner，先在创建任何启动上下文前校验整个请求。
         if (requested != null) requested.forEach(PipelineCatalog::group);
+        if (requested != null && requested.contains(DatasetBuildJob.NAME)) {
+            ReleaseAuditPlan.require(requested.size() == 1);
+            var application = new SpringApplication(DatasetBuildJob.class, JobRunner.class);
+            application.setWebApplicationType(WebApplicationType.NONE);
+            application.run(args).close();
+            return;
+        }
         if (requested != null && requested.contains(AdSimulationJob.NAME)) {
             ReleaseAuditPlan.require(requested.size()==1);
             var application=new SpringApplication(AdSimulationJob.class,JobRunner.class);

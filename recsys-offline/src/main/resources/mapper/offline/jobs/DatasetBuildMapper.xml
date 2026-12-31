@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.recsys.offline.persistence.mapper.jobs.DatasetBuildMapper">
+    <select id="runId" resultType="java.util.UUID">
+        SELECT run_id FROM jobs_v1.job_run WHERE plan_id=#{planId} AND state!='SUCCEEDED'
+    </select>
+    <insert id="publish">
+        INSERT INTO jobs_v1.build_output(run_id,scope,target,manifest_sha,part_count,rows_count)
+        SELECT r.run_id,p.scope,p.pipeline,#{digest},#{parts},#{rows}
+        FROM jobs_v1.job_run r JOIN jobs_v1.plan p USING(plan_id)
+        WHERE r.run_id=#{runId} AND r.state='RUNNING' AND p.pipeline='DATASET_CHECK'
+    </insert>
+</mapper>

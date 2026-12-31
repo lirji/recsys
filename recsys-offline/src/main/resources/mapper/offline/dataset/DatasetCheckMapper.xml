@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.recsys.offline.persistence.mapper.dataset.DatasetCheckMapper">
+    <sql id="published">
+        SELECT 1 FROM training_v1.dataset_batch
+        WHERE dataset_id=#{h.datasetId} AND state='PUBLISHED' AND schema_version=1
+          AND cutoff_seconds=#{h.cutoffSeconds} AND movie_count=#{h.movieCount}
+          AND rating_count=#{h.ratingCount} AND committed=movie_count+rating_count
+    </sql>
+    <select id="valid" resultType="boolean" timeout="30">
+        SELECT EXISTS (<include refid="published"/>)
+          AND (SELECT count(*) FROM training_v1.movie WHERE dataset_id=#{h.datasetId})=#{h.movieCount}
+          AND (SELECT count(*) FROM training_v1.rating WHERE dataset_id=#{h.datasetId})=#{h.ratingCount}
+    </select>
+    <select id="movies" resultType="com.recsys.offline.persistence.mapper.dataset.DatasetMapper$Movie" timeout="30">
+        SELECT row_no,item_id,title,genres FROM training_v1.movie
+        WHERE dataset_id=#{h.datasetId} AND EXISTS (<include refid="published"/>)
+          AND item_id &gt;= #{r.lower}
+        <if test="r.upper != null">AND item_id &lt; #{r.upper}</if>
+        ORDER BY item_id LIMIT #{r.limit}
+    </select>
+    <select id="ratings" resultType="com.recsys.offline.persistence.mapper.dataset.DatasetMapper$Rating" timeout="30">
+        SELECT row_no,user_id,item_id,half_stars::integer AS half_stars,event_seconds FROM training_v1.rating
+        WHERE dataset_id=#{h.datasetId} AND EXISTS (<include refid="published"/>)
+          AND user_id &gt;= #{r.lower}
+        <if test="r.upper != null">AND user_id &lt; #{r.upper}</if>
+        ORDER BY user_id,item_id LIMIT #{r.limit}
+    </select>
+</mapper>
