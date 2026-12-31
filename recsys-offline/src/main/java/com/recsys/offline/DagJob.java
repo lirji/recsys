@@ -98,14 +98,7 @@ public class DagJob implements OfflineJob {
     /** 失败必须停止下游并传播；计划校验和锁确认先于任何业务副作用。 */
     @Override
     public void run(ApplicationArguments args) throws Exception {
-        List<String> targets = resolveTargets(args);
-        if (targets.isEmpty()) throw new PublicErrorException(ErrorCode.JOB_INVALID_ARGUMENT);
-        List<String> order;
-        try {
-            order = Dag.plan(targets, DEPS);
-        } catch (IllegalStateException cycle) {
-            throw new PublicErrorException(ErrorCode.JOB_INVALID_ARGUMENT, cycle);
-        }
+        List<String> order = plan(args);
         Map<String, OfflineJob> byName = jobsByName();
         if (order.stream().anyMatch(n -> !byName.containsKey(n))) {
             throw new PublicErrorException(ErrorCode.JOB_UNKNOWN);
@@ -156,7 +149,21 @@ public class DagJob implements OfflineJob {
         for (String name : skipped) recordStatus(redis, owner, name, JobState.SKIPPED, ErrorCode.JOB_DEPENDENCY_FAILED);
     }
 
-    private List<String> resolveTargets(ApplicationArguments args) {
+    /** 纯预检，验证整个依赖闭包后才允许取锁或调用子任务。 */
+    static List<String> plan(ApplicationArguments args) {
+        List<String> targets = resolveTargets(args);
+        if (targets.isEmpty()) throw new PublicErrorException(ErrorCode.JOB_INVALID_ARGUMENT);
+        List<String> order;
+        try {
+            order = Dag.plan(targets, DEPS);
+        } catch (IllegalStateException cycle) {
+            throw new PublicErrorException(ErrorCode.JOB_INVALID_ARGUMENT, cycle);
+        }
+        PipelineCatalog.checkPlan(order, args.containsOption("targets") ? targets : List.of());
+        return order;
+    }
+
+    private static List<String> resolveTargets(ApplicationArguments args) {
         if (args.containsOption("targets")) {
             String raw = option(args, "targets", null);
             List<String> out = new ArrayList<>();

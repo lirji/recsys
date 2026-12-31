@@ -40,6 +40,11 @@ public class JobRunner implements ApplicationRunner {
         if (jobNames == null || jobNames.isEmpty() || jobNames.stream().anyMatch(n -> !jobs.containsKey(n))) {
             throw new PublicErrorException(ErrorCode.JOB_UNKNOWN);
         }
+        jobNames.forEach(PipelineCatalog::group);
+        // 混合作业请求中也要在执行第一项之前检查 DAG 的传递依赖。
+        if (jobNames.contains("run-dag") && !jobs.keySet().containsAll(DagJob.plan(args))) {
+            throw new PublicErrorException(ErrorCode.JOB_UNKNOWN);
+        }
         for (String name : jobNames) {
             OfflineJob job = jobs.get(name);
             log.info("===== 开始作业: {} =====", name);

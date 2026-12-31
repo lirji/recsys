@@ -13,8 +13,8 @@ import static org.junit.jupiter.api.Assertions.*;
 class JobRunnerErrorTest {
     @Test void unknownLaterNamePreventsAnyJobFromRunning() {
         var calls = new AtomicInteger();
-        var runner = new JobRunner(List.of(job("first", calls::incrementAndGet)));
-        var failure = assertThrows(PublicErrorException.class, () -> runner.run(args("--job=first", "--job=private")));
+        var runner = new JobRunner(List.of(job("import-items", calls::incrementAndGet)));
+        var failure = assertThrows(PublicErrorException.class, () -> runner.run(args("--job=import-items", "--job=private")));
         assertEquals(ErrorCode.JOB_UNKNOWN, failure.errorCode()); assertEquals(0, calls.get());
         assertFalse(failure.getMessage().contains("private"));
     }
@@ -26,24 +26,24 @@ class JobRunnerErrorTest {
     @Test void arbitraryFailureStopsLaterJobsAndKeepsCauseInternal() {
         var calls = new AtomicInteger();
         var internal = new IllegalStateException("private SQL token");
-        var runner = new JobRunner(List.of(job("bad", () -> { throw internal; }), job("later", calls::incrementAndGet)));
-        var failure = assertThrows(PublicErrorException.class, () -> runner.run(args("--job=bad", "--job=later")));
+        var runner = new JobRunner(List.of(job("import-items", () -> { throw internal; }), job("import-behavior", calls::incrementAndGet)));
+        var failure = assertThrows(PublicErrorException.class, () -> runner.run(args("--job=import-items", "--job=import-behavior")));
         assertEquals(ErrorCode.JOB_EXECUTION_FAILED, failure.errorCode()); assertSame(internal, failure.getCause());
         assertFalse(failure.getMessage().contains("private")); assertEquals(0, calls.get());
     }
     @Test void explicitJobFailureKeepsItsSafeCode() {
         var safe = new PublicErrorException(ErrorCode.JOB_STATUS_WRITE_FAILED);
-        var runner = new JobRunner(List.of(job("bad", () -> { throw safe; })));
-        assertSame(safe, assertThrows(PublicErrorException.class, () -> runner.run(args("--job=bad"))));
+        var runner = new JobRunner(List.of(job("import-items", () -> { throw safe; })));
+        assertSame(safe, assertThrows(PublicErrorException.class, () -> runner.run(args("--job=import-items"))));
     }
     @Test void checkedInterruptionKeepsCancellationFlagAndCode() {
         var runner = new JobRunner(List.of(new OfflineJob() {
-            public String name() { return "interrupted"; }
+            public String name() { return "import-items"; }
             public void run(ApplicationArguments args) throws Exception { throw new InterruptedException("private token"); }
         }));
         try {
             assertEquals(ErrorCode.JOB_INTERRUPTED, assertThrows(PublicErrorException.class,
-                    () -> runner.run(args("--job=interrupted"))).errorCode());
+                    () -> runner.run(args("--job=import-items"))).errorCode());
             assertTrue(Thread.currentThread().isInterrupted());
         } finally { Thread.interrupted(); }
     }

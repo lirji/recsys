@@ -37,36 +37,36 @@ class DagJobRedisTest {
 
     @Test void successfulDagRecordsSafeStatesAndReleasesLock() throws Exception {
         var calls = new AtomicInteger();
-        dag(redis, job("first", calls::incrementAndGet), job("later", calls::incrementAndGet))
-                .run(args("--targets=first,later"));
+        dag(redis, job("import-items", calls::incrementAndGet), job("import-behavior", calls::incrementAndGet))
+                .run(args("--targets=import-items,import-behavior"));
         assertEquals(2, calls.get());
-        assertEquals(JobState.OK, JobStatusRecord.parse(redis.opsForValue().get(RedisKeys.jobStatus("first"))).state());
-        assertEquals(JobState.OK, JobStatusRecord.parse(redis.opsForValue().get(RedisKeys.jobStatus("later"))).state());
+        assertEquals(JobState.OK, JobStatusRecord.parse(redis.opsForValue().get(RedisKeys.jobStatus("import-items"))).state());
+        assertEquals(JobState.OK, JobStatusRecord.parse(redis.opsForValue().get(RedisKeys.jobStatus("import-behavior"))).state());
         assertFalse(Boolean.TRUE.equals(redis.hasKey("job:dag:lock")));
     }
     @Test void failedJobIsPropagatedAndDownstreamIsSkippedWithoutPrivateText() {
         var later = new AtomicInteger();
-        var work = dag(redis, job("first", () -> { throw new IllegalStateException("private SQL token"); }), job("later", later::incrementAndGet));
-        var failure = assertThrows(PublicErrorException.class, () -> work.run(args("--targets=first,later")));
+        var work = dag(redis, job("import-items", () -> { throw new IllegalStateException("private SQL token"); }), job("import-behavior", later::incrementAndGet));
+        var failure = assertThrows(PublicErrorException.class, () -> work.run(args("--targets=import-items,import-behavior")));
         assertEquals(ErrorCode.JOB_EXECUTION_FAILED, failure.errorCode()); assertEquals(0, later.get());
-        String raw = redis.opsForValue().get(RedisKeys.jobStatus("first"));
+        String raw = redis.opsForValue().get(RedisKeys.jobStatus("import-items"));
         assertFalse(raw.contains("private")); assertEquals(JobState.FAIL, JobStatusRecord.parse(raw).state());
-        var skipped = JobStatusRecord.parse(redis.opsForValue().get(RedisKeys.jobStatus("later")));
+        var skipped = JobStatusRecord.parse(redis.opsForValue().get(RedisKeys.jobStatus("import-behavior")));
         assertEquals(JobState.SKIPPED, skipped.state()); assertEquals(ErrorCode.JOB_DEPENDENCY_FAILED, skipped.errorCode());
     }
     @Test void occupiedOrMissingLockPreventsWorkAndDoesNotDeleteAnotherLock() {
         var calls = new AtomicInteger();
         redis.opsForValue().set("job:dag:lock", "other owner");
-        var work = dag(redis, job("first", calls::incrementAndGet));
-        assertEquals(ErrorCode.JOB_ALREADY_RUNNING, assertThrows(PublicErrorException.class, () -> work.run(args("--targets=first"))).errorCode());
+        var work = dag(redis, job("import-items", calls::incrementAndGet));
+        assertEquals(ErrorCode.JOB_ALREADY_RUNNING, assertThrows(PublicErrorException.class, () -> work.run(args("--targets=import-items"))).errorCode());
         assertEquals("other owner", redis.opsForValue().get("job:dag:lock"));
         assertEquals(ErrorCode.JOB_LOCK_UNAVAILABLE, assertThrows(PublicErrorException.class,
-                () -> dag(null, job("first", calls::incrementAndGet)).run(args("--targets=first"))).errorCode());
+                () -> dag(null, job("import-items", calls::incrementAndGet)).run(args("--targets=import-items"))).errorCode());
         assertEquals(0, calls.get());
     }
     @Test void invalidPlanAndDryRunDoNotTouchRedisOrExecuteJobs() throws Exception {
-        var calls = new AtomicInteger(); var work = dag(null, job("first", calls::incrementAndGet));
-        work.run(args("--targets=first", "--dry-run"));
+        var calls = new AtomicInteger(); var work = dag(null, job("import-items", calls::incrementAndGet));
+        work.run(args("--targets=import-items", "--dry-run"));
         for (String input : List.of("--targets", "--pipeline=private", "--targets=,")) {
             assertEquals(ErrorCode.JOB_INVALID_ARGUMENT, assertThrows(PublicErrorException.class, () -> work.run(args(input))).errorCode());
         }
@@ -78,33 +78,33 @@ class DagJobRedisTest {
         var calls = new AtomicInteger(); pause();
         try {
             assertEquals(ErrorCode.JOB_LOCK_UNAVAILABLE, assertThrows(PublicErrorException.class,
-                    () -> dag(redis, job("first", calls::incrementAndGet)).run(args("--targets=first"))).errorCode());
+                    () -> dag(redis, job("import-items", calls::incrementAndGet)).run(args("--targets=import-items"))).errorCode());
             assertEquals(0, calls.get());
         } finally { awaitRedis(); }
     }
     @Test void lateOwnerCannotPublishSkipDownstreamOrDeleteSuccessorLock() {
         var later = new AtomicInteger();
-        var work = dag(redis, job("first", () -> {
+        var work = dag(redis, job("import-items", () -> {
             // 在业务步骤内模拟租约到期并由新运行接手，旧运行随后才完成。
             redis.delete("job:dag:lock");
             assertTrue(redis.opsForValue().setIfAbsent("job:dag:lock", "successor", Duration.ofMinutes(1)));
-            redis.opsForValue().set(RedisKeys.jobStatus("first"), "new-first");
-            redis.opsForValue().set(RedisKeys.jobStatus("later"), "new-later");
-        }), job("later", later::incrementAndGet));
+            redis.opsForValue().set(RedisKeys.jobStatus("import-items"), "new-first");
+            redis.opsForValue().set(RedisKeys.jobStatus("import-behavior"), "new-later");
+        }), job("import-behavior", later::incrementAndGet));
         assertEquals(ErrorCode.JOB_STATUS_WRITE_FAILED, assertThrows(PublicErrorException.class,
-                () -> work.run(args("--targets=first,later"))).errorCode());
+                () -> work.run(args("--targets=import-items,import-behavior"))).errorCode());
         assertEquals(0, later.get());
         assertEquals("successor", redis.opsForValue().get("job:dag:lock"));
-        assertEquals("new-first", redis.opsForValue().get(RedisKeys.jobStatus("first")));
-        assertEquals("new-later", redis.opsForValue().get(RedisKeys.jobStatus("later")));
+        assertEquals("new-first", redis.opsForValue().get(RedisKeys.jobStatus("import-items")));
+        assertEquals("new-later", redis.opsForValue().get(RedisKeys.jobStatus("import-behavior")));
     }
 
     @Test void statusTimeoutDoesNotUndoEffectsOrRunDownstream() throws Exception {
         var executed = new AtomicInteger(); var later = new AtomicInteger();
-        var work = dag(redis, job("first", () -> { executed.incrementAndGet(); pause(); }), job("later", later::incrementAndGet));
+        var work = dag(redis, job("import-items", () -> { executed.incrementAndGet(); pause(); }), job("import-behavior", later::incrementAndGet));
         try {
             assertEquals(ErrorCode.JOB_STATUS_WRITE_FAILED, assertThrows(PublicErrorException.class,
-                    () -> work.run(args("--targets=first,later"))).errorCode());
+                    () -> work.run(args("--targets=import-items,import-behavior"))).errorCode());
             assertEquals(1, executed.get()); assertEquals(0, later.get());
             // 超时写入可能稍后落库，不能断言没有状态或业务效果。
         } finally { awaitRedis(); }
