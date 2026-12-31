@@ -23,6 +23,11 @@
 - **召回时限**　`1e76dda0` 的 RecallCohortIT 在宽松对照前先执行默认时限，再按人比对四路来源和候选。单路及总时限均为 150 ms，预取 40 ms。两轮串行均完整返回 67 人的 29,465 对候选，零超时、零漂移。首轮 P95/P99 为 70.384/99.325 ms，追加 `-Dprobe.requireFull=true` 复测为 52.644/64.464 ms。MIND 1 次、LightGCN 16 次空集均与对照一致。尚缺并发、真实网关及最终曝光验收。
 - **广告主隔离**　`1bccf545` 通过 `python3 -B scripts/check_local_authz.py --suite console`。12 次 MockMvc 请求经签名过滤器、远程授权服务与隔离 SpiceDB 核验主体、范围、账户归属和资金动作。撤权及授权服务中断时均未调用账本替身。未修改权限策略，真实 Casdoor 会话与账本仍需另验。
 
+**2026-12-31 协同过滤与长分片保护**
+
+- **32**　`94ecc588` 接入[协同过滤构建](QUALITY.md#dataset-check)，累计 6/13 个预置节点。用 `-Ddataset.cf.real=true -Ddataset.check.path="$PROJECT/recsys-offline/data/ml-latest-small"` 运行 DatasetBuildPostgresTest，覆盖 6,191 个物品和 609 名用户。物品候选 305,084 条、用户候选 30,450 条，逐项与冻结特征作业比对，并按独立公式复算两组得分。26 个来源片、49 个物品片、5 个用户片，共 117,378 行。按目标合并全部来源，不提前截断。
+- **32**　`5ab658db` 为冻结构建增加分片续租与截止时间。独立 PostgreSQL 验证长片跨租期、并发接管拒绝、取消中断、超时后旧线程不能提交。首轮 50 项通过，追加 34 项通过，含重复复验。完整 BGE 构建仍为 108 个检查点，原 Redis 特征发布和 DAG 回归通过。共享库未迁移，未向线上索引写入。下一步按完整用户对归并 SWING，再接入 HOT、IDF。四套完整管线仍待验收。
+
 **2026-12-31 隔离向量构建**
 
 - **32**　`c224f766` 为[冻结构建入口](QUALITY.md#dataset-check)接入 ITEM_VECTOR、USER_VECTOR，累计 4/13 个预置节点。用 `-Ddataset.vector.real=true -Ddataset.check.path="$PROJECT/recsys-offline/data/ml-latest-small"` 运行 DatasetBuildPostgresTest。本机 BGE 版本 `d85e8601…0218ff` 在隔离双库验证了 9,742 部电影、100,836 条评分、9,742 条物品向量和 609 条用户画像。用户 442 无四星及以上评分。26 个来源片、77 个物品片和 5 个画像片合计 120,929 行，按训练库实体集合逐片回读通过。
