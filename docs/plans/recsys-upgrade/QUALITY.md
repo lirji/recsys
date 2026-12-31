@@ -409,13 +409,15 @@ RELEASE_AUDIT 的 schemaVersion=1 兼容原文件和运行键。版本 2 追加 
 
 <a id="dataset-check"></a>
 
-**已实现的范围**　`dataset-build` 的第 1 版计划 `DATASET_CHECK` 依次执行目录和评分核验。第 2 版计划 `VECTOR_BUILD` 先执行同样的核验，再运行 `ITEM_VECTOR` 和 `USER_VECTOR`。第 3 版计划 `CF_BUILD` 在来源核验后运行 `ITEM_CF` 和 `USER_CF`。第 4 版计划 `INDEX_BUILD` 在来源核验后构建 SWING、HOT 和 IDF。四版都要求已导入的 MovieLens small 版本，不清空训练数据，不更新线上指针。下文四套完整构建模板仍待接入。
+**已实现的范围**　`dataset-build` 的第 1 版计划 `DATASET_CHECK` 依次执行目录和评分核验。第 2 版计划 `VECTOR_BUILD` 先执行同样的核验，再运行 `ITEM_VECTOR` 和 `USER_VECTOR`。第 3 版计划 `CF_BUILD` 在来源核验后运行 `ITEM_CF` 和 `USER_CF`。第 4 版计划 `INDEX_BUILD` 在来源核验后构建 SWING、HOT 和 IDF。第 5 版计划 `SAMPLE_BUILD` 构建时间点特征、单目标与多目标样本。第 6 版计划 `QUALITY_CHECK` 复核已成功的向量与热榜。六版都要求已导入的 MovieLens small 版本，不清空训练数据，不更新线上指针。下文四套完整构建模板仍待接入。
 
-**隔离执行**　训练库已有 `training_v1` 发布版本。设置只读 `DATASET_JDBC_URL`、`DATASET_DB_USER`、`DATASET_DB_PASSWORD` 与已挂载的原始文件目录 `MOVIELENS_PATH`。独立运行库按顺序应用 `db/jobs/V001` 至 `V007__index_build.sql`，设置 `JOBS_JDBC_URL`、`JOBS_DB_USER`、`JOBS_DB_PASSWORD`。继续使用原有 `JOBS_SCOPE`、`JOBS_PLAN_DIR` 与受控文件签入方式。只从绝对目录读取 `<pin>.json`，pin 是已核准的完整文件 SHA-256。计划必须恰好包含以下字段。
+**隔离执行**　训练库已有 `training_v1` 发布版本。设置只读 `DATASET_JDBC_URL`、`DATASET_DB_USER`、`DATASET_DB_PASSWORD` 与已挂载的原始文件目录 `MOVIELENS_PATH`。独立运行库按顺序应用 `db/jobs/V001` 至 `V009__quality_check.sql`，设置 `JOBS_JDBC_URL`、`JOBS_DB_USER`、`JOBS_DB_PASSWORD`。继续使用原有 `JOBS_SCOPE`、`JOBS_PLAN_DIR` 与受控文件签入方式。只从绝对目录读取 `<pin>.json`，pin 是已核准的完整文件 SHA-256。计划必须恰好包含以下字段。
 
 |字段|含义|
 |---|---|
-|schemaVersion、pipeline|整数 1 和 DATASET_CHECK、整数 2 和 VECTOR_BUILD、整数 3 和 CF_BUILD、整数 4 和 INDEX_BUILD，严格配对|
+|schemaVersion、pipeline|整数 1 和 DATASET_CHECK、整数 2 和 VECTOR_BUILD、整数 3 和 CF_BUILD、整数 4 和 INDEX_BUILD、整数 5 和 SAMPLE_BUILD、整数 6 和 QUALITY_CHECK，严格配对|
+|dimensions|仅第 5 版必填，整数 5 或 8。其他版本禁止出现|
+|vectorPlan、indexPlan|仅第 6 版必填，分别为已成功的第 2 版和第 4 版计划文件 SHA-256。其他版本禁止出现|
 |vectorVersion|第 2 版必填，其他版本禁止出现。用 VectorRevision.of 绑定 scope、datasetId、cutoff 和本机模型，取 64 位小写十六进制版本|
 |scope、datasetId|运行范围与已发布数据集的 64 位小写十六进制摘要|
 |businessWindow、cutoff、revision|窗口、原导入截点均为 Unix 秒，窗口不早于截点，修订号为正整数|
@@ -441,6 +443,18 @@ java -jar "$OFFLINE_JAR" --job=dataset-build --action=RUN --plan-sha256="$pin"
 - **SWING**　复用最近 500 个正反馈物品的历史。每个用户对只计算一次完整交集，交集大小在 2 至 200 之间时，每个物品对累计 `1/(1+交集大小)`。每个物品取前 50 名，每 128 个物品一片，保留空行。某次尝试首次需要计算缺片时才建立交集倒排表。单次构建最多保留 400 万个交集物品引用，超过时中止。扩大数据规模前需验证内存和外部归并方案。
 - **HOT**　按现有冻结特征的全量口径，累计截止时间内所有正反馈权重，无额外时间衰减和 500 条裁剪。先按得分降序、物品号升序全局排序，再按名次每 128 条一片。其他窗口和衰减策略仍待单独验收。
 - **IDF**　按物品号每 512 份文档一片。中间步骤 `IDF_DOC` 对标题与首个类别分词，同一文档每个词干只计一次，停用词文档也计入分母。全局归并后按原规则保留六位小数。预检和登记会查询整批语料的词典结果。登记将各片文档频次和词干映射的有序摘要绑定到输入身份。领取前重算，接管与终态前复核已提交片。发现变化后核对词典配置，按审批流程使用新修订，不混合两次统计。中间步骤不另计预置节点。
+
+<a id="sample-build"></a>
+
+**第 5 版时间点特征和训练样本**　预建 `JOBS_SAMPLE_DIR`，使用仅运行账户可访问、支持硬链接的本地真实绝对路径。特征片和 CSV 包含物品、用户编号与历史，禁止公开挂载。来源核验后按评分秒数及原行号排序，每 2,048 次评分一片。取从零开始的第 ⌊0.8 × 事件数⌋ 条记录所在秒作为全局切分点。若落在首秒，顺延至第一个不同的秒。切分点前归训练集，其余归验证集。只有一个时间点时拒绝构建。
+
+- `FEATURES` 采用固定归一化上限与共享 FeatureAssembler 五维或八维顺序。先为同秒全部事件取快照，再按原行号更新统计。跨片时仍遵循该顺序。接管时重放已提交前缀的统计和两路随机流。快照用于隔离训练，不写入 Redis，也不代表第 47 项已发布新特征代。
+- `SAMPLES` 仅将 4 星及以上作为正例，低星记排除数。仅有低星的片可只含表头。全批次没有正例则拒绝成功。若某一侧没有样本，训练入口仍会拒绝该文件。`SAMPLES_MT` 把每次评分视为交互，4 星及以上再记满意，序列只保留该秒之前最近 20 个正反馈，最新项在末尾，位置 0 代表未知。两者均为评分代理标签，不能当作真实曝光。
+- 两路独立使用种子 42，在按物品号排序的目录中从随机起点环扫，每个目标最多取两个不同负例。排除该用户以前和同秒的全部评分物品，不查询未来行为。候选不足时按实际数量写入并登记缺额。
+
+成功后单独执行 `java -jar "$OFFLINE_JAR" --job=dataset-build --action=EXPORT --plan-sha256="$pin"`。仅需受控计划、运行库和原样本目录。先核对已提交清单及分片摘要，再按特征事件逐片重算校验 CSV，合并时只保留一个表头。两路同时交接到 `$JOBS_SAMPLE_DIR/<pin>-<manifest_sha>`，重复调用只接受逐字节相同的文件。输出目录为 `single/samples.csv` 和 `multi/samples_mt.csv`，各带一份 v2 `samples.manifest.json`。时间戳以秒输入，导出用毫秒，截止时刻按原截点加 1 毫秒转为右开区间。给训练入口设置对应绝对目录 `RECSYS_SAMPLE_DIR` 和该路导出回执中的 `RECSYS_SAMPLE_MANIFEST_SHA256`。不得复用另一路的摘要。
+
+**第 6 版冻结产物核验**　保留上游计划文件、运行账及 `JOBS_VECTOR_DIR`、`JOBS_INDEX_DIR`。登记和领取时核对两份上游回执、检查点摘要、作用域、数据集和截点，上游业务窗口不能晚于本计划。三个 QUALITY 检查点分别统计目录物品向量覆盖、全体评分用户的画像覆盖和预期热榜覆盖。逐片检查向量归属、维度和范数，复算热榜顺序与分值。只记录汇总数及来源摘要，接管和最终提交前复核。缺片或损坏时阻止提交，不补写上游。完成仅表示核验执行成功。广告校准、分布漂移及第 33 项放行规则仍由原专项独立判定。
 
 <a id="catalog-openai"></a>
 
@@ -512,7 +526,7 @@ java -jar "$OFFLINE_JAR" --job=dataset-build --action=RUN --plan-sha256="$pin"
 |CALIBRATION_SAFE / OBJECTIVES|37 预先约定的必需头中通过保留集检查的数量 / 必需头数|MIN 1，只阻断五目标。报告按头附 n、覆盖、ECE、Brier、AUC 或 MSE，缺段不可声称改善|
 |PSI、各路独有贡献|同分箱的基线与本期分布，或独有数 / 返回数|记录 PSI 原值与既有分级，独有贡献只观察。缺基线明确 UNKNOWN，不能用其他日期自动补齐|
 
-3. 将未归一化的标量、分箱和分组明细放入不可变扩展报告，追加 `db/jobs/V009__quality_detail.sql` 中 `quality_detail(run_id,metric,strategy,group_code,report_sha,sample_count,value,baseline,reason)`，主键前四列并外键指向 quality_metric。与比率不同的 PSI 用独立 `PSI_OBSERVED` 可选计数表示是否完成观测，绝不将大于 1 的 PSI 塞入分子分母。扩展报告及 `quality_report` 绑定同一计划与制品摘要，按运行号授权读取。表和列加注释，视图只公开聚合。`ReleaseQualityMapper.xml` 同事务写报告、指标、明细、更新当前头、追加告警和完成运行。
+3. 将未归一化的标量、分箱和分组明细放入不可变扩展报告，追加 `db/jobs/V011__quality_detail.sql` 中 `quality_detail(run_id,metric,strategy,group_code,report_sha,sample_count,value,baseline,reason)`，主键前四列并外键指向 quality_metric。与比率不同的 PSI 用独立 `PSI_OBSERVED` 可选计数表示是否完成观测，绝不将大于 1 的 PSI 塞入分子分母。扩展报告及 `quality_report` 绑定同一计划与制品摘要，按运行号授权读取。表和列加注释，视图只公开聚合。`ReleaseQualityMapper.xml` 同事务写报告、指标、明细、更新当前头、追加告警和完成运行。
 4. **判定次序。** 来源异常、计数非法、未来观测为 UNKNOWN，合法零分母 NO_DATA，已到有效期 STALE，其余为 PASSED 或 BREACHED。有效期取业务窗加 900 秒、来源截止、制品有效期和适用特征年龄期限的最小值。以数据库时钟判定，恰好到期即停。强制检查预期规则集合和报告数，ALL 必需项失败关闭基础资格，单策略失败只封该策略。新建待验版本不得借用旧版成功报告。晋级时重新核实策略适用、scope、目标、数据集、版本、摘要、时间和撤销状态。
 5. **告警和处理。** 同 `scope,target,metric,strategy` 按 `(business_window,revision)` 单调更新。相同次序不同摘要拒绝争用，旧报告只留历史。首次异常或到期写一条 OPEN，持续异常只更换证据，后续新鲜通过才写 RECOVER。运行重试和过期扫描共用唯一键。控制台只读展示原因、时间、关联运行和处理建议，不新增外部通知。缺片查 32，特征差异查 47，实际采用下降查 46 成员，校准退化查 37。
 

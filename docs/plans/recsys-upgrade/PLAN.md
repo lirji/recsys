@@ -23,6 +23,11 @@
 - **召回时限**　`1e76dda0` 的 RecallCohortIT 在宽松对照前先执行默认时限，再按人比对四路来源和候选。单路及总时限均为 150 ms，预取 40 ms。两轮串行均完整返回 67 人的 29,465 对候选，零超时、零漂移。首轮 P95/P99 为 70.384/99.325 ms，追加 `-Dprobe.requireFull=true` 复测为 52.644/64.464 ms。MIND 1 次、LightGCN 16 次空集均与对照一致。尚缺并发、真实网关及最终曝光验收。
 - **广告主隔离**　`1bccf545` 通过 `python3 -B scripts/check_local_authz.py --suite console`。12 次 MockMvc 请求经签名过滤器、远程授权服务与隔离 SpiceDB 核验主体、范围、账户归属和资金动作。撤权及授权服务中断时均未调用账本替身。未修改权限策略，真实 Casdoor 会话与账本仍需另验。
 
+**2026-12-31 时间点样本与冻结产物质量核验**
+
+- **32、25**　`39d0e18c` 接入[FEATURES、SAMPLES、SAMPLES_MT 和 QUALITY](QUALITY.md#sample-build)，累计 13/13 个预置节点已在隔离环境验证。使用 DatasetBuildPostgresTest，启用 `-Ddataset.sample.real=true -Ddataset.sample.pandas=true -Ddataset.check.path="$PROJECT/recsys-offline/data/ml-latest-small" -Ddataset.sample.contract="$PROJECT/recsys-offline/train"`。100,836 次评分生成 176 个检查点，按 1458635171 秒全局切分。pandas 读取单目标 145,740 行，其中训练 117,762 行，多目标 302,508 行，其中训练 242,004 行。两者均为评分代理标签。
+- **32、33**　`-Ddataset.quality.real=true` 对本地 BGE 和索引两份成功清单执行 29 个检查点。电影向量 9,742/9,742、用户画像 609/610、热榜 6,298/6,298。复验接管、篡改、跨范围输入和重复导出。质量核验不替代放行规则。下一步组合四套预置管线并验证调度入口和第 47 项待验特征代。未迁移共享库或切换线上指针。
+
 **2026-12-31 索引构建与公开目录模型验证**
 
 - **32**　`8d4ee7b0` 为[冻结构建](QUALITY.md#dataset-check)接入 SWING、HOT 与 IDF，累计 9/13 个预置节点。用 `-Ddataset.index.real=true -Ddataset.check.path="$PROJECT/recsys-offline/data/ml-latest-small"` 运行 DatasetBuildPostgresTest。SWING 6,191 行中 3,629 行有候选，共 161,159 条关系。HOT 6,298 行，总分 211,806.5。IDF 9,742 份文档、8,397 个词干、11,766 个兼容查询词。146 个检查点共 132,810 行，与串行结果逐项一致。第二轮启用真实 CF、索引和本机 BGE，55 项通过、零跳过。共享库未迁移。剩余 FEATURES、SAMPLES、SAMPLES_MT、QUALITY，优先验证按事件时间构建特征，避免使用未来信息。
