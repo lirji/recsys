@@ -248,6 +248,19 @@ java -jar "$OFFLINE_JAR" --job=dataset-features --scope="$scope" --dataset-id="$
 
 封存每次分配新 UUID，不能同时传入 `--verify-release` 或 `--expected-release`。使用扩展索引或冻结反馈时，两次调用需传相同选项。沿用原有分批回读、过期时间和清单校验，封存脚本只接收新代键。已有版本继续服务，无活动版本时也不创建指针。核验不会修复缺片。此入口仅覆盖下文第 5 步的基础封存，尚未绑定增量位点、删除水位、运行账和审批，不可据此启用新版本。
 
+<a id="generation-ledger"></a>
+
+### 运行账绑定的全量回填
+
+[冻结管线](QUALITY.md#dataset-pipeline)的 ranking 和 full 支持可选的全量评分特征回填。它复用已经签入的五维或八维 SAMPLE_BUILD 子计划、成功清单和 FEATURES 分片，按同源评分重算 v2 统计量。时间点训练样本与截至批次末尾的服务特征使用各自的计算逻辑。该路径只写待验代。
+
+1. 在独立运行库按序应用至 `db/jobs/V010__feature_generation.sql`。先登记子计划，再由来源方确认冻结批次已应用删除，在 `jobs_v1.feature_source_head` 绑定范围、样本计划 SHA-256 和删除修订水位。即使水位为零也应明确登记。此表每个范围只有一条当前授权，投影账户只需读取此表并在 `jobs_v1.feature_generation` 查询、登记和更新尝试。切勿从评分条数、当前时间或旧代推断水位。
+2. 在 CLI 或独立 worker 设置 `JOBS_FEATURE_PLAN_SHA256` 为样本子计划摘要，按上文配置隔离 Redis 7 或更高版本。XXL-JOB 仍使用 `JOBS_PIPELINE_SHA256` 授权整份管线。所有执行器须指向同一运行库、同一 Redis 和共享产物。未设置样本摘要时沿用原有只构建行为。预检核对清单中是否含该子计划，执行时再核对来源授权和实际产物。
+3. 核对成功运行、原始目录和评分、全部签名及分片文件后，按 FEATURES 的时间和行号顺序生成从零开始的左闭右开事件范围摘要。记录原始输出清单、字段顺序、聚合口径和反馈规则摘要、毫秒截点及删除水位。每个运行最多保留一个未失败版本。调度成功前逐字段回读，核对清单摘要及其 Redis 绝对到期时刻。查看日志中的运行号和 `scope:UUID` 即可关联两份回执。
+4. Redis 已封存但数据库确认未提交时，重发同一管线会先核对原代，再补记 BACKFILLED。未封存的构建在十分钟领取期内拒绝并发写入，到期后重发会标记 FAILED 并报告失败，再次触发才领取新 UUID。已确认版本缺片、过期、摘要或水位变化均拒绝重用；重新构建应签入新修订并重新授权。撤销来源确认时移除对应授权，停用投影则停触发、排空后取消样本摘要配置。以上操作均不改活动指针。
+
+**边界**　当前仅支持已在来源端应用删除的完整评分快照，水位为来源方声明。每实体墓碑核验、增量回填、下游消费者授权和晋级审批仍按下文实施。运行账的 BACKFILLED 仅代表当时已核对，不能作为当前授权。
+
 ### 从定义到可读代
 
 1. **登记定义。** 新增 `FeatureBuildSpec`，从受控计划读取 `scope,datasetId,definitionSha,calculationSha,feedbackPolicy,cutoffMs,baseRelease?,fromOffsets,toOffsets,deleteWatermark,consumerPins,partitionSpec,mode`。以 `(scope,featureId,version)` 固定 owner、字段与消费者。依赖拓扑用于计算，输出仍按声明顺序装配。拒绝缺列、环、重复依赖、非法 fallback、无单位时长及敏感级别超授权。读写账户分开。目录 `artifacts.generation` 绑定已生成的清单摘要，必须**先完成隔离构建，才登记不可变目录版本**；建前使用定义摘要，不伪造预知的生成摘要。

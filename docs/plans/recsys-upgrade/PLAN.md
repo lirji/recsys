@@ -23,6 +23,12 @@
 - **召回时限**　`1e76dda0` 的 RecallCohortIT 在宽松对照前先执行默认时限，再按人比对四路来源和候选。单路及总时限均为 150 ms，预取 40 ms。两轮串行均完整返回 67 人的 29,465 对候选，零超时、零漂移。首轮 P95/P99 为 70.384/99.325 ms，追加 `-Dprobe.requireFull=true` 复测为 52.644/64.464 ms。MIND 1 次、LightGCN 16 次空集均与对照一致。尚缺并发、真实网关及最终曝光验收。
 - **广告主隔离**　`1bccf545` 通过 `python3 -B scripts/check_local_authz.py --suite console`。12 次 MockMvc 请求经签名过滤器、远程授权服务与隔离 SpiceDB 核验主体、范围、账户归属和资金动作。撤权及授权服务中断时均未调用账本替身。未修改权限策略，真实 Casdoor 会话与账本仍需另验。
 
+**2026-12-31 全量待验特征回填与恢复**
+
+- **47、32**　`876791e4` 接入[全量特征回填运行账](BUSINESS.md#generation-ledger)。按第 5 版样本计划摘要显式启用。V010 记录特征字段顺序、计算口径、分片范围和删除修订水位，绑定成功子计划运行、Redis 清单和过期时间。缺授权、水位变动、摘要错配或已确认版本缺片时拒绝重用。
+- **隔离验证**　[双执行器回调](QUALITY.md#dataset-pipeline)覆盖真实 XXL-JOB 3.4.2、PostgreSQL 16、Redis 7 和 MySQL 8.4。两个 JVM 对应的两份子计划输出仅回填一个版本，未写活动指针。另用 `DatasetBuildPostgresTest#projectionRealMovieLens` 与 `-Ddataset.projection.path="$PROJECT/recsys-offline/data/ml-latest-small"` 核对 100,836 条评分，重放时版本和清单摘要不变。24 项测试通过，包含确认失败恢复、过期尝试隔离、撤销授权及原发布路径。删除修订号由测试库明确登记，只验证准入与重放，不证明已接入正式删除源。
+- **后续**　接入来源方逐实体删除与订正、增量范围和消费者定义，再完成第 33 项对照与审批。共享环境未执行 V010、未打开回填或切流。
+
 **2026-12-31 双执行器调度与待验特征封存**
 
 - **32**　`197d4adc` [独立 XXL-JOB 3.4.2 双执行器复验](QUALITY.md#dataset-pipeline)。两台独立 JVM 同秒领取 MovieLens 排序管线，调度中心记录一条成功和一条 JOB_ALREADY_RUNNING。由另一进程重放成功，移除临时特征首片后再触发返回 JOB_INPUT_INVALID。四次投递仅两条子计划尝试和两份输出，样本 176 个检查点。调度与运行账相关测试 19 项通过。
