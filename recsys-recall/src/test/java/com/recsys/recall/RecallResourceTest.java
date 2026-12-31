@@ -116,6 +116,61 @@ class RecallResourceTest {
         await(() -> execution.activeRequests() == 0);
         assertFalse(service.recall(new RecallContext(1, 10, "normal", List.of(RecallChannel.HOT), Map.of())).isEmpty());
     }
+    /** 两份历史共用截止时间，任一源卡住都不能丢弃另一份及时完成的数据。 */
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+    void independentPrefetchKeepsReadyHistory(boolean slowSeed) throws Exception {
+        execution.prefetch.setMaximumPoolSize(2);
+        execution.prefetch.setCorePoolSize(2);
+        properties.getParallel().setPrefetchTimeoutMs(300);
+        properties.getParallel().setTotalTimeoutMs(1500);
+        properties.getParallel().setTimeoutMs(800);
+        var seeds = new RecentPositiveItemsSource(null) {
+            @Override public List<Long> recentPositiveItems(long user, int limit) {
+                if (slowSeed) slow(null);
+                return List.of(41L);
+            }
+        };
+        var sequence = new BehaviorSequenceSource(null, null) {
+            @Override public List<Long> sequence(long user, int limit) {
+                if (!slowSeed) slow(null);
+                return List.of(42L);
+            }
+        };
+        var seen = new AtomicReference<RecallContext>();
+        var channels = List.of(channel(RecallChannel.I2I, ctx -> List.of()),
+                channel(RecallChannel.MULTI_INTEREST, ctx -> { seen.set(ctx); return List.of(); }));
+        var service = new MultiChannelRecallService(channels, properties, seeds, sequence, execution);
+        try {
+            service.recall(new RecallContext(1, 10, "feed"));
+            assertNotNull(seen.get());
+            assertEquals(slowSeed ? List.of() : List.of(41L), seen.get().recentPositiveItems());
+            assertEquals(slowSeed ? List.of(42L) : List.of(), seen.get().behaviorSequence());
+            assertEquals(1, execution.activeRequests());
+        } finally {
+            release.countDown();
+        }
+        await(() -> execution.activeRequests() == 0);
+    }
+
+    /** 预取池无空位时，仍保留上游已经提供的信息，不改成空结果。 */
+    @Test void queueRejectionPreservesSuppliedHistory() throws Exception {
+        var seen = new AtomicReference<RecallContext>();
+        var service = service(List.of(channel(RecallChannel.I2I, ctx -> { seen.set(ctx); return List.of(); }),
+                channel(RecallChannel.MULTI_INTEREST, ctx -> List.of())), UNUSED_SEEDS);
+        try (var request = execution.admit(2)) {
+            var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            execution.submit(execution.prefetch, request, deadline, () -> slow(null));
+            await(() -> execution.prefetch.getActiveCount() == 1);
+            execution.submit(execution.prefetch, request, deadline, () -> true);
+            service.recall(new RecallContext(1, 10, "feed").withBehaviorSequence(List.of(9L)));
+            assertEquals(List.of(9L), seen.get().behaviorSequence());
+            assertEquals(List.of(), seen.get().recentPositiveItems());
+        } finally {
+            release.countDown();
+        }
+    }
+
     @Test void prefetchTimeoutSuppliesEmptySeedAndDoesNotTriggerChannelDatabaseFanout() {
         // 20 ms 内直接记录业务入口，避免把 Mockito 首次代理分派算作数据源执行。
         var calls = new AtomicInteger();

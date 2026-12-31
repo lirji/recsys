@@ -6,6 +6,7 @@ import com.recsys.common.recall.RecallItem;
 import com.recsys.common.recall.RecallService;
 import com.recsys.recall.channel.ChannelRecaller;
 import com.recsys.recall.channel.RecentPositiveItemsSource;
+import com.recsys.recall.execution.RecallExecution;
 import com.recsys.recall.execution.RecallExecution.ChannelOutcome;
 import com.recsys.recall.execution.RecallExecution.RequestOutcome;
 import jakarta.annotation.PreDestroy;
@@ -148,21 +149,7 @@ public class MultiChannelRecallService implements RecallService {
                 active.add(r);
             }
         }
-        // 每请求取一次用户近期正反馈物品下发各通道:消除 I2I/SWING/GENERATIVE 三路对 user_behavior 的
-        // 重复查询与连接扇出。仅当尚未预取且确有种子路启用时才查(纯冷启动/HOT 路不触发,零额外开销)。
-        if (active.stream().anyMatch(r -> SEED_CHANNELS.contains(r.channel()) || SEQUENCE_CHANNELS.contains(r.channel()))) {
-            RecallContext original = ctx;
-            long prefetchDeadline = Math.min(deadline, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(props.getParallel().getPrefetchTimeoutMs()));
-            var task = execution.submit(execution.prefetch, request, prefetchDeadline,
-                    () -> {
-                        var seeded = withPrefetchedSeeds(original, active);
-                        // 一个不响应中断的查询晚返回后，不能再开启第二个已超预算的查询。
-                        return Thread.currentThread().isInterrupted() || System.nanoTime() >= prefetchDeadline
-                                ? seeded.withBehaviorSequence(List.of()) : withPrefetchedSequence(seeded, active);
-                    });
-            RecallContext prefetched = await(task, null);
-            ctx = prefetched == null ? original.withRecentPositiveItems(List.of()).withBehaviorSequence(List.of()) : snapshot(prefetched);
-        }
+        ctx = prefetch(ctx, active, request, deadline);
         // 各路并行调用(有界线程池 + 单路超时);任一路超时/异常当空,不阻断其余路与合并。
         List<List<RecallItem>> perChannel = runRecallers(active, ctx, request, deadline);
 
@@ -234,43 +221,39 @@ public class MultiChannelRecallService implements RecallService {
         return out;
     }
 
-    /**
-     * 若有种子路(I2I/SWING/GENERATIVE)启用且尚未预取,取一次用户近期正反馈物品填入上下文。
-     * fail-soft:查询异常返回空种子，避免故障时各路重新查库放大压力。
-     */
-    private RecallContext withPrefetchedSeeds(RecallContext ctx, List<ChannelRecaller> active) {
-        if (ctx.recentPositiveItems() != null) {
-            return ctx;   // 上游(eval / 测试)已预取,不重复查
-        }
-        boolean needSeeds = active.stream().anyMatch(r -> SEED_CHANNELS.contains(r.channel()));
-        if (!needSeeds) {
-            return ctx;
-        }
+    /** 两种历史的动作范围与顺序不同。各自只读一次，共用原预取池和绝对截止时间。 */
+    private RecallContext prefetch(RecallContext ctx, List<ChannelRecaller> active,
+                                   RecallExecution.Request request, long deadline) {
+        boolean seedsNeeded = ctx.recentPositiveItems() == null
+                && active.stream().anyMatch(r -> SEED_CHANNELS.contains(r.channel()));
+        boolean sequenceNeeded = ctx.behaviorSequence() == null
+                && active.stream().anyMatch(r -> SEQUENCE_CHANNELS.contains(r.channel()));
+        if (!seedsNeeded && !sequenceNeeded) return ctx;
+
+        long end = Math.min(deadline, System.nanoTime()
+                + TimeUnit.MILLISECONDS.toNanos(props.getParallel().getPrefetchTimeoutMs()));
         int limit = Math.max(props.getQuota().getI2iSeed(), props.getQuota().getGenerativeSeed());
-        try {
-            List<Long> seeds = recentItemsSource.recentPositiveItems(ctx.userId(), limit);
-            return ctx.withRecentPositiveItems(seeds);
-        } catch (Exception e) {
-            log.warn("预取用户近期正反馈物品失败,本次不重复回源: {}", e.getMessage());
-            return ctx.withRecentPositiveItems(List.of());
-        }
+        var seeds = seedsNeeded ? execution.submit(execution.prefetch, request, end,
+                () -> recentItemsSource.recentPositiveItems(ctx.userId(), limit)) : null;
+        var sequence = sequenceNeeded ? execution.submit(execution.prefetch, request, end,
+                () -> behaviorSequenceSource.sequence(ctx.userId(), props.getMultiInterest().getMaxHistory())) : null;
+        // await 按实际完成时间采纳结果。慢任务未退出前继续占用请求名额。
+        var items = await(seeds, null);
+        var history = await(sequence, null);
+        RecallContext result = ctx;
+        if (seedsNeeded) result = result.withRecentPositiveItems(prefetched("SEEDS", seeds, items));
+        if (sequenceNeeded) result = result.withBehaviorSequence(prefetched("SEQUENCE", sequence, history));
+        return result;
     }
 
-    private RecallContext withPrefetchedSequence(RecallContext ctx, List<ChannelRecaller> active) {
-        if (ctx.behaviorSequence() != null) {
-            return ctx;
+    /** 只有缺失且读取失败的字段被置空，阻止各通道在降级后重复回源。 */
+    private List<Long> prefetched(String source, RecallExecution.Task<List<Long>> task, List<Long> values) {
+        if (task == null) {
+            timing.debug("RECALL_TIME channel={} outcome=queue_rejected", source);
+        } else {
+            task.trace(timing, source, values == null ? "unavailable" : values.isEmpty() ? "empty" : "results");
         }
-        boolean needed = active.stream().anyMatch(r -> SEQUENCE_CHANNELS.contains(r.channel()));
-        if (!needed) {
-            return ctx;
-        }
-        try {
-            return ctx.withBehaviorSequence(behaviorSequenceSource.sequence(
-                    ctx.userId(), props.getMultiInterest().getMaxHistory()));
-        } catch (Exception e) {
-            log.warn("预取 MIND 行为序列失败,该路将空返回: {}", e.getMessage());
-            return ctx.withBehaviorSequence(List.of());
-        }
+        return values == null ? List.of() : List.copyOf(values);
     }
 
     /** 共享绝对截止时间，排队也计入；到期后仍收集已按时完成的快路结果。 */
