@@ -141,14 +141,33 @@ class LocalGatewayServingIT {
         assertEquals(2, users.size());
         var ids = new HashSet<String>();
         var traces = new HashSet<String>();
-        RecallGatewayProbe.withGateway(Path.of(System.getProperty("probe.gateway")).toRealPath(), directory, port,
-                (edge, client, target, startup) -> {
-            for (long user : List.of(users.getFirst(), users.getLast(), users.getFirst())) {
-                var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:"+target+
-                        "/api/recommend?userId="+user+"&size=3")).timeout(Duration.ofSeconds(15)).GET().build();
-                var http = client.send(request, HttpResponse.BodyHandlers.ofByteArray());
-                assertEquals(200, http.statusCode());
-                var page = json.readValue(http.body(), RecommendResponse.class);
+        boolean feedback = Boolean.getBoolean("probe.feedback");
+        try (var host = feedback ? new GatewayFeedbackHost(directory) : null) {
+            RecallGatewayProbe.withGateway(Path.of(System.getProperty("probe.gateway")).toRealPath(), directory, port,
+                feedback ? host.settings() : java.util.Map.of(), (edge, client, target, startup) -> {
+            RecommendResponse previous = null;
+            for (long user : feedback ? List.of(users.getFirst(), users.getFirst(), users.getLast())
+                    : List.of(users.getFirst(), users.getLast(), users.getFirst())) {
+                RecommendResponse page;
+                if (feedback && previous != null && user == previous.userId()) {
+                    var clicked = previous.items().getFirst();
+                    page = host.clickAndRefresh(target, previous, json);
+                    assertTrue(page.items().stream().noneMatch(item -> item.itemId() == clicked.itemId()));
+                    // 两次同号提交只产生一条点击，且分桶必须由服务端按本次曝光归因。
+                    assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM user_behavior WHERE action='CLICK'", Integer.class));
+                    assertEquals(1, jdbc.queryForObject("""
+                            SELECT count(*) FROM user_behavior WHERE action='CLICK' AND user_id=? AND item_id=?
+                            AND exposure_id=? AND bucket=? AND scene='feed'
+                            """, Integer.class, user, clicked.itemId(), clicked.exposureId(),
+                            experiments.assign(user,"feed").bucketTag()));
+                } else {
+                    var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:"+target+
+                            "/api/recommend?userId="+user+"&size=3")).timeout(Duration.ofSeconds(15)).GET().build();
+                    var http = client.send(request, HttpResponse.BodyHandlers.ofByteArray());
+                    assertEquals(200, http.statusCode());
+                    page = json.readValue(http.body(), RecommendResponse.class);
+                }
+                previous = page;
                 assertEquals(user, page.userId());
                 assertEquals(3, page.items().size());
                 assertNull(page.explain());
@@ -181,6 +200,7 @@ class LocalGatewayServingIT {
                 }
             }
         });
+        }
         // 只有实际返回候选才视为模型参与；单凭装载成功或落入实验桶不足以证明执行。
         for (String channel : List.of("TWO_TOWER", "MULTI_INTEREST", "TIGER", "GRAPH")) {
             var outcomes = new java.util.TreeMap<String, Long>();

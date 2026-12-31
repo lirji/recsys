@@ -122,6 +122,11 @@ class RecallGatewayProbe extends RecommendIntegrationTest {
 
     /** 只向本次随机端口转发，连同启动失败路径一起回收网关进程。 */
     static void withGateway(Path bundle, Path dir, int port, GatewayCheck check) throws Exception {
+        withGateway(bundle, dir, port, Map.of(), check);
+    }
+
+    /** 行为闭环只允许覆盖本轮隔离进程的路由和统一认证参数。 */
+    static void withGateway(Path bundle, Path dir, int port, Map<String,String> settings, GatewayCheck check) throws Exception {
         Path log=dir.resolve("gateway.log");
         var builder=new ProcessBuilder(Path.of(System.getProperty("java.home"),"bin","java").toString(),
                 "-Duser.home="+dir,"-Djava.net.preferIPv4Stack=true","-XX:ActiveProcessorCount=2","-Xmx768m",
@@ -135,6 +140,7 @@ class RecallGatewayProbe extends RecommendIntegrationTest {
         env.put("NACOS_DISCOVERY","false");
         env.put("REC_ENGINE_PORT",Integer.toString(port));
         for (String k:java.util.List.of("ADVERTISER_PORT","CONSOLE_PORT","BEHAVIOR_PORT")) env.put(k,"1");
+        env.putAll(settings);
         long gatewayStart=System.nanoTime();
         Process edge=builder.start();
         try (var client=HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1)
