@@ -12,6 +12,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
 import com.recsys.behavior.persistence.mapper.primary.BehaviorMapper;
 import com.recsys.behavior.persistence.model.BehaviorWrite;
 import org.springframework.kafka.core.KafkaTemplate;
@@ -19,6 +20,7 @@ import org.springframework.stereotype.Service;
 
 import java.sql.Timestamp;
 import java.util.EnumSet;
+import java.util.List;
 import java.util.Set;
 
 /**
@@ -44,6 +46,27 @@ public class BehaviorService {
     /** 计入点击侧 CTR 分子的正反馈行为(与曝光 IMPRESSION 相对)。 */
     private static final Set<ActionType> CLICK_ACTIONS =
             EnumSet.of(ActionType.CLICK, ActionType.LIKE, ActionType.PLAY);
+
+    // 只操作独立的临时提示键。Redis 时钟统一两端窗口，物品编号始终按十进制字符串传递。
+    private static final DefaultRedisScript<Long> REMEMBER_CLICK = new DefaultRedisScript<>("""
+            local t = redis.call('TIME')
+            local now = t[1] * 1000 + math.floor(t[2] / 1000)
+            local ttl = tonumber(ARGV[2])
+            redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now - ttl)
+            redis.call('ZREM', KEYS[1], ARGV[1])
+            local excess = redis.call('ZCARD', KEYS[1]) - tonumber(ARGV[3])
+            if excess >= 0 then redis.call('ZREMRANGEBYRANK', KEYS[1], 0, excess) end
+            redis.call('ZADD', KEYS[1], now, ARGV[1])
+            return redis.call('PEXPIRE', KEYS[1], ttl)
+            """, Long.class);
+    private String recentClickScope = "";
+
+    /** 只有与副本引擎配置同一独立范围时才共享短期点击提示。 */
+    @Value("${recsys.behavior.recent-click-scope:}")
+    public void configureRecentClicks(String scope) {
+        if (!scope.isEmpty()) RedisKeys.requireRecentClickScope(scope);
+        recentClickScope = scope;
+    }
 
     private final BehaviorMapper behavior;
     private com.recsys.behavior.legacy.LegacyDeliveryInbox deliveryInbox;
@@ -103,8 +126,11 @@ public class BehaviorService {
                 :resolveExposureBucket(normalized);
         if (reliableCapture!=null) {
             var accepted=reliableCapture.accept(ev);
-            if (accepted==com.recsys.behavior.events.BehaviorEventRepository.Acceptance.INSERTED) recordClickMetric(ev);
-            else if (accepted==com.recsys.behavior.events.BehaviorEventRepository.Acceptance.COLLISION) {
+            if (accepted==com.recsys.behavior.events.BehaviorEventRepository.Acceptance.INSERTED) {
+                // accept 使用独立事务，返回后源行与发件箱已提交。重复上报不能延长提示窗口。
+                rememberClick(ev);
+                recordClickMetric(ev);
+            } else if (accepted==com.recsys.behavior.events.BehaviorEventRepository.Acceptance.COLLISION) {
                 log.warn("行为曝光唯一键归属碰撞 classification=CLICK_OWNER_COLLISION");
             }
             return;
@@ -128,6 +154,20 @@ public class BehaviorService {
         if (publishEvents) {
             publishEvent(ev);
         }
+    }
+
+    /** 仅为已核验曝光的首次点击填补消费窗口；写失败仍由可靠事件驱动正式投影。 */
+    private void rememberClick(BehaviorEvent event) {
+        if (recentClickScope.isEmpty() || event.action() != ActionType.CLICK || event.exposureId() == null) return;
+        try {
+            Long written = redis.execute(REMEMBER_CLICK, List.of(RedisKeys.recentClicks(recentClickScope, event.userId())),
+                    Long.toString(event.itemId()), Long.toString(RedisKeys.RECENT_CLICK_TTL_MS),
+                    Integer.toString(RedisKeys.RECENT_CLICK_LIMIT));
+            if (Long.valueOf(1).equals(written)) return;
+        } catch (RuntimeException unavailable) {
+            // 已提交的行为不能因临时缓存异常而向客户端返回失败。
+        }
+        meterRegistry.counter("recsys.behavior.recent_click.failures").increment();
     }
 
     /** 仅发布事件(已入库,失败不再回插;best-effort)。 */

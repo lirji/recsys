@@ -85,6 +85,24 @@ public final class RedisKeys {
         return "cache:rec:" + userId;
     }
 
+    /** 近期点击仅用于短期过滤，独立于消费位点、已看集合和正式反馈代。 */
+    public static final long RECENT_CLICK_TTL_MS = 300_000L;
+    public static final int RECENT_CLICK_LIMIT = 128;
+
+    /** 读写两端显式指定相同数据范围，不回退到全局键。 */
+    public static void requireRecentClickScope(String scope) {
+        if (scope == null || !scope.matches("[a-zA-Z0-9_-]{1,48}")) {
+            throw new IllegalArgumentException("近期点击范围无效");
+        }
+    }
+
+    /** 同范围内按用户隔离，成员为物品编号，分数为 Redis 毫秒时间。 */
+    public static String recentClicks(String scope, long userId) {
+        requireRecentClickScope(scope);
+        if (userId < 1) throw new IllegalArgumentException("近期点击用户无效");
+        return "recent-click:v1:" + scope + ":" + userId;
+    }
+
     /** P4:rec-engine 自有"已正反馈物品"读模型 Set(从 behavior-events 构建,供已看过滤):seen:{userId} */
     public static String seenItems(long userId) {
         return "seen:" + userId;
