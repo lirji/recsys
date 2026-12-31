@@ -9,6 +9,13 @@ public interface FeatureGenerationMapper {
                 String calculationSha, long cutoffMs, String offsetsSha, long watermark) {}
     record Entry(UUID generation, String state, boolean overdue, String manifestSha, Long expires) {}
 
+    record Revision(long sourceRevision, String entity, long entityRef, long eventMs, long availableMs,
+                    String datasetId, Integer halfStars) {}
+
+    /** 固定上界，按修订号翻页，取不到完整记录时调用方拒绝生成。 */
+    java.util.List<Revision> revisions(@Param("scope") String scope, @Param("after") long after,
+                                      @Param("until") long until);
+
     /** 只读当前授权，确认时在更新语句中再次核对。 */
     Long watermark(@Param("scope") String scope, @Param("plan") String plan);
 

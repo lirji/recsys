@@ -129,6 +129,12 @@ public final class DatasetFeaturesJob implements OfflineJob {
     /** 所有评分进入统计，只有 v2 兴趣事件进入热榜。只读不可变数据，游标按原文件行号推进。 */
     static Data aggregate(DatasetMapper mapper, String id, long cutoff, boolean expanded,
                           FrozenFeedback.Model bandit) {
+        return aggregate(mapper, id, cutoff, expanded, bandit, new FeatureRevisions());
+    }
+
+    /** 删除和订正先于所有统计计算，避免已删除的贡献留在另一实体、分母或热榜中。 */
+    static Data aggregate(DatasetMapper mapper, String id, long cutoff, boolean expanded,
+                          FrozenFeedback.Model bandit, FeatureRevisions revisions) {
         var positives = new TreeMap<Long, java.util.List<DatasetMapper.Sample>>();
         var items = new TreeMap<Long, Stats>();
         var users = new TreeMap<Long, Stats>();
@@ -138,7 +144,11 @@ public final class DatasetFeaturesJob implements OfflineJob {
         while (true) {
             var rows = mapper.samples(id, cutoff, after, 2000);
             if (rows.isEmpty()) break;
-            for (var row : rows) {
+            for (var original : rows) {
+                // 即使整页都被删除，源游标也必须越过这一页。
+                after = original.rowNo();
+                var row = revisions.apply(original);
+                if (row == null) continue;
                 items.computeIfAbsent(row.itemId(), k -> new Stats()).add(row.rating());
                 var user = users.computeIfAbsent(row.userId(), k -> new Stats());
                 user.add(row.rating());
@@ -148,7 +158,6 @@ public final class DatasetFeaturesJob implements OfflineJob {
                     hot.merge(row.itemId(), weight, Double::sum);
                     if (expanded) positives.computeIfAbsent(row.userId(), k -> new java.util.ArrayList<>()).add(row);
                 }
-                after = row.rowNo();
                 count++;
             }
         }

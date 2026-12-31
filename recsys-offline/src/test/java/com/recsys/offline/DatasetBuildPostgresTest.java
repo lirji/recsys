@@ -2,6 +2,7 @@ package com.recsys.offline;
 
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xxl.job.core.context.XxlJobContext;
+import com.recsys.common.constant.RedisKeys;
 import com.recsys.common.embedding.VectorRevision;
 import com.recsys.embedding.EmbeddingProperties;
 import com.recsys.embedding.LocalBgeEmbeddingClient;
@@ -68,7 +69,7 @@ class DatasetBuildPostgresTest {
         source = new JdbcTemplate(training);
         ledger = new JdbcTemplate(jobs);
         source.execute("DROP SCHEMA IF EXISTS training_v1 CASCADE");
-        ledger.execute("DROP SCHEMA IF EXISTS jobs_api_v1,jobs_v1 CASCADE");
+        ledger.execute("DROP SCHEMA IF EXISTS feature_source_v1,jobs_api_v1,jobs_v1 CASCADE");
         new ResourceDatabasePopulator(new ClassPathResource("db/dataset/V001__dataset.sql")).execute(training);
         new ResourceDatabasePopulator(new ClassPathResource("db/jobs/V001__job_run.sql"),
                 new ClassPathResource("db/jobs/V002__quality.sql"),
@@ -79,7 +80,8 @@ class DatasetBuildPostgresTest {
                 new ClassPathResource("db/jobs/V007__index_build.sql"),
                 new ClassPathResource("db/jobs/V008__sample_build.sql"),
                 new ClassPathResource("db/jobs/V009__quality_check.sql"),
-                new ClassPathResource("db/jobs/V010__feature_generation.sql")).execute(jobs);
+                new ClassPathResource("db/jobs/V010__feature_generation.sql"),
+                new ClassPathResource("db/jobs/V011__feature_revision.sql")).execute(jobs);
     }
 
     /** 外部目录仅供读取，测试计划与小样本始终在临时目录中生成。 */
@@ -1257,7 +1259,7 @@ class DatasetBuildPostgresTest {
     }
 
     private void authorizeProjection() {
-        ledger.update("INSERT INTO jobs_v1.feature_source_head(scope,plan_id,delete_watermark) VALUES ('local',?,17)",
+        ledger.update("INSERT INTO jobs_v1.feature_source_head(scope,plan_id,delete_watermark) VALUES ('local',?,0)",
                 environment.getRequiredProperty("JOBS_FEATURE_PLAN_SHA256"));
     }
 
@@ -1321,9 +1323,71 @@ class DatasetBuildPostgresTest {
             assertEquals(1, number("""
                     SELECT count(*) FROM jobs_v1.feature_generation g JOIN jobs_v1.build_output b USING(run_id)
                     WHERE g.state='BACKFILLED' AND g.source_sha=b.manifest_sha AND b.target='SAMPLE_BUILD'
-                      AND g.cutoff_ms=1537799250000 AND g.delete_watermark=17 AND g.expires_at>clock_timestamp()
+                      AND g.cutoff_ms=1537799250000 AND g.delete_watermark=0 AND g.expires_at>clock_timestamp()
                     """));
             assertEquals("0", redis.execInContainer("redis-cli","exists","rec:local:active").getStdout().trim());
         }
+    }
+
+    @Test void revisionsRemoveContributionsAndCorrectBeforeSealing() throws Exception {
+        projectionPlan(null);
+        authorizeProjection();
+        String dataset = document(environment.getRequiredProperty("JOBS_FEATURE_PLAN_SHA256")).get("datasetId").asText();
+        ledger.update("""
+                INSERT INTO feature_source_v1.revision VALUES
+                ('local',1,'USER',1,1900000,1900000,NULL,NULL),
+                ('local',2,'ITEM',3,1950000,1950000,NULL,NULL),
+                ('local',3,'RATING',1,2000000,2000000,?,9),
+                ('local',4,'RATING',3,1950000,2000000,?,10),
+                ('local',5,'RATING',1,2000000,2000001,?,1)
+                """, dataset, dataset, dataset);
+        // 跨过 2048 条分页边界。较晚修订不得缩短已有删除上界，最后一条订正必须生效。
+        ledger.execute("""
+                INSERT INTO feature_source_v1.revision
+                SELECT 'local',i,'USER',1,1000,2000000,NULL,NULL FROM generate_series(6,2048) i
+                """);
+        ledger.update("INSERT INTO feature_source_v1.revision VALUES ('local',2049,'RATING',1,2000000,2000000,?,10)", dataset);
+        ledger.execute("UPDATE jobs_v1.feature_source_head SET delete_watermark=2049");
+        try (var redis = projectionRedis()) {
+            invoke("PIPELINE_REGISTER_RUN");
+            String generation = ledger.queryForObject("""
+                    SELECT generation::text FROM jobs_v1.feature_generation
+                    WHERE state='BACKFILLED' AND delete_watermark=2049
+                    """, String.class);
+            String prefix = "rec:local:" + generation + ":";
+            assertEquals("0", redis.execInContainer("redis-cli", "exists", prefix + RedisKeys.userFeature(1),
+                    prefix + RedisKeys.itemFeature(3), "rec:local:active").getStdout().trim());
+            assertEquals("5.0", redis.execInContainer("redis-cli", "hget", prefix + RedisKeys.itemFeature(7),
+                    "item_avg_rating").getStdout().trim());
+            assertEquals("5.0", redis.execInContainer("redis-cli", "hget", prefix + RedisKeys.userFeature(2),
+                    "user_avg_rating").getStdout().trim());
+            assertEquals("7", redis.execInContainer("redis-cli", "zrange", prefix + RedisKeys.HOT_RECALL,
+                    "0", "-1").getStdout().trim());
+            assertEquals("5", redis.execInContainer("redis-cli", "zscore", prefix + RedisKeys.HOT_RECALL,
+                    "7").getStdout().trim());
+            job.scheduled(plan, "xxl/1/12");
+            ledger.execute("INSERT INTO feature_source_v1.revision VALUES ('local',2050,'ITEM',7,2000000,2000000,NULL,NULL)");
+            assertThrows(PublicErrorException.class, () -> job.scheduled(plan, "xxl/1/13"));
+            ledger.execute("UPDATE jobs_v1.feature_source_head SET delete_watermark=2050");
+            assertThrows(PublicErrorException.class, () -> job.scheduled(plan, "xxl/1/14"));
+            assertEquals(1, number("SELECT count(*) FROM jobs_v1.feature_generation"));
+        }
+    }
+
+    @Test void revisionGapsMutationsAndWrongTargetsFailClosed() throws Exception {
+        projectionPlan(null);
+        authorizeProjection();
+        ledger.execute("INSERT INTO feature_source_v1.revision VALUES ('local',2,'USER',1,1000,1000,NULL,NULL)");
+        ledger.execute("UPDATE jobs_v1.feature_source_head SET delete_watermark=2");
+        assertEquals(0, number("SELECT count(*) FROM jobs_api_v1.feature_source_ready"));
+        assertThrows(org.springframework.dao.DataAccessException.class,
+                () -> ledger.execute("DELETE FROM feature_source_v1.revision"));
+        assertThrows(org.springframework.dao.DataAccessException.class,
+                () -> ledger.execute("UPDATE feature_source_v1.revision SET event_ms=999"));
+        String dataset = document(environment.getRequiredProperty("JOBS_FEATURE_PLAN_SHA256")).get("datasetId").asText();
+        ledger.update("INSERT INTO feature_source_v1.revision VALUES ('local',1,'RATING',1,1000,1000,?,7)", dataset);
+        assertEquals(1, number("SELECT count(*) FROM jobs_api_v1.feature_source_ready"));
+        assertThrows(PublicErrorException.class, () -> invoke("PIPELINE_REGISTER_RUN"));
+        assertEquals(0, number("SELECT count(*) FROM jobs_v1.feature_generation"));
     }
 }

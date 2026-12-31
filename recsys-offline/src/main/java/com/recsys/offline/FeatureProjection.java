@@ -51,12 +51,14 @@ final class FeatureProjection {
             cursor = Math.addExact(cursor, evidence.rows());
             offsets.append(cursor).append('/').append(part.digest());
         }
+        var revisions = reader.execute(() -> FeatureRevisions.read(ledger, plan, watermark, offsets));
+        String calculation = watermark == 0 ? "full-stats-v1|" : "full-stats-v2-revisions|";
         var spec = new Spec(plan.scope(), pin, receipt.runId(), receipt.manifestSha(),
-                hash("rating-v2|" + String.join("|", fields)), hash("full-stats-v1|" + FeedbackSampleManifest.POLICY_SHA),
+                hash("rating-v2|" + String.join("|", fields)), hash(calculation + FeedbackSampleManifest.POLICY_SHA),
                 plan.cutoff() * 1000L, hash(offsets.toString()), watermark);
         var data = reader.execute(() -> DatasetFeaturesJob.aggregate(work.source().dictionary(),
-                plan.datasetId(), plan.cutoff(), false, null));
-        require(cursor == data.rows());
+                plan.datasetId(), plan.cutoff(), false, null, revisions));
+        revisions.verify(cursor);
         String host = env.getProperty("DATASET_REDIS_HOST", "");
         int port = env.getProperty("DATASET_REDIS_PORT", Integer.class, 0);
         require(!host.isBlank() && port > 0 && port <= 65535);

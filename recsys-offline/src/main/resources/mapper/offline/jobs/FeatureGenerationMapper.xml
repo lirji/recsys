@@ -1,8 +1,14 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.recsys.offline.persistence.mapper.jobs.FeatureGenerationMapper">
+    <select id="revisions" resultType="com.recsys.offline.persistence.mapper.jobs.FeatureGenerationMapper$Revision" timeout="30">
+        SELECT source_revision,entity,entity_ref,event_ms,available_ms,dataset_id,half_stars
+        FROM jobs_api_v1.feature_revisions
+        WHERE scope=#{scope} AND source_revision > #{after} AND source_revision &lt;= #{until}
+        ORDER BY source_revision LIMIT 2048
+    </select>
     <select id="watermark" resultType="long">
-        SELECT delete_watermark FROM jobs_v1.feature_source_head
+        SELECT delete_watermark FROM jobs_api_v1.feature_source_ready
         WHERE scope=#{scope} AND plan_id=#{plan}
     </select>
     <insert id="claim">
@@ -13,7 +19,7 @@
         FROM jobs_api_v1.build_outputs b
         WHERE b.run_id=#{s.runId} AND b.plan_id=#{s.planId} AND b.scope=#{s.scope}
           AND b.target='SAMPLE_BUILD' AND b.manifest_sha=#{s.sourceSha}
-          AND EXISTS (SELECT 1 FROM jobs_v1.feature_source_head h WHERE h.scope=#{s.scope}
+          AND EXISTS (SELECT 1 FROM jobs_api_v1.feature_source_ready h WHERE h.scope=#{s.scope}
                       AND h.plan_id=#{s.planId} AND h.delete_watermark=#{s.watermark})
         ON CONFLICT DO NOTHING
     </insert>
@@ -28,7 +34,7 @@
     <update id="finish">
         UPDATE jobs_v1.feature_generation SET state='BACKFILLED', manifest_sha=#{digest},expires_at=to_timestamp(#{expires})
         WHERE scope=#{s.scope} AND generation=#{generation} AND run_id=#{s.runId} AND state='BUILDING'
-          AND EXISTS (SELECT 1 FROM jobs_v1.feature_source_head h WHERE h.scope=#{s.scope}
+          AND EXISTS (SELECT 1 FROM jobs_api_v1.feature_source_ready h WHERE h.scope=#{s.scope}
                       AND h.plan_id=#{s.planId} AND h.delete_watermark=#{s.watermark})
           AND delete_watermark=#{s.watermark} AND to_timestamp(#{expires}) > clock_timestamp()
     </update>
