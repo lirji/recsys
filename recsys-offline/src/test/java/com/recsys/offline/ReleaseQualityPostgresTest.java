@@ -130,6 +130,22 @@ class ReleaseQualityPostgresTest {
         assertFalse(quality.baseReady(healthy));
     }
 
+    @Test void ageIsAnAbsoluteDurationAndOnnxCountersMustReconcile() {
+        var invalidAge = publish(1, now, Map.of("AGE_SECONDS/ALL",
+                new Count(ReleaseQuality.MAX_FEATURE_AGE + 1, 2)), Set.of());
+        assertFalse(quality.baseReady(invalidAge));
+        assertEquals("UNKNOWN", jdbc.queryForObject(
+                "SELECT status FROM jobs_v1.quality_metric WHERE run_id=? AND metric='AGE_SECONDS'", String.class, invalidAge));
+        // 两个比率分别合格，但采用次数与回退次数之和大于请求总数。
+        var mismatch = publish(2, now, Map.of("ADOPTION/ONNX", new Count(100, 100),
+                "FALLBACK/ONNX", new Count(1, 100)), Set.of());
+        assertTrue(quality.baseReady(mismatch));
+        assertEquals(List.of("ONNX"), quality.blocked(mismatch));
+        var valid = publish(3, now, Map.of("ADOPTION/ONNX", new Count(99, 100),
+                "FALLBACK/ONNX", new Count(1, 100)), Set.of());
+        assertTrue(quality.blocked(valid).isEmpty());
+    }
+
     @Test void badCountsAndStaleEvidenceNeverBecomePass() {
         var invalid=new Evidence("DATASET",now,now+1,true,Map.of("RATINGS/ALL",new Count(2,1)));
         assertEquals("UNKNOWN",ReleaseQuality.evaluate(invalid,now,now).getLast().status());

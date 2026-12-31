@@ -53,12 +53,23 @@ final class ReleaseQuality {
         };
     }
 
+    /** 检查点重放不能只看两个比率。采用与回退必须恰好分完同一批请求，减法避免求和溢出。 */
+    private static boolean reconciled(Map<String,Count> counts) {
+        var adopted = counts.get("ADOPTION/ONNX");
+        var fallback = counts.get("FALLBACK/ONNX");
+        if (adopted == null || fallback == null) return adopted == null && fallback == null;
+        return adopted.denominator == fallback.denominator && adopted.numerator >= 0 && fallback.numerator >= 0
+                && adopted.denominator >= adopted.numerator
+                && fallback.numerator == adopted.denominator - adopted.numerator;
+    }
+
     /** 比较时保留原始整数并交叉相乘，禁止四舍五入后越过阈值。 */
     static List<Metric> evaluate(Evidence e, long window, long now) {
         require(e != null && e.observedAt>0 && e.until>0 && e.counts!=null && window>0 && window<=now);
         var rules = rules(e.source);
         require(rules.stream().map(Rule::key).toList().containsAll(e.counts.keySet()));
         var results = new ArrayList<Metric>();
+        boolean balanced = reconciled(e.counts);
         for (Rule r : rules) {
             Count c = e.counts.getOrDefault(r.key(), new Count(0,0));
             long valid = Math.min(window + TTL, e.until);
@@ -66,8 +77,12 @@ final class ReleaseQuality {
                 valid = Math.min(valid, e.observedAt + MAX_FEATURE_AGE - c.numerator + 1);
             }
             String status;
-            if (!e.known || e.observedAt>now || c.numerator<0 || c.denominator<0
-                    || (!"AGE_SECONDS".equals(r.metric) && c.numerator>c.denominator)) {
+            // 年龄是秒数，不能用任意分母稀释。缺测的 0/0 仍按 NO_DATA 处理。
+            boolean badCount = "AGE_SECONDS".equals(r.metric)
+                    ? c.denominator != 1 && (c.denominator != 0 || c.numerator != 0)
+                    : c.numerator > c.denominator;
+            if (!e.known || e.observedAt>now || c.numerator<0 || c.denominator<0 || badCount
+                    || (!balanced && ("ADOPTION".equals(r.metric) || "FALLBACK".equals(r.metric)))) {
                 status = "UNKNOWN";
             } else if (c.denominator==0) {
                 status = "NO_DATA";

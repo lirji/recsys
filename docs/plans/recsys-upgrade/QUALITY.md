@@ -174,6 +174,8 @@ java -jar "$OFFLINE_JAR" --job=release-audit --action=CONTROL
 
 **控制台接口。** 显式打开 RECSYS_CONSOLE_JOBS_ENABLED，配置 CONSOLE_JOBS_JDBC_URL、CONSOLE_JOBS_DB_USER、CONSOLE_JOBS_DB_PASSWORD。写另开 RECSYS_CONSOLE_JOBS_COMMANDS。管理员须在同一组织拥有 pipeline / RELEASE_AUDIT 的 view 和相应动作权。GET /api/console 下的 job-plans、jobs、job-commands 按创建截止时间和当前状态查询。随机游标在 Redis 绑定操作者、范围和条件，五分钟过期后须重新取首批。jobs/{id} 返回检查点、最近 100 次尝试和质量明细。job-access 返回获准动作。PUT job-commands/{id} 按原号和意图去重，运行前核对本人同一计划预检成功。编号冲突或版本过期返回 409。受理或执行中返回 202，GET 同路径回查，列表只含本人命令。PAUSED 需要核实原因和续办条件。操作成功和质量通过分开判断。
 
+**检查点重放。** 特征年龄按秒计，分母必须为 1，缺测的 0/0 保留为 NO_DATA。采用和回退的分母必须相同，两项分子之和必须等于请求总数。分母或计数矛盾记为 UNKNOWN，异常年龄阻止基础放行，排序计数异常只限制 ONNX。原阈值不变。
+
 **质量口径。** release-v1 明确记录来源、分子、分母、阈值、方向、观测时间和有效期。基础项 ALL 与分路准入分别计算，零分母、缺证据、过期均不能通过。当前门槛随数据库时间变化，最迟 900 秒失效，历史判定保留。告警按来源、策略和指标去重，恢复单独记账。GET /api/console/readiness 的 execution 来自应答实例最近五个自然分钟的实际请求，剔除探针，不能推断全批次流量。历史查询不返回实时计数。
 
 **隔离复验。** 本地同一组 MovieLens、Redis、ONNX 和向量版本，首次巡检 49 项中 18 项通过、31 项无样本。两实例加载相同版本，固定候选对 20 次实际请求均采用 ONNX，U2U 和 HOT 各 20 次按预算返回，分别累计 1,000 个候选、572 个独有候选。加入窗口后 25 项通过，恢复 7 项，24 项仍无样本。真实离线包用原命令排空一次产生一次运行，再次排空返回 EMPTY。仅回环网络验证 XXL-JOB 注册、错误回调与注销。独立 SpiceDB 验证跨域拒绝和撤权。现有旧 DAG 继续使用原租约保护，尚未全部迁入新账。以上不能证明生产注册、真实流量或正式告警外送。
