@@ -71,23 +71,12 @@ class SessionProjectionTest {
         Configuration config=new Configuration();
         config.setInteger("rest.port",0);config.setString("rest.bind-port","0");
         config.setString("taskmanager.memory.network.min","16mb");config.setString("taskmanager.memory.network.max","16mb");
+        FeatureFixture.retainCheckpoints(config);
         var env=StreamExecutionEnvironment.createLocalEnvironment(1,config);
         SessionProjectionJob.build(env,settings,KAFKA.bootstrap(),directory.toUri().toString(),restore);
         env.enableCheckpointing(1000);
         env.setRestartStrategy(org.apache.flink.api.common.restartstrategy.RestartStrategies.noRestart());
         return env.executeAsync("session-projection-recovery-test");
-    }
-    String checkpoint(long after) throws Exception {
-        String[] latest={null};
-        await(()->{
-            try(var files=Files.walk(directory)) {
-                latest[0]=files.filter(file->file.getFileName().toString().equals("_metadata"))
-                        .filter(file->file.toFile().lastModified()>after).max(Comparator.comparing(Path::toString))
-                        .map(file->file.getParent().toUri().toString()).orElse(null);
-            } catch(Exception failed) {return false;}
-            return latest[0]!=null;
-        },40);
-        return latest[0];
     }
     @Test void restartAtCheckpointDoesNotRestoreDeletedInterest() throws Exception {
         try(var admin=AdminClient.create(Map.of("bootstrap.servers",KAFKA.bootstrap()))) {
@@ -103,7 +92,7 @@ class SessionProjectionTest {
                     producer.send(new ProducerRecord<>(settings.topic(),ref.toString(),raw)).get(15,TimeUnit.SECONDS);
                 }
                 await(()->"3".equals(redis.hget(key,"generation")),45);
-                restore=checkpoint(System.currentTimeMillis());
+                restore=FeatureFixture.completedCheckpoint(job, directory);
                 producer.send(new ProducerRecord<>(settings.topic(),ref.toString(),event(4,"7",false))).get(15,TimeUnit.SECONDS);
                 await(()->"CLOSED".equals(redis.hget(key,"state")),25);
             } finally { job.cancel().get(20,TimeUnit.SECONDS); }

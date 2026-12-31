@@ -8,6 +8,11 @@ import com.recsys.platform.behavior.LegacyBehaviorCodec;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.images.builder.Transferable;
+import org.apache.flink.configuration.CheckpointingOptions;
+import org.apache.flink.configuration.Configuration;
+import org.apache.flink.core.execution.JobClient;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Map;
@@ -33,6 +38,36 @@ final class FeatureFixture {
         long end = System.nanoTime() + Duration.ofSeconds(seconds).toNanos();
         while (!test.getAsBoolean()) { assertTrue(System.nanoTime() < end, "有界等待未满足业务断言"); Thread.sleep(100); }
     }
+    /** 仅测试集群延长检查点保留窗口，后续事件推进时仍能从指定旧窗口恢复。 */
+    static void retainCheckpoints(Configuration config) {
+        config.set(CheckpointingOptions.MAX_RETAINED_CHECKPOINTS, 128);
+    }
+
+    /** 两个拓扑均限制同一时刻只有一个检查点。跳过可能已在途的一轮，
+     * 等下一轮元数据落盘后再用其前一轮，避免取消作业时清理尚未确认的快照。 */
+    static String completedCheckpoint(JobClient job, Path directory) throws Exception {
+        Path root = directory.resolve(job.getJobID().toString());
+        long[] first = {-1};
+        Path[] selected = {null};
+        await(() -> {
+            if (!Files.isDirectory(root)) return false;
+            try (var dirs = Files.list(root)) {
+                long[] ids = dirs.filter(dir -> dir.getFileName().toString().matches("chk-[0-9]+"))
+                        .filter(dir -> Files.isRegularFile(dir.resolve("_metadata")))
+                        .mapToLong(dir -> Long.parseLong(dir.getFileName().toString().substring(4)))
+                        .sorted().toArray();
+                if (ids.length == 0) return false;
+                if (first[0] < 0) first[0] = ids[ids.length - 1];
+                if (ids.length < 3 || ids[ids.length - 3] <= first[0]) return false;
+                selected[0] = root.resolve("chk-" + ids[ids.length - 2]);
+                return true;
+            } catch (java.io.IOException e) {
+                throw new java.io.UncheckedIOException(e);
+            }
+        }, 40);
+        return selected[0].toUri().toString();
+    }
+
     static class Kafka extends GenericContainer<Kafka> {
         Kafka() {
             super("apache/kafka:3.7.1"); withExposedPorts(19092);

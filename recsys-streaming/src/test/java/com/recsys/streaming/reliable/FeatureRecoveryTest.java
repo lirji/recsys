@@ -67,6 +67,7 @@ class FeatureRecoveryTest {
     void start(FeatureSettings settings, boolean noRestart) throws Exception {
         Configuration config = new Configuration(); config.setInteger("rest.port", 0); config.setString("rest.bind-port", "0");
         config.setString("taskmanager.memory.network.min", "16mb"); config.setString("taskmanager.memory.network.max", "16mb");
+        FeatureFixture.retainCheckpoints(config);
         var env = StreamExecutionEnvironment.createLocalEnvironment(1, config);
         ReliableFeatureJob.build(env, settings);
         if (noRestart) env.setRestartStrategy(org.apache.flink.api.common.restartstrategy.RestartStrategies.noRestart());
@@ -76,18 +77,6 @@ class FeatureRecoveryTest {
         producer.send(new ProducerRecord<>(topic, "1".getBytes(java.nio.charset.StandardCharsets.UTF_8), event(id, item, ts, action))).get(10, TimeUnit.SECONDS);
     }
     long windowEnd() { String value = redis.hget(namespace + ":control", "end"); return value == null ? 0 : Long.parseLong(value); }
-    String checkpointAfter(long millis) throws Exception {
-        final String[] checkpoint = {null};
-        await(() -> {
-            try (var paths = Files.walk(directory)) {
-                checkpoint[0] = paths.filter(path -> path.getFileName().toString().equals("_metadata"))
-                        .filter(path -> { try { return Files.getLastModifiedTime(path).toMillis() > millis; } catch (Exception failure) { return false; } })
-                        .max(Comparator.comparing(Path::toString)).map(path -> path.getParent().toUri().toString()).orElse(null);
-                return checkpoint[0] != null;
-            } catch (Exception failure) { return false; }
-        }, 30);
-        return checkpoint[0];
-    }
     @Test void v2IgnoresWeakSignalsDuplicatesAndLateClicksAndExpiresWindow() throws Exception {
         long base = System.currentTimeMillis() / 1000 * 1000 - 8000;
         send(1, 1, base + 100, ActionType.CLICK);
@@ -120,7 +109,7 @@ class FeatureRecoveryTest {
         send(3, 1, base + 2200, ActionType.IMPRESSION); start(null);
         await(() -> windowEnd() >= base + 2000, 45);
         assertEquals(1d, redis.zscore(namespace + ":hot", "1")); assertEquals(2d, redis.zscore(namespace + ":hot", "2"));
-        String checkpoint = checkpointAfter(System.currentTimeMillis());
+        String checkpoint = FeatureFixture.completedCheckpoint(job, directory);
         // checkpoint之后已完成Redis副作用：恢复旧窗口不得覆盖新窗口。
         send(4, 1, base + 2300, ActionType.CLICK); send(5, 1, base + 3200, ActionType.IMPRESSION);
         await(() -> windowEnd() >= base + 3000, 20); assertEquals(2d, redis.zscore(namespace + ":hot", "1"));
@@ -149,14 +138,16 @@ class FeatureRecoveryTest {
         long base = System.currentTimeMillis() / 1000 * 1000 - 3000;
         send(1, 1, base + 100, ActionType.CLICK); send(2, 1, base + 2200, ActionType.IMPRESSION); start(null);
         await(() -> windowEnd() >= base + 2000, 40);
-        String checkpoint = checkpointAfter(System.currentTimeMillis());
+        String checkpoint = FeatureFixture.completedCheckpoint(job, directory);
         job.cancel().get(20, TimeUnit.SECONDS); job = null;
         var s = settings(checkpoint);
         var incompatible = new FeatureSettings(s.kafka(), s.topic(), s.group(), s.projection(), s.namespace(), s.sourceId(), true,
                 s.checkpointDir(), s.restore(), s.redisHost(), s.redisPort(), s.pgUrl(), s.pgUser(), s.pgPassword(),
                 s.windowMs(), s.slideMs(), s.disorderMs(), s.freshnessMs() + 1, s.checkpointMs(), s.maxEvents(), s.sourceIdentity());
         long before = windowEnd(); start(incompatible, true);
-        assertThrows(java.util.concurrent.ExecutionException.class, () -> job.getJobExecutionResult().get(20, TimeUnit.SECONDS));
+        var mismatch = assertThrows(java.util.concurrent.ExecutionException.class,
+                () -> job.getJobExecutionResult().get(20, TimeUnit.SECONDS));
+        assertTrue(chainContains(mismatch, FeatureSettings.CONFLICT), "必须由检查点身份冲突拒绝恢复");
         assertEquals(before, windowEnd()); job = null;
         var limited = new FeatureSettings(s.kafka(), s.topic(), s.group(), UUID.randomUUID().toString(), "capacity:" + UUID.randomUUID(), s.sourceId(), true,
                 directory.resolve("capacity").toUri().toString(), null, s.redisHost(), s.redisPort(), s.pgUrl(), s.pgUser(), s.pgPassword(),
@@ -169,7 +160,7 @@ class FeatureRecoveryTest {
     @Test void actualRedisInterruptionRestartsFlinkFromCheckpointAndRestoresCurrentSnapshot() throws Exception {
         long base = System.currentTimeMillis() / 1000 * 1000 - 2000;
         send(1, 1, base + 100, ActionType.CLICK); send(2, 1, base + 1200, ActionType.IMPRESSION); start(null);
-        await(() -> windowEnd() >= base + 1000, 40); checkpointAfter(System.currentTimeMillis());
+        await(() -> windowEnd() >= base + 1000, 40); FeatureFixture.completedCheckpoint(job, directory);
         String priorLease = redis.get(namespace + ":lease");
         REDIS.getDockerClient().pauseContainerCmd(REDIS.getContainerId()).exec();
         try { Thread.sleep(4_000); } finally { REDIS.getDockerClient().unpauseContainerCmd(REDIS.getContainerId()).exec(); }
@@ -189,7 +180,7 @@ class FeatureRecoveryTest {
         long base = System.currentTimeMillis() / 1000 * 1000 - 2000;
         send(1, 1, base + 100, ActionType.CLICK); send(2, 1, base + 1200, ActionType.IMPRESSION); start(null);
         await(() -> windowEnd() >= base + 1000, 40);
-        String checkpoint = checkpointAfter(System.currentTimeMillis());
+        String checkpoint = FeatureFixture.completedCheckpoint(job, directory);
         job.cancel().get(20, TimeUnit.SECONDS); job = null;
         send(3, 2, base + 1300, ActionType.LIKE); send(4, 1, base + 2200, ActionType.IMPRESSION);
         try (var admin = AdminClient.create(Map.of("bootstrap.servers", KAFKA.bootstrap()))) {
