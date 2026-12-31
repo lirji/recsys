@@ -259,6 +259,18 @@ mvn -pl recsys-rec-engine -am test -Dtest=LocalIndexesIT -Dsurefire.failIfNoSpec
 
 <a id="rank-admission"></a>
 
+<a id="hot-release-guard"></a>
+
+## 固定代热门榜与普通推荐兜底 · 2026-12-31
+
+用本地训练环境执行 `recsys-offline/train/.venv/bin/python -B scripts/check_local_serving.py --admission`。需要 Docker、Java 21、Maven、MovieLens small 和本地 ONNX 文件。命令创建临时 PostgreSQL、Redis 和隔离模型目录，导入评分，生成 local48 固定代，依据 CSV 独立参考分核验两套模型会话。临时数据不写入项目 Redis，导出包不能用于正式审批。原有指定外部 Redis 的双实例测试保持只读，不注入榜单故障。
+
+部署预检和模型心跳读取固定代 `rec:<scope>:<generation>:recall:hot`，成员数应等于清单第 7 个字段，热榜剩余寿命应覆盖仍有效的清单。缺失、数量错误、永久键和提前失效拒绝准入。不会回读旧榜或改写 active。计数和寿命无法识别同数量的内容替换，发布前仍须按冻结评分运行逐键复核。
+
+用同一脚本的 `--gateway --warmup --hot-read` 在隔离网关核验覆盖配置、四路索引和热门候选。普通推荐可在原有应用 Compose 文件之后追加 `-f docker/compose.hot-read.yml`，变更前先做配置预检。此覆盖文件开启并行热门共享读取，目录回源快照最多保留 1 秒，提前 600 毫秒按活跃度限次刷新。只在未固定特征代的目录回源路径使用快照。固定代读取失败时不允许穿透旧目录。无查询的普通 feed 在没有候选且热门和冷启动两路均执行失败时报告服务不可用。两路成功返回空集仍保留空页语义。撤销覆盖文件并重建引擎可恢复原配置。
+
+`python3 -B scripts/check_rank_readiness.py --runtime` 可查看当前进程的召回结果分布、热门读取失败和双路兜底不可用次数。双路故障即使没有产生空页也返回缺口。单路超时可能已被其他路径补齐，不能和空页数相加。比较相同时间窗口时还要检查进程是否重启。
+
 ## 多实例准入与镜像核对 · 2026-12-30
 
 依次在独立实验库执行 V001 与 [V002](../../../recsys-rec-engine/src/main/resources/db/experiment-version/V002__rank_admission.sql)。在同一范围配置唯一有效的接流批次、成员名、心跳间隔和只读特征代。从规则基线初始化，确认全部成员升级后才启用实验命令。已有 ONNX 实验须先按原流程退回规则基线，避免没有历史绑定就强行迁入。成员名和实例启动号同时核对，失效旧进程在观察期内会阻止新晋级。

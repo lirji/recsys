@@ -60,6 +60,7 @@ class LocalGatewayServingIT {
     @Autowired ExperimentService experiments;
     @Autowired ObjectMapper json;
     @Autowired io.micrometer.core.instrument.MeterRegistry metrics;
+    @Autowired com.recsys.recall.RecallProperties recallProperties;
     @MockBean com.recsys.common.embedding.EmbeddingClient embeddings;
     @MockBean com.recsys.ad.persistence.mapper.sharded.AdCatalogMapper ads;
 
@@ -118,26 +119,7 @@ class LocalGatewayServingIT {
     }
 
     private static void job(String name, String... extra) throws Exception {
-        var args = new java.util.ArrayList<>(List.of(Path.of(System.getProperty("java.home"),"bin/java").toString(),
-                "-Xmx1200m", "-XX:ActiveProcessorCount=3", "-jar", System.getenv("BATCH2_OFFLINE_JAR"),
-                "--job=" + name, "--dataset-id=" + System.getenv("PROBE_DATA_ID"),
-                "--cutoff-seconds=" + System.getenv("PROBE_CUTOFF")));
-        args.addAll(List.of(extra));
-        var pb = new ProcessBuilder(args).redirectErrorStream(true).redirectOutput(directory.resolve(name+".log").toFile());
-        var env = pb.environment();
-        env.clear();
-        env.put("DATASET_JDBC_URL", PG.getJdbcUrl());
-        env.put("DATASET_DB_USER", PG.getUsername());
-        env.put("DATASET_DB_PASSWORD", PG.getPassword());
-        env.put("DATASET_REDIS_HOST", CACHE.getHost());
-        env.put("DATASET_REDIS_PORT", CACHE.getMappedPort(6379).toString());
-        var child = pb.start();
-        try {
-            assertTrue(child.waitFor(300, TimeUnit.SECONDS), name);
-            assertEquals(0, child.exitValue(), name);
-        } finally {
-            if (child.isAlive()) child.destroyForcibly().waitFor();
-        }
+        IsolatedDatasetJob.run(PG, CACHE, directory, name, extra);
     }
 
     @Test void verifyDelivery() throws Exception {
@@ -240,7 +222,14 @@ class LocalGatewayServingIT {
         }
         assertEquals(requests, queries.report(), "召回探针页数");
         // 只有实际返回候选才视为模型参与；单凭装载成功或落入实验桶不足以证明执行。
-        for (String channel : List.of("TWO_TOWER", "MULTI_INTEREST", "TIGER", "GRAPH")) {
+        var channels = new java.util.ArrayList<>(List.of("TWO_TOWER", "MULTI_INTEREST", "TIGER", "GRAPH"));
+        if (Boolean.getBoolean("probe.hotRead")) {
+            var budget = recallProperties.getCacheBudget();
+            assertTrue(recallProperties.getParallel().isEnabled() && budget.isShareHot() && budget.isTimedRefresh()
+                    && budget.isRejectUnavailableFeed(), "热门读取覆盖配置未生效");
+            channels.add("HOT");
+        }
+        for (String channel : channels) {
             var outcomes = new java.util.TreeMap<String, Long>();
             for (var counter : metrics.find("recsys.recall.channel").tag("channel",channel).counters()) {
                 if (counter.count() > 0) {

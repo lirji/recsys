@@ -135,7 +135,33 @@ def verify(project, temp):
     print('仅隔离核验通过', dataset, flush=True)
 
 
-def verify_gateway(project, temp, feedback=False, kafka=False, delayed=False, warmup=False):
+def snapshot_offline_jar(temp):
+    """测试包含多个独立 JVM，固定同一份离线包，避免后续 Maven 打包覆盖运行中的文件。"""
+    offline, = (ROOT / 'recsys-offline/target').glob('recsys-offline-*.jar')
+    return str(shutil.copyfile(offline, temp / 'offline.jar'))
+
+
+def verify_admission(project, temp):
+    """双实例共享本次测试创建的固定特征代，覆盖热榜损坏和恢复。"""
+    rank = temp / 'rank'
+    rank.mkdir()
+    cutoff, dataset, scores, manifest, model = prepare(project, rank, scope='local48')
+    env = dict(os.environ, PROBE_DATA=str(project / 'recsys-offline/data/ml-latest-small'),
+               PROBE_CUTOFF=str(cutoff), PROBE_DATA_ID=dataset, PROBE_BUNDLE=str(rank),
+               PROBE_MODEL=digest(model / 'model.onnx'), PROBE_MANIFEST=digest(manifest), PROBE_REFERENCE=scores)
+    subprocess.run(['mvn', '-B', '-pl', 'recsys-offline', '-am', 'package', '-DskipTests'],
+                   check=True, env=env, cwd=ROOT)
+    env['BATCH2_OFFLINE_JAR'] = snapshot_offline_jar(temp)
+    report = ROOT / 'recsys-rec-engine/target/surefire-reports/TEST-com.recsys.recengine.experiment.LocalRankAdmissionIT.xml'
+    old = report.stat().st_mtime_ns if report.exists() else None
+    subprocess.run(['mvn', '-B', '-pl', 'recsys-rec-engine', '-am', 'test', '-Dtest=LocalRankAdmissionIT',
+                    '-Dprobe.isolatedAdmission=true', '-Dsurefire.failIfNoSpecifiedTests=false'],
+                   check=True, env=env, cwd=ROOT)
+    require_fresh_report(report, old)
+    print('隔离双实例准入及热榜恢复通过', dataset)
+
+
+def verify_gateway(project, temp, feedback=False, kafka=False, delayed=False, warmup=False, hot_read=False):
     """只在本次容器中导入评分，运行实际网关 JAR 和引擎应用上下文。"""
     from check_local_recall import export
     rank = temp / 'rank'
@@ -150,9 +176,8 @@ def verify_gateway(project, temp, feedback=False, kafka=False, delayed=False, wa
     modules = 'recsys-gateway,recsys-offline' + (',recsys-behavior' if feedback else '')
     subprocess.run(['mvn', '-B', '-pl', modules, '-am', 'package',
                     '-DskipTests'], check=True, env=env, cwd=ROOT)
-    offline, = (ROOT / 'recsys-offline/target').glob('recsys-offline-*.jar')
     gateway, = (ROOT / 'recsys-gateway/target').glob('recsys-gateway-*.jar')
-    env['BATCH2_OFFLINE_JAR'] = str(offline)
+    env['BATCH2_OFFLINE_JAR'] = snapshot_offline_jar(temp)
     report = ROOT / 'recsys-rec-engine/target/surefire-reports/TEST-com.recsys.recengine.LocalGatewayServingIT.xml'
     old = report.stat().st_mtime_ns if report.exists() else None
     command = ['mvn', '-B', '-pl', 'recsys-rec-engine', '-am', 'test', '-Dtest=LocalGatewayServingIT',
@@ -160,6 +185,16 @@ def verify_gateway(project, temp, feedback=False, kafka=False, delayed=False, wa
                '-Dprobe.gateway=' + str(gateway)]
     if warmup:
         command.append('-Dprobe.warmup=true')
+    if hot_read:
+        # 从实际覆盖文件取值，不在验证脚本复制另一份配置。只传递热门读取相关变量。
+        config = subprocess.check_output(['docker', 'compose', '-f', 'docker/compose.hot-read.yml',
+                                          'config', '--no-consistency', '--format', 'json'], cwd=ROOT, timeout=20)
+        settings = json.loads(config)['services']['rec-engine']['environment']
+        if not settings or not all(key.startswith('RECSYS_RECALL_CACHEBUDGET_')
+                                   or key == 'RECSYS_RECALL_PARALLEL_ENABLED' for key in settings):
+            raise ValueError('热门读取覆盖文件包含无关配置')
+        env.update(settings)
+        command.append('-Dprobe.hotRead=true')
     if delayed:
         command.append('-Dprobe.delayed=true')
     if kafka:
@@ -191,15 +226,17 @@ if __name__ == '__main__':
     mode.add_argument('--delayed-feedback', action='store_true', help='对照点击刚受理、Kafka 积压及消费完成后的三次刷新')
     mode.add_argument('--kafka-feedback', action='store_true', help='验证可靠行为发件箱、Kafka LIVE 消费和副本过滤')
     mode.add_argument('--feedback', action='store_true', help='经独立 Casdoor 登录后验证 HTTP 点击、幂等和下一页过滤')
+    mode.add_argument('--admission', action='store_true', help='从原始评分构建独立特征代并验证双实例准入和热榜故障恢复')
     mode.add_argument('--gateway', action='store_true', help='用网关和引擎核对实际排序、交付及曝光归因')
     mode.add_argument('--export', type=Path, help='在新目录导出仅供隔离核验的模型与独立参考分')
+    parser.add_argument('--hot-read', action='store_true', help='使用热门读取 Compose 配置并核验 HOT 实际返回候选')
     parser.add_argument('--warmup', action='store_true', help='网关测试启动时只读预热已发布的四路索引')
     parser.add_argument('--feature-release')
     parser.add_argument('--feature-manifest', type=Path)
     parser.add_argument('--vector-version', default='none')
     args = parser.parse_args()
-    if args.warmup and not (args.gateway or args.feedback or args.kafka_feedback or args.delayed_feedback):
-        parser.error('--warmup 只用于网关或反馈验证')
+    if (args.warmup or args.hot_read) and not (args.gateway or args.feedback or args.kafka_feedback or args.delayed_feedback):
+        parser.error('--warmup 和 --hot-read 只用于网关或反馈验证')
     if args.export is not None:
         if not args.feature_manifest or not args.feature_release:
             parser.error('导出时必须提供 --feature-release 和 --feature-manifest')
@@ -210,7 +247,9 @@ if __name__ == '__main__':
             parser.error('额外版本参数只用于导出')
         with tempfile.TemporaryDirectory() as directory:
             kafka = args.kafka_feedback or args.delayed_feedback
-            if args.gateway or args.feedback or kafka:
-                verify_gateway(args.project.resolve(), Path(directory), args.feedback or kafka, kafka, args.delayed_feedback, args.warmup)
+            if args.admission:
+                verify_admission(args.project.resolve(), Path(directory))
+            elif args.gateway or args.feedback or kafka:
+                verify_gateway(args.project.resolve(), Path(directory), args.feedback or kafka, kafka, args.delayed_feedback, args.warmup, args.hot_read)
             else:
                 verify(args.project.resolve(), Path(directory))

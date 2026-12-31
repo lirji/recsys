@@ -1,6 +1,12 @@
 package com.recsys.recengine.experiment;
 
 import com.recsys.common.content.ItemCatalogReader;
+import com.recsys.common.constant.FeatureRelease;
+import com.recsys.common.constant.RedisKeys;
+import com.recsys.recengine.IsolatedDatasetJob;
+import org.testcontainers.containers.GenericContainer;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import com.recsys.common.recall.*;
 import com.recsys.recall.MultiChannelRecallService;
 import com.recsys.recall.RecallProperties;
@@ -40,8 +46,41 @@ import static org.mockito.Mockito.*;
 class LocalRankAdmissionIT {
     @Container static final PostgreSQLContainer<?> PG = new PostgreSQLContainer<>("postgres:16-alpine");
 
+    private final Map<String, String> inputs = new HashMap<>(System.getenv());
+    private GenericContainer<?> isolated;
+
+    /** 自建环境从原始评分生成固定代。外部传入的 Redis 只走原有只读验证。 */
+    private void prepare(Path work) throws Exception {
+        try (var db = PG.createConnection(""); var sql = db.createStatement()) {
+            sql.execute(Files.readString(Path.of("../recsys-offline/src/main/resources/db/dataset/V001__dataset.sql")));
+        }
+        IsolatedDatasetJob.run(PG, isolated, work, "dataset-import", "--recsys.offline.movielens-path=" + inputs.get("PROBE_DATA"));
+        IsolatedDatasetJob.run(PG, isolated, work, "dataset-features", "--scope=local48", "--indexes=cf-idf", "--expected-release=none");
+        var release = FeatureRelease.parse(read("rec:local48:active"));
+        assertThat(release.scope()).isEqualTo("local48");
+        var expected = new ArrayList<RankAdmission.Expected>();
+        for (String score : inputs.get("PROBE_REFERENCE").split(",")) {
+            expected.add(new RankAdmission.Expected(expected.size() + 1, Double.parseDouble(score)));
+        }
+        var sample = new RankAdmission.Sample(1, release.scope(), inputs.get("PROBE_DATA_ID"), release.id(),
+                VersionPayload.digest(read(release.manifest())), inputs.get("PROBE_MODEL"), inputs.get("PROBE_MANIFEST"),
+                "independent-csv", 1, expected);
+        var json = new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(sample);
+        Files.writeString(Path.of(inputs.get("PROBE_BUNDLE"), "probe.json"), json, java.nio.file.StandardOpenOption.CREATE_NEW);
+        inputs.put("PROBE_REFERENCE_SHA256", VersionPayload.digest(json));
+        inputs.put("PROBE_FEATURE_RELEASE", release.id());
+        inputs.put("DATASET_REDIS_HOST", isolated.getHost());
+        inputs.put("DATASET_REDIS_PORT", isolated.getMappedPort(6379).toString());
+    }
+
+    private String read(String key) throws Exception {
+        var result = isolated.execInContainer("redis-cli", "--raw", "GET", key);
+        assertThat(result.getExitCode()).isZero();
+        return result.getStdout().strip();
+    }
+
     private ApplicationContextRunner member(String instance, boolean bootstrap) {
-        var e = System.getenv();
+        var e = inputs;
         var root = e.get("PROBE_BUNDLE");
         var access = mock(ResourceAccess.class);
         when(access.scope()).thenReturn("local48");
@@ -96,7 +135,20 @@ class LocalRankAdmissionIT {
                 """).formatted(UUID.randomUUID(), version).getBytes(StandardCharsets.UTF_8);
     }
 
-    @Test void requiresAllMountedMembersAndActualPredictions() throws Exception {
+    @Test void requiresAllMountedMembersAndActualPredictions(@org.junit.jupiter.api.io.TempDir Path work) throws Exception {
+        if (!Boolean.getBoolean("probe.isolatedAdmission")) {
+            verifyMembers();
+            return;
+        }
+        try (var cache = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379)) {
+            cache.start();
+            isolated = cache;
+            prepare(work);
+            verifyMembers();
+        }
+    }
+
+    private void verifyMembers() throws Exception {
         var ds = new DriverManagerDataSource(PG.getJdbcUrl(), PG.getUsername(), PG.getPassword());
         var db = new JdbcTemplate(ds);
         for (String file : List.of("V001__experiment_version.sql", "V002__rank_admission.sql")) {
@@ -134,8 +186,8 @@ class LocalRankAdmissionIT {
                 props.getParallel().setTimeoutMs(1800);
                 var hot = new HotRecaller(redis,mock(ItemCatalogReader.class),props);
                 var cf = new UserCfRecaller(redis,props);
-                hot.bindRelease(System.getenv("PROBE_FEATURE_RELEASE"),"v2");
-                cf.bindRelease(System.getenv("PROBE_FEATURE_RELEASE"),"v2");
+                hot.bindRelease(inputs.get("PROBE_FEATURE_RELEASE"),"v2");
+                cf.bindRelease(inputs.get("PROBE_FEATURE_RELEASE"),"v2");
                 var pool = new RecallExecution(props,new io.micrometer.core.instrument.simple.SimpleMeterRegistry());
                 try {
                     var recall = new MultiChannelRecallService(List.of(hot,cf),props,null,null,pool);
@@ -148,7 +200,7 @@ class LocalRankAdmissionIT {
                         assertThat(outcome.served()).isEqualTo("onnx");
                         window.rank(outcome);
                     }
-                } finally { pool.close(); }
+                } finally { pool.close(); hot.close(); }
                 var status = first.readiness(null);
                 assertThat((java.util.List<?>)status.get("members")).hasSize(2)
                         .allMatch(member -> ((com.recsys.recengine.persistence.mapper.primary.ExperimentVersionMapper.Member)member)
@@ -164,6 +216,32 @@ class LocalRankAdmissionIT {
                 assertThat(db.queryForObject("select count(distinct instance) from experiment_rank_probe where status='READY' and version=?",
                         Integer.class, current.version())).isEqualTo(2);
                 assertThat(db.queryForObject("select count(*) from experiment_rank_binding", Integer.class)).isOne();
+                if (isolated != null) {
+                    // 只破坏本轮容器内的热榜，清单、模型、参考分保持不变。
+                    var key = FeatureRelease.parse(inputs.get("PROBE_FEATURE_RELEASE")).prefix() + RedisKeys.HOT_RECALL;
+                    var saved = key + ":saved";
+                    var gate = a.getBean(RankAdmission.class);
+                    var lifetime = redis.getExpire(key, java.util.concurrent.TimeUnit.MILLISECONDS);
+                    assertThat(lifetime).isPositive();
+                    redis.rename(key, saved);
+                    try {
+                        assertThat(gate.inspect("local48").state()).isEqualTo(RankAdmission.State.INVALID);
+                        redis.opsForZSet().add(key, "1", 1);
+                        redis.expire(key, java.time.Duration.ofMillis(lifetime));
+                        assertThat(gate.inspect("local48").state()).isEqualTo(RankAdmission.State.INVALID);
+                    } finally {
+                        redis.rename(saved, key);
+                    }
+                    try {
+                        assertThat(redis.expire(key, java.time.Duration.ofMinutes(1))).isTrue();
+                        assertThat(gate.inspect("local48").state()).isEqualTo(RankAdmission.State.INVALID);
+                        assertThat(redis.persist(key)).isTrue();
+                        assertThat(gate.inspect("local48").state()).isEqualTo(RankAdmission.State.INVALID);
+                    } finally {
+                        redis.expire(key, java.time.Duration.ofMillis(lifetime));
+                    }
+                    assertThat(gate.inspect("local48").state()).isEqualTo(RankAdmission.State.READY);
+                }
             });
         });
     }
