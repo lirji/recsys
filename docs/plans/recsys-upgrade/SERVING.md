@@ -319,3 +319,28 @@ mvn -B -DuseFilter=true -pl recsys-rec-engine -am test -Dsurefire.failIfNoSpecif
 3. 独立核对参考分及 `recsys_rank_total` 的 requested、served、reason。出现未就绪、错误回退或特征缺失时不扩大实验。先停新分配，再切回已核验的前版配置和镜像，保留召回挂载。
 
 本次隔离核验使用 9,742 部影片和 100,836 条评分。首次 LocalServingIT 在 Spring 重新绑定后丢失手动选择的特征代，报告 missing_inputs。通过容器属性固定发布代与 v2 口径后，5 条 Java 分数与 Python 参考一致，容差 1e-6。前述本地模型通过打包 JAR 及现有引擎镜像探针。另验收精排与召回共同只读挂载，范围错配被预检拒绝。没有更改运行中的分流或共享数据。
+
+<a id="serving-1231"></a>
+
+## 特征绑定、向量完整性与逐路对照 · 2026-12-31
+
+**01、02、05 的 Docker 接入。** 按[多实例准入](#rank-admission)准备实验库、成员和参考文件。确认当前统一认证范围与模型、特征一致。保留召回挂载和精排包配置，在本地环境配置里设置 `RECSYS_EXPERIMENT_VERSIONS_ENABLED=true`、唯一的 `RECSYS_EXPERIMENT_VERSIONS_INSTANCE`、`RECSYS_EXPERIMENT_VERSIONS_MODEL_ADMISSION=true`、`FEATURE_RELEASE` 和独立核定的 `RANK_PROBE_SHA256`。脚本追加已有的 `compose.model-admission.yml`。保持写命令和采样关闭。
+
+1. `bash scripts/dev-local.sh check preflight` 比对只读目录中的 probe.json、模型、数据集、授权范围、版本和 v2 反馈口径。
+2. `bash scripts/dev-local.sh check infra` 通过项目 Redis 的 redis-cli 读取固定代清单和 TTL，核对格式、数据集、完整清单摘要与有效期。即使 active 已变，也只查指定代。发布前仍须用 dataset-features 的 verify-release 完成逐键校验。
+3. 部署后用 `bash scripts/dev-local.sh check live` 复核实际环境、只读挂载与探针摘要，再逐成员核对 READY、实际采用数及回退原因。失配时阻止新实验，按前述流程退回规则版本及前版镜像、配置、特征代。
+
+本次只读核验使用 local48 的 v3 清单，覆盖 9,724 个有评分的物品与 610 名用户。隔离 Redis 通过，当前 dev-infra 的 Redis 没有该固定代，检查明确拒绝启动此配置。LocalRankAdmissionIT 的两套独立 Spring 上下文均 READY，20 次隔离请求中 20 次采用 ONNX，0 次回退。沿用上节的固定分类和权限替身，未变更共享库和现有分桶。
+
+**03 的发布完整性。** 发布事务逐项比对来源影片、截至截点给出 4～5 星评分的用户及对应向量，要求单位范数误差不超过 0.001。用缺失影片与多余向量相抵的情况复现旧错误。DatasetVectorsIT 覆盖错误用户、范数异常、回滚和续跑。只读复核现有隔离库的 BGE 版本 `d85e8601e92e3d6dbe83922b4f79dde1f89f31bad98488d440cec2e6690218ff`，9,742 部影片和 609 名合格用户均匹配。
+
+**04、28 的召回对照。** [RecallCohortIT](../../../recsys-rec-engine/src/test/java/com/recsys/recengine/RecallCohortIT.java) 使用同一份冻结历史、独立 Python 参考和前述召回包。对每人执行一次四路融合和四次分别关闭单路的对照，逐项检查候选来源。67 人、335 次融合，共 29,465 对去重的用户与物品。独有数为关闭该路后减少的配对数，共享候选不计入任何一路的独有数。
+
+|通道|有候选人数|原始配对数|独有配对数|
+|---|---:|---:|---:|
+|双塔|67|13,400|9,769|
+|MIND|66|9,862|7,137|
+|TIGER|67|1,576|547|
+|LightGCN|51|10,200|7,527|
+
+单路限时 3 秒，总限时 5 秒，目的是核对候选集合。仍需在服务实际时限下验收，再跟踪精排、最终曝光和反馈。
