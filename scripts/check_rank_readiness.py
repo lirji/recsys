@@ -188,7 +188,7 @@ def audit(runtime=False):
             def verify():
                 guard["check_feature_manifest"](cache, probe)
                 return True
-            check("固定代清单、数据集、摘要及有效期", verify)
+            check("固定代清单、数据集、摘要、热门榜数量及有效期", verify)
         else:
             rows.append(("缺口", "缺少可配对的特征代或探针，不能核验 Redis 清单"))
         # active 只提供准备线索。回退时旧实例可能仍合法固定在非 active 的特征代。

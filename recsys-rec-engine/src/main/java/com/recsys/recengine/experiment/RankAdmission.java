@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.recsys.common.constant.FeatureRelease;
+import com.recsys.common.constant.RedisKeys;
 import com.recsys.common.feature.FeatureService;
 import com.recsys.content.ContentService;
 import com.recsys.rank.OnnxRankService;
@@ -92,6 +93,13 @@ public final class RankAdmission {
                     || !identity.manifest().equals(sample.manifest) || !identity.probe().equals(sample.probeRef)) {
                 return track(State.INVALID, EMPTY);
             }
+            // 探针只用固定候选打分，无法发现同代热门榜丢失。心跳只查数量和有效期，不扫描榜单。
+            String hot = release.prefix() + RedisKeys.HOT_RECALL;
+            long expectedHot = Long.parseLong(manifest.split("[|]")[6]);
+            if (!Long.valueOf(expectedHot).equals(redis.opsForZSet().size(hot))
+                    || !coversManifest(hot, release.manifest())) {
+                return track(State.INVALID, EMPTY);
+            }
             var ids = sample.expected.stream().map(Expected::item).toList();
             var actual = RankComparison.compare(sample.user, ids, features, content, rule, service);
             if (!actual.comparable() || !"onnx".equals(actual.served()) || !"ok".equals(actual.reason())
@@ -110,6 +118,13 @@ public final class RankAdmission {
         } catch (Exception | LinkageError e) {
             return track(State.INVALID, EMPTY);
         }
+    }
+
+    /** 封存时数据键须覆盖清单寿命。先读热榜，避免将两次查询的间隔误算为数据提前失效。 */
+    private boolean coversManifest(String hot, String manifest) {
+        Long remaining = redis.getExpire(hot, TimeUnit.SECONDS);
+        Long required = redis.getExpire(manifest, TimeUnit.SECONDS);
+        return required != null && required > 0 && remaining != null && remaining >= required;
     }
 
     private Sample read() throws Exception {

@@ -151,8 +151,14 @@ def check_feature_manifest(container, probe):
             and parts[1] == probe["dataset"]
             and hashlib.sha256(raw.encode()).hexdigest() == probe["featureDigest"],
             "Redis 特征清单缺失或与精排探针不一致")
+    # v2～v4 共享前五个计数，最后一个为热榜成员数。不能用旧榜或 active 代替固定代。
+    hot = "rec:" + probe["release"] + ":recall:hot"
+    size = docker("exec", container, "redis-cli", "--raw", "ZCARD", hot)
+    require(size == parts[6], "固定代热门榜缺失或数量不符")
+    hot_ttl = docker("exec", container, "redis-cli", "--raw", "TTL", hot)
     ttl = docker("exec", container, "redis-cli", "--raw", "TTL", key)
     require(ttl.isdigit() and int(ttl) > 0, "Redis 特征清单有效期异常")
+    require(hot_ttl.isdigit() and int(hot_ttl) >= int(ttl), "固定代热门榜有效期异常")
 
 
 def check_rank_bundle(service, recall):

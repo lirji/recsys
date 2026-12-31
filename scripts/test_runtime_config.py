@@ -158,19 +158,25 @@ class DeploymentTest(unittest.TestCase):
         verify = guard["check_feature_manifest"]
         probe = dict(release="local:00000000-0000-0000-0000-000000000001", dataset="a" * 64)
         for version, counts, hashes in (("v2", 5, 1), ("v3", 11, 1), ("v4", 12, 3)):
-            raw = "|".join([version, probe["dataset"]] + ["1"] * counts + ["b" * 64] * hashes)
+            raw = "|".join([version, probe["dataset"]] + ["1"] * 4 + ["37"] + ["1"] * (counts - 5) + ["b" * 64] * hashes)
             probe["featureDigest"] = hashlib.sha256(raw.encode()).hexdigest()
             for value, ttl in ((raw, "10"), (None, "-2"), (raw, "-1"), (raw, "0"),
                                (raw + " ", "10"), (raw.replace("b", "c"), "10")):
-                docker = Mock(side_effect=[json.dumps(value), ttl])
+                docker = Mock(side_effect=[json.dumps(value), "37", "10", ttl])
                 with patch.dict(verify.__globals__, docker=docker):
                     if value == raw and ttl == "10":
                         verify("cache", probe)
                     else:
                         with self.assertRaises(Rejected):
                             verify("cache", probe)
-                self.assertTrue(all(c.args[-1] == "rec:" + probe["release"] + ":manifest"
-                                    for c in docker.call_args_list))
+                prefix = "rec:" + probe["release"] + ":"
+                self.assertTrue(all(c.args[-1] == prefix + ("recall:hot" if i in (1, 2) else "manifest")
+                                    for i, c in enumerate(docker.call_args_list)))
+            for count, ttl in (("0", "-2"), ("36", "10"), ("38", "10"), ("WRONGTYPE", "10"),
+                               ("37", "9"), ("37", "-1"), ("37", "0"), ("37", "-2")):
+                docker = Mock(side_effect=[json.dumps(raw), count, ttl, "10"])
+                with patch.dict(verify.__globals__, docker=docker), self.assertRaisesRegex(Rejected, "热门榜"):
+                    verify("cache", probe)
 
     def test_admission_requires_matching_probe(self):
         verify = guard["check_rank_bundle"]
