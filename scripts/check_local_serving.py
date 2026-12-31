@@ -135,7 +135,7 @@ def verify(project, temp):
     print('仅隔离核验通过', dataset, flush=True)
 
 
-def verify_gateway(project, temp, feedback=False):
+def verify_gateway(project, temp, feedback=False, kafka=False):
     """只在本次容器中导入评分，运行实际网关 JAR 和引擎应用上下文。"""
     from check_local_recall import export
     rank = temp / 'rank'
@@ -156,8 +156,11 @@ def verify_gateway(project, temp, feedback=False):
     report = ROOT / 'recsys-rec-engine/target/surefire-reports/TEST-com.recsys.recengine.LocalGatewayServingIT.xml'
     old = report.stat().st_mtime_ns if report.exists() else None
     command = ['mvn', '-B', '-pl', 'recsys-rec-engine', '-am', 'test', '-Dtest=LocalGatewayServingIT',
-               '-Dsurefire.failIfNoSpecifiedTests=false', '-Drecsys.behavior.seen-source=db',
+               '-Dsurefire.failIfNoSpecifiedTests=false',
                '-Dprobe.gateway=' + str(gateway)]
+    if kafka:
+        command.append('-Dprobe.kafka=true')
+    command.append('-Drecsys.behavior.seen-source=' + ('replica' if kafka else 'db'))
     if feedback:
         from check_gateway_feedback import run_feedback
         behavior, = (ROOT / 'recsys-behavior/target').glob('recsys-behavior-*.jar')
@@ -167,6 +170,8 @@ def verify_gateway(project, temp, feedback=False):
     suite = require_fresh_report(report, old)
     if feedback and 'GATEWAY_CLICK clickMs=' not in ''.join(suite.itertext()):
         raise RuntimeError('本轮测试没有执行登录点击流程')
+    if kafka and 'GATEWAY_LIVE offset=1' not in ''.join(suite.itertext()):
+        raise RuntimeError('本轮未确认 Kafka 消费与副本更新')
     print('隔离网关核验通过', dataset, env['PROBE_MODEL'], flush=True)
 
 
@@ -174,6 +179,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--project', type=Path, default=ROOT)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--kafka-feedback', action='store_true', help='验证可靠行为发件箱、Kafka LIVE 消费和副本过滤')
     mode.add_argument('--feedback', action='store_true', help='经独立 Casdoor 登录后验证 HTTP 点击、幂等和下一页过滤')
     mode.add_argument('--gateway', action='store_true', help='用网关和引擎核对实际排序、交付及曝光归因')
     mode.add_argument('--export', type=Path, help='在新目录导出仅供隔离核验的模型与独立参考分')
@@ -190,7 +196,7 @@ if __name__ == '__main__':
         if args.feature_release or args.feature_manifest or args.vector_version != 'none':
             parser.error('额外版本参数只用于导出')
         with tempfile.TemporaryDirectory() as directory:
-            if args.gateway or args.feedback:
-                verify_gateway(args.project.resolve(), Path(directory), args.feedback)
+            if args.gateway or args.feedback or args.kafka_feedback:
+                verify_gateway(args.project.resolve(), Path(directory), args.feedback or args.kafka_feedback, args.kafka_feedback)
             else:
                 verify(args.project.resolve(), Path(directory))

@@ -1,6 +1,7 @@
 // 只接受本轮隔离环境，令牌和登录表单均不进入输出。
 const { chromium } = require('../console/node_modules/playwright');
 const fs = require('node:fs');
+const path = require('node:path');
 const assert = require('node:assert/strict');
 let stage = 'setup';
 
@@ -61,6 +62,16 @@ async function verify() {
     await post('anonymous', false, 401);
     const start = performance.now();
     await post('click', true, 200);
+    const accepted = performance.now();
+    const ready = process.env.PROBE_PROJECTION;
+    if (ready) {
+      stage = 'projection';
+      fs.writeFileSync(path.join(path.dirname(ready), 'click-accepted'), '', { flag: 'wx' });
+      while (!fs.existsSync(ready)) {
+        assert(performance.now() - accepted < 45000);
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+    }
     const refresh = performance.now();
     stage = 'refresh';
     const response = await api.get(gateway + '/api/recommend?userId=' + item.userId + '&size=3',
@@ -69,7 +80,7 @@ async function verify() {
     const next = await response.json();
     const end = performance.now();
     await post('retry', true, 200);
-    process.stdout.write(JSON.stringify({ page: next, clickMs: Math.round(refresh - start),
+    process.stdout.write(JSON.stringify({ page: next, clickMs: Math.round(accepted - start), projectionMs: Math.round(refresh - accepted),
       refreshMs: Math.round(end - refresh) }));
   } finally {
     await browser.close();

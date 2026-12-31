@@ -18,7 +18,7 @@ final class GatewayFeedbackHost implements AutoCloseable {
     private final String secret = UUID.randomUUID().toString();
     private final String port;
 
-    GatewayFeedbackHost(Path directory) throws Exception {
+    GatewayFeedbackHost(Path directory, com.recsys.recengine.filter.seen.GatewayLiveProbe live) throws Exception {
         this.directory = directory;
         var pg = LocalGatewayServingIT.PG;
         var cache = LocalGatewayServingIT.CACHE;
@@ -35,6 +35,11 @@ final class GatewayFeedbackHost implements AutoCloseable {
                 "PG_DB", pg.getDatabaseName(), "PG_USER", pg.getUsername(), "PG_PASSWORD", pg.getPassword(),
                 "REDIS_HOST", cache.getHost(), "REDIS_PORT", cache.getMappedPort(6379).toString(),
                 "NACOS_ADDR", "127.0.0.1:1", "KAFKA_SERVERS", "127.0.0.1:1", "RECSYS_INTERNAL_SECRET", secret));
+        if (live != null) {
+            env.put("KAFKA_SERVERS", live.bootstrap());
+            builder.command().addAll(List.of("--recsys.behavior.events.capture-enabled=true",
+                    "--recsys.behavior.events.relay-enabled=true", "--recsys.behavior.events.topic=" + live.liveTopic()));
+        }
         service = builder.directory(directory.toFile()).redirectErrorStream(true).redirectOutput(log.toFile()).start();
         try {
             var started = Pattern.compile("Tomcat started on port (\\d+)");
@@ -61,8 +66,10 @@ final class GatewayFeedbackHost implements AutoCloseable {
                 "CASDOOR_JWKS", System.getenv("CASDOOR_JWKS"));
     }
 
+    interface ProjectionCheck { void confirm() throws Exception; }
+
     /** 浏览器驱动保留令牌，Java 只接收刷新后的公开推荐和耗时。 */
-    RecommendResponse clickAndRefresh(int target, RecommendResponse previous, ObjectMapper json) throws Exception {
+    RecommendResponse clickAndRefresh(int target, RecommendResponse previous, ObjectMapper json, ProjectionCheck projection) throws Exception {
         var result = directory.resolve("refresh.json");
         var builder = new ProcessBuilder("node", "../scripts/check_gateway_click.cjs");
         var env = builder.environment();
@@ -71,6 +78,8 @@ final class GatewayFeedbackHost implements AutoCloseable {
             if (System.getenv(name) != null) env.put(name, System.getenv(name));
         }
         env.put("GATEWAY_PORT", Integer.toString(target));
+        var ready = directory.resolve("projection-ready");
+        if (projection != null) env.put("PROBE_PROJECTION", ready.toString());
         var driver = builder.redirectOutput(result.toFile()).redirectError(ProcessBuilder.Redirect.INHERIT).start();
         try {
             var item = previous.items().getFirst();
@@ -78,11 +87,24 @@ final class GatewayFeedbackHost implements AutoCloseable {
                 json.writeValue(stdin, Map.of("userId", previous.userId(), "itemId", item.itemId(),
                         "exposureId", item.exposureId()));
             }
+            if (projection != null) {
+                // 浏览器告知首个点击已受理，Java 验证实际提交位点和副本后再放行刷新。
+                long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(70);
+                while (driver.isAlive() && !Files.exists(directory.resolve("click-accepted"))) {
+                    if (System.nanoTime() >= until) throw new IllegalStateException("点击受理超时");
+                    Thread.sleep(20);
+                }
+                if (!driver.isAlive()) throw new IllegalStateException("登录点击进程提前结束");
+                projection.confirm();
+                Files.createFile(ready);
+            }
             if (!driver.waitFor(75, TimeUnit.SECONDS) || driver.exitValue() != 0)
                 throw new IllegalStateException("统一认证点击验证失败");
             var data = json.readTree(result.toFile());
             System.out.printf("GATEWAY_CLICK clickMs=%d refreshMs=%d%n",
                     data.required("clickMs").asInt(), data.required("refreshMs").asInt());
+            if (projection != null) System.out.printf("GATEWAY_LIVE offset=1 projectionWaitMs=%d%n",
+                    data.required("projectionMs").asInt());
             return json.treeToValue(data.required("page"), RecommendResponse.class);
         } finally {
             if (driver.isAlive()) driver.destroyForcibly().waitFor();

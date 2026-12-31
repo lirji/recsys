@@ -1,5 +1,6 @@
 package com.recsys.recengine;
 
+import com.recsys.recengine.filter.seen.GatewayLiveProbe;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.recsys.common.constant.FeatureRelease;
 import com.recsys.common.constant.RedisKeys;
@@ -50,6 +51,7 @@ class LocalGatewayServingIT {
     @TempDir static Path directory;
     @LocalServerPort int port;
     @Autowired JdbcTemplate jdbc;
+    @Autowired com.recsys.recengine.filter.SeenItemsSource source;
     @Autowired StringRedisTemplate redis;
     @Autowired ExperimentService experiments;
     @Autowired ObjectMapper json;
@@ -142,7 +144,24 @@ class LocalGatewayServingIT {
         var ids = new HashSet<String>();
         var traces = new HashSet<String>();
         boolean feedback = Boolean.getBoolean("probe.feedback");
-        try (var host = feedback ? new GatewayFeedbackHost(directory) : null) {
+        boolean kafka = Boolean.getBoolean("probe.kafka");
+        if (kafka) {
+            assertTrue(feedback);
+            assertInstanceOf(com.recsys.recengine.filter.ReplicaSeenItemsSource.class, source);
+            try (var db = PG.createConnection("")) {
+                DeliveryOutboxProbe.migrate(db);
+            }
+            // 只预装两个评分用户的既有历史，首屏之后的点击必须由 LIVE 消费者写入。
+            for (long user : users) {
+                var history = jdbc.queryForList("SELECT item_id FROM user_behavior WHERE user_id=? AND action='RATING'",
+                        Long.class, user);
+                assertEquals(history.size(), redis.opsForSet().add(RedisKeys.seenItems(user),
+                        history.stream().map(String::valueOf).toArray(String[]::new)).intValue());
+                assertEquals(new HashSet<>(history), source.seenItems(user));
+            }
+        }
+        try (var live = kafka ? new GatewayLiveProbe(PG, CACHE) : null;
+             var host = feedback ? new GatewayFeedbackHost(directory, live) : null) {
             RecallGatewayProbe.withGateway(Path.of(System.getProperty("probe.gateway")).toRealPath(), directory, port,
                 feedback ? host.settings() : java.util.Map.of(), (edge, client, target, startup) -> {
             RecommendResponse previous = null;
@@ -151,7 +170,13 @@ class LocalGatewayServingIT {
                 RecommendResponse page;
                 if (feedback && previous != null && user == previous.userId()) {
                     var clicked = previous.items().getFirst();
-                    page = host.clickAndRefresh(target, previous, json);
+                    var history = kafka ? source.seenItems(user) : java.util.Set.<Long>of();
+                    assertFalse(history.contains(clicked.itemId()));
+                    page = host.clickAndRefresh(target, previous, json, kafka ? () -> {
+                        live.confirm(user, clicked.itemId(), clicked.exposureId(), history.size());
+                        assertTrue(source.seenItems(user).contains(clicked.itemId()));
+                    } : null);
+                    if (kafka) live.verifyRetry(DeliveryOutboxProbe.verify(jdbc, clicked.exposureId()));
                     assertTrue(page.items().stream().noneMatch(item -> item.itemId() == clicked.itemId()));
                     // 两次同号提交只产生一条点击，且分桶必须由服务端按本次曝光归因。
                     assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM user_behavior WHERE action='CLICK'", Integer.class));
