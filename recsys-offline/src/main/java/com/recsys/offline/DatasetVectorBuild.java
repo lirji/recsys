@@ -4,12 +4,14 @@ import com.recsys.common.error.ErrorCode;
 import com.recsys.common.error.PublicErrorException;
 import com.recsys.embedding.LocalBgeEmbeddingClient;
 import com.recsys.offline.persistence.mapper.jobs.JobRunMapper.Part;
+import com.recsys.offline.persistence.mapper.jobs.JobRunMapper.Step;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 /** 每次领取独享一份物品向量。画像只消费已经落盘并通过摘要校验的同版物品片。 */
-final class DatasetVectorBuild {
+final class DatasetVectorBuild implements DatasetArtifact {
     private final DatasetVectorParts parts;
     private final LocalBgeEmbeddingClient encoder;
     private final VectorPartStore store;
@@ -24,11 +26,11 @@ final class DatasetVectorBuild {
         this.version = version;
     }
 
-    DatasetVectorParts parts() { return parts; }
-    boolean accepts(String step) { return "ITEM_VECTOR".equals(step) || "USER_VECTOR".equals(step); }
+    @Override public List<Step> steps() { return parts.steps(); }
+    @Override public long rows() { return parts.rows(); }
 
     /** 检查点只含稳定版本、摘要与行数，不记录实体编号或文件路径。 */
-    String compute(String step, int part) throws Exception {
+    @Override public String compute(String step, int part) throws Exception {
         var rows = "ITEM_VECTOR".equals(step) ? parts.items(part, encoder) : parts.users(part, items);
         String sha = store.write(step, part, rows);
         var evidence = new Evidence(2, version, sha, rows.size());
@@ -37,9 +39,11 @@ final class DatasetVectorBuild {
     }
 
     /** 重领时读取原片，缺失和不匹配均停止，禁止重算覆盖。 */
-    void restore(Part part) throws Exception { remember(part.step(), verify(part)); }
+    @Override public void restore(Part part) throws Exception { remember(part.step(), read(part)); }
 
-    Map<Long, float[]> verify(Part part) throws Exception {
+    @Override public void verify(Part part) throws Exception { read(part); }
+
+    private Map<Long, float[]> read(Part part) throws Exception {
         return checked(part.step(), part.part(), ReleaseAuditPlan.JSON.readValue(part.payload(), Evidence.class));
     }
 

@@ -22,6 +22,17 @@ class DatasetBuildPlanTest {
         return DatasetBuildPlan.read(directory, id, "local");
     }
 
+    @Test void cfPlanDoesNotAcceptVectorFieldsOrDowngrades() throws Exception {
+        var plan = ReleaseAuditPlan.JSON.createObjectNode().put("schemaVersion", 3).put("pipeline", "CF_BUILD")
+                .put("scope", "local").put("businessWindow", 100).put("cutoff", 90)
+                .put("datasetId", "a".repeat(64)).put("revision", 1);
+        assertTrue(read(plan).cf());
+        assertThrows(PublicErrorException.class, () -> read(plan.put("vectorVersion", "a".repeat(64))));
+        plan.remove("vectorVersion");
+        assertThrows(PublicErrorException.class, () -> read(plan.put("schemaVersion", 1)));
+        assertThrows(PublicErrorException.class, () -> read(plan.put("schemaVersion", 3).put("pipeline", "DATASET_CHECK")));
+    }
+
     @Test void oldIdentityAndStrictVectorVersion() throws Exception {
         var dataset = "a".repeat(64);
         var plan = ReleaseAuditPlan.JSON.createObjectNode().put("schemaVersion", 1).put("pipeline", "DATASET_CHECK")

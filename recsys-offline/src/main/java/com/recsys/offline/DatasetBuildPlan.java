@@ -9,9 +9,10 @@ import java.nio.file.Path;
 
 import static com.recsys.offline.ReleaseAuditPlan.require;
 
-/** 来源核验与隔离向量构建分别登记。保留第一版计划文件和运行身份。 */
+/** 来源核验、向量与协同过滤分别登记。保留旧计划文件和运行身份。 */
 record DatasetBuildPlan(int schemaVersion, String pipeline, String scope, long businessWindow,
                         long cutoff, String datasetId, int revision, String vectorVersion) {
+    boolean cf() { return schemaVersion == 3; }
     boolean vectors() { return schemaVersion == 2; }
 
     /** 与巡检共用固定目录、文件摘要和严格 JSON 契约，不接受路径或任意步骤。 */
@@ -19,12 +20,13 @@ record DatasetBuildPlan(int schemaVersion, String pipeline, String scope, long b
         try {
             var json = ReleaseAuditPlan.JSON;
             var raw = json.readValue(ReleaseAuditPlan.bytes(directory, id), com.fasterxml.jackson.databind.node.ObjectNode.class);
-            if (raw.path("schemaVersion").asInt() == 1) {
+            if (raw.path("schemaVersion").asInt() != 2) {
                 require(!raw.has("vectorVersion"));
                 raw.put("vectorVersion", "none");
             }
             var plan = json.treeToValue(raw, DatasetBuildPlan.class);
             require(((plan.schemaVersion == 1 && "DATASET_CHECK".equals(plan.pipeline))
+                    || (plan.cf() && "CF_BUILD".equals(plan.pipeline))
                     || (plan.vectors() && "VECTOR_BUILD".equals(plan.pipeline)
                     && plan.vectorVersion.matches("[0-9a-f]{64}")))
                     && scope.matches("[a-zA-Z0-9_-]{1,48}") && scope.equals(plan.scope)
@@ -41,6 +43,8 @@ record DatasetBuildPlan(int schemaVersion, String pipeline, String scope, long b
         String identity = String.join("|", "v1", pipeline, scope, datasetId, Long.toString(cutoff));
         if (vectors()) identity = String.join("|", "v2", pipeline, scope, datasetId, Long.toString(cutoff),
                 vectorVersion, "entity-block-128");
+        if (cf()) identity = String.join("|", "v3", pipeline, scope, datasetId, Long.toString(cutoff),
+                "cf-v1-positive4-recent500-pop1000-top50-block128");
         return new Plan(id, scope, pipeline, businessWindow, datasetId,
                 JobRunService.hash(identity.getBytes(StandardCharsets.UTF_8)), revision);
     }

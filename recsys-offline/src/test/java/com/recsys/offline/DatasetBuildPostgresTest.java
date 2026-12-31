@@ -5,6 +5,9 @@ import com.recsys.common.embedding.VectorRevision;
 import com.recsys.embedding.EmbeddingProperties;
 import com.recsys.embedding.LocalBgeEmbeddingClient;
 import com.recsys.common.error.PublicErrorException;
+import com.recsys.offline.persistence.mapper.dataset.DatasetMapper;
+import com.recsys.persistence.spring.SpringSqlSessions;
+import org.mybatis.spring.SqlSessionTemplate;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -44,6 +47,7 @@ class DatasetBuildPostgresTest {
     private DatasetBuildJob job;
     private String plan;
     private Path vectors;
+    private Path cf;
 
     private static DriverManagerDataSource database(String url) {
         return new DriverManagerDataSource(url, PG.getUsername(), PG.getPassword());
@@ -65,7 +69,8 @@ class DatasetBuildPostgresTest {
                 new ClassPathResource("db/jobs/V002__quality.sql"),
                 new ClassPathResource("db/jobs/V003__console_contract.sql"),
                 new ClassPathResource("db/jobs/V004__build_output.sql"),
-                new ClassPathResource("db/jobs/V005__vector_build.sql")).execute(jobs);
+                new ClassPathResource("db/jobs/V005__vector_build.sql"),
+                new ClassPathResource("db/jobs/V006__cf_build.sql")).execute(jobs);
     }
 
     /** 外部目录仅供读取，测试计划与小样本始终在临时目录中生成。 */
@@ -91,7 +96,9 @@ class DatasetBuildPostgresTest {
         plan = JobRunService.hash(bytes);
         Files.write(directory.resolve(plan + ".json"), bytes);
         vectors = Files.createDirectory(directory.resolve("vectors")).toRealPath();
+        cf = Files.createDirectory(directory.resolve("cf")).toRealPath();
         job = new DatasetBuildJob(new MockEnvironment()
+                .withProperty("JOBS_CF_DIR", cf.toString())
                 .withProperty("JOBS_VECTOR_DIR", vectors.toString())
                 .withProperty("JOBS_SCOPE", workerScope).withProperty("JOBS_PLAN_DIR", directory.toString())
                 .withProperty("JOBS_JDBC_URL", PG.getJdbcUrl().replace("/dataset_source", "/build_ledger"))
@@ -165,6 +172,7 @@ class DatasetBuildPostgresTest {
         var env = cli.environment();
         env.clear();
         env.put("JOBS_SCOPE", scope);
+        env.put("JOBS_CF_DIR", cf.toString());
         if (local) {
             env.put("EMBEDDING_PROVIDER", "local");
             env.put("JOBS_VECTOR_DIR", vectors.toString());
@@ -268,7 +276,10 @@ class DatasetBuildPostgresTest {
     }
 
     private void writeVectorPlan(ObjectNode json, String version) throws Exception {
-        json.put("schemaVersion", 2).put("pipeline", "VECTOR_BUILD").put("vectorVersion", version);
+        writePlan(json.put("schemaVersion", 2).put("pipeline", "VECTOR_BUILD").put("vectorVersion", version));
+    }
+
+    private void writePlan(ObjectNode json) throws Exception {
         byte[] bytes = ReleaseAuditPlan.JSON.writeValueAsBytes(json);
         plan = JobRunService.hash(bytes);
         Files.write(directory.resolve(plan + ".json"), bytes);
@@ -335,10 +346,15 @@ class DatasetBuildPostgresTest {
 
     private void rejectDamagedPart(String step, boolean delete) throws Exception {
         var client = smallVectorPlan();
+        rejectDamagedPart(step, delete, vectors, ".vec");
+        verify(client, times(2)).embedText(anyString());
+    }
+
+    private void rejectDamagedPart(String step, boolean delete, Path root, String suffix) throws Exception {
         String run = failAtCommit(4);
         String sha = ledger.queryForObject(
                 "SELECT payload::jsonb->>'partSha' FROM jobs_v1.job_checkpoint WHERE step=? AND part=0", String.class, step);
-        Path file = vectors.resolve(plan + "-" + step + "-0-" + sha + ".vec");
+        Path file = root.resolve(plan + "-" + step + "-0-" + sha + suffix);
         if (delete) {
             Files.delete(file);
         } else {
@@ -347,7 +363,6 @@ class DatasetBuildPostgresTest {
             Files.write(file, bytes);
         }
         assertThrows(PublicErrorException.class, () -> invoke("RESUME", run, "--expected-version=2"));
-        verify(client, times(2)).embedText(anyString());
         assertEquals(0, number("SELECT count(*) FROM jobs_v1.build_output"));
         assertEquals(4, number("SELECT count(*) FROM jobs_v1.job_checkpoint WHERE fence=1"));
     }
@@ -403,5 +418,105 @@ class DatasetBuildPostgresTest {
             var actual = store.read(step, part, payload.path("partSha").asText(), expected);
             assertEquals(java.util.Set.copyOf(expected), actual.keySet());
         }
+    }
+
+    /** 复用同一冻结训练集，计划只切换协议和目标，不依赖 BGE。 */
+    private DatasetPreflightJob.Summary prepareCf(String external) throws Exception {
+        var data = load("local", external);
+        var json = ReleaseAuditPlan.JSON.readValue(Files.readAllBytes(directory.resolve(plan + ".json")), ObjectNode.class);
+        writePlan(json.put("schemaVersion", 3).put("pipeline", "CF_BUILD"));
+        return data;
+    }
+
+    @Test void resumeCfReusesCommittedPartsAndReplaysOneManifest() throws Exception {
+        prepareCf(null);
+        invoke("VALIDATE");
+        String run = failAtCommit(4);
+        invoke("RESUME", run, "--expected-version=2");
+        var receipt = ledger.queryForMap("SELECT * FROM jobs_api_v1.build_outputs WHERE target='CF_BUILD'");
+        invoke("RUN");
+        assertEquals(receipt, ledger.queryForMap("SELECT * FROM jobs_api_v1.build_outputs"));
+        assertEquals(2, number("SELECT count(*) FROM jobs_v1.job_attempt"));
+        assertEquals(4, number("SELECT count(*) FROM jobs_v1.job_checkpoint WHERE fence=1"));
+        assertEquals(List.of("CATALOG_CHECK", "BEHAVIOR_CHECK", "ITEM_CF", "USER_CF"), ledger.queryForList(
+                "SELECT step FROM jobs_v1.job_step WHERE state='SUCCEEDED' ORDER BY ordinal", String.class));
+        // 样本仅有一条正反馈。没有邻居的两个目标也必须留下空行。
+        assertEquals(7, number("SELECT rows_count FROM jobs_v1.build_output WHERE part_count=4"));
+        assertEquals(0, verifyCfParts("ITEM_CF", List.of(7L), Map.of()));
+        assertEquals(0, verifyCfParts("USER_CF", List.of(2L), Map.of()));
+    }
+
+    @Test void missingItemCfPartBlocksResume() throws Exception {
+        prepareCf(null);
+        rejectDamagedPart("ITEM_CF", true, cf, ".cf");
+    }
+
+    @Test void changedUserCfPartBlocksResume() throws Exception {
+        prepareCf(null);
+        rejectDamagedPart("USER_CF", false, cf, ".cf");
+    }
+
+    /** 对照既有特征作业全量计算的结果，独立从训练库按事件与原行号确定截断后的目标集合。 */
+    @Test
+    @EnabledIfSystemProperty(named = "dataset.cf.real", matches = "true")
+    void realCfBuildsFrozenMovieLens() throws Exception {
+        String external = System.getProperty("dataset.check.path");
+        assertNotNull(external, "请指定完整 MovieLens 目录");
+        var data = prepareCf(external);
+        assertEquals(9742, data.movies());
+        assertEquals(100836, data.ratings());
+        registerCli("local", Path.of(external).toRealPath(), false);
+        invoke("RUN");
+        var items = source.queryForList("""
+                SELECT DISTINCT item_id FROM (
+                    SELECT item_id, row_number() OVER (
+                        PARTITION BY user_id ORDER BY event_seconds DESC, row_no DESC
+                    ) AS pos FROM training_v1.published_rating WHERE rating >= 4
+                ) ranked WHERE pos <= 500 ORDER BY item_id
+                """, Long.class);
+        var users = source.queryForList(
+                "SELECT DISTINCT user_id FROM training_v1.published_rating WHERE rating >= 4 ORDER BY user_id", Long.class);
+        assertEquals(6191, items.size());
+        assertEquals(609, users.size());
+        var mapper = new SqlSessionTemplate(SpringSqlSessions.create(database(PG.getJdbcUrl()),
+                "classpath*:mapper/offline/dataset/*.xml")).getMapper(DatasetMapper.class);
+        var legacy = DatasetFeaturesJob.aggregate(mapper, data.digest(), data.end(), true, null).indexes();
+        int itemEdges = verifyCfParts("ITEM_CF", items, legacy.itemCf());
+        int userEdges = verifyCfParts("USER_CF", users, legacy.userCf());
+        // 两个入口共享邻接表实现。另用独立集合交集公式复算的基准，防止两个入口同时漂移。
+        assertEquals(305084, itemEdges);
+        assertEquals(30450, userEdges);
+        assertEquals(0.10246640146632488, legacy.itemCf().get(1L).get(3114L), 1e-12);
+        assertEquals(2.3055495594803577, legacy.userCf().get(1L).get(589L), 1e-12);
+        int rows = number("SELECT rows_count FROM jobs_api_v1.build_outputs WHERE target='CF_BUILD'");
+        int parts = number("SELECT part_count FROM jobs_v1.build_output");
+        assertEquals(data.movies() + data.ratings() + items.size() + users.size(), rows);
+        assertEquals(26 + Math.ceilDiv(items.size(), 128) + Math.ceilDiv(users.size(), 128), parts);
+        System.out.printf("CF_BUILD items=%d users=%d itemEdges=%d userEdges=%d parts=%d rows=%d%n",
+                items.size(), users.size(), itemEdges, userEdges, parts, rows);
+    }
+
+    /** 逐片核对所有行和候选分数。原索引省略无邻居目标，新协议要显式保留空行。 */
+    private int verifyCfParts(String step, List<Long> ids, Map<Long, Map<Long, Double>> legacy) throws Exception {
+        var store = new CfPartStore(cf, plan);
+        var payloads = ledger.queryForList(
+                "SELECT payload FROM jobs_v1.job_checkpoint WHERE step=? ORDER BY part", String.class, step);
+        assertEquals(Math.ceilDiv(ids.size(), 128), payloads.size());
+        int edges = 0;
+        for (int part = 0; part < payloads.size(); part++) {
+            var payload = ReleaseAuditPlan.JSON.readTree(payloads.get(part));
+            var expected = ids.subList(part * 128, Math.min(ids.size(), (part + 1) * 128));
+            assertEquals(expected.size(), payload.path("rows").asInt());
+            var actual = store.read(step, part, payload.path("partSha").asText(), expected);
+            assertEquals(java.util.Set.copyOf(expected), actual.keySet());
+            for (var row : actual.entrySet()) {
+                var scores = new java.util.TreeMap<Long, Double>();
+                for (var score : row.getValue()) assertNull(scores.put(score.id(), score.score()));
+                assertEquals(legacy.getOrDefault(row.getKey(), Map.of()), scores);
+                edges += scores.size();
+            }
+        }
+        assertEquals(legacy.values().stream().mapToInt(Map::size).sum(), edges);
+        return edges;
     }
 }

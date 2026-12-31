@@ -28,30 +28,49 @@ record DatasetIndexes(Map<Long, Map<Long, Double>> itemCf, Map<Long, Map<Long, D
     private static final int MAX_POPULARITY = 1000;
     private static final int MAX_OVERLAP = 200;
 
-    static DatasetIndexes build(Map<Long, List<Sample>> positive, DatasetMapper mapper, String dataset) {
-        var users = new TreeMap<Long, Set<Long>>();
-        var items = new TreeMap<Long, Set<Long>>();
-        var recent = Comparator.comparingLong(Sample::eventSeconds).thenComparingInt(Sample::rowNo).reversed();
-        positive.forEach((user, rows) -> {
-            Set<Long> ids = rows.stream().sorted(recent).map(Sample::itemId).distinct().limit(MAX_HISTORY)
-                    .collect(Collectors.toCollection(LinkedHashSet::new));
-            users.put(user, ids);
-            for (long id : ids) items.computeIfAbsent(id, k -> new LinkedHashSet<>()).add(user);
-        });
+    /** 全量与分片共用同一邻接关系，避免截断范围、浮点累加顺序或同分规则漂移。 */
+    static final class CfGraph {
+        private final Map<Long, Set<Long>> users = new TreeMap<>();
+        private final Map<Long, Set<Long>> items = new TreeMap<>();
 
-        var i2i = new TreeMap<Long, Map<Long, Double>>();
-        var u2u = new TreeMap<Long, Map<Long, Double>>();
-        items.forEach((seed, ignored) -> put(i2i, seed, cosine(seed, items, users, MAX_HISTORY)));
-        users.forEach((user, seen) -> {
+        CfGraph(Map<Long, List<Sample>> positive) {
+            var recent = Comparator.comparingLong(Sample::eventSeconds).thenComparingInt(Sample::rowNo).reversed();
+            positive.forEach((user, rows) -> {
+                checkInterrupted();
+                Set<Long> ids = rows.stream().sorted(recent).map(Sample::itemId).distinct().limit(MAX_HISTORY)
+                        .collect(Collectors.toCollection(LinkedHashSet::new));
+                users.put(user, ids);
+                for (long id : ids) items.computeIfAbsent(id, k -> new LinkedHashSet<>()).add(user);
+            });
+        }
+
+        List<Long> itemIds() { return List.copyOf(items.keySet()); }
+        List<Long> userIds() { return List.copyOf(users.keySet()); }
+
+        Map<Long, Double> itemRow(long seed) {
+            return cosine(seed, items, users, MAX_HISTORY);
+        }
+
+        /** 相似用户按编号累加，只对未看物品排序。用户编号与物品编号可以相同。 */
+        Map<Long, Double> userRow(long user) {
+            var seen = users.get(user);
             Map<Long, Double> scores = new HashMap<>();
             cosine(user, users, items, MAX_POPULARITY).forEach((other, similarity) -> {
                 for (long item : users.get(other)) {
                     if (!seen.contains(item)) scores.merge(item, similarity, Double::sum);
                 }
             });
-            put(u2u, user, top(scores));
-        });
-        var swing = swing(users, items);
+            return top(scores);
+        }
+    }
+
+    static DatasetIndexes build(Map<Long, List<Sample>> positive, DatasetMapper mapper, String dataset) {
+        var graph = new CfGraph(positive);
+        var i2i = new TreeMap<Long, Map<Long, Double>>();
+        var u2u = new TreeMap<Long, Map<Long, Double>>();
+        graph.items.keySet().forEach(seed -> put(i2i, seed, graph.itemRow(seed)));
+        graph.users.keySet().forEach(user -> put(u2u, user, graph.userRow(user)));
+        var swing = swing(graph.users, graph.items);
         var idf = idf(mapper, dataset);
         if (i2i.isEmpty() || u2u.isEmpty() || swing.isEmpty() || idf.totalDocuments() == 0
                 || idf.lexemes().isEmpty() || idf.rawTerms().isEmpty()) {
@@ -60,12 +79,17 @@ record DatasetIndexes(Map<Long, Map<Long, Double>> itemCf, Map<Long, Map<Long, D
         return new DatasetIndexes(i2i, u2u, swing, idf);
     }
 
-    /** 交换邻接关系即可分别计算 IUF 物品相似与 IIF 用户相似。 */
+    private static void checkInterrupted() {
+        if (Thread.currentThread().isInterrupted()) throw new PublicErrorException(ErrorCode.JOB_INTERRUPTED);
+    }
+
+    /** 逐行归并全部用户组或物品组贡献。分母从完整邻接表取支持度，只在归并结束后截断。 */
     private static Map<Long, Double> cosine(long seed, Map<Long, Set<Long>> forward,
                                             Map<Long, Set<Long>> inverse, int limit) {
         var row = new HashMap<Long, Double>();
         var edges = forward.get(seed);
         for (long key : edges) {
+            checkInterrupted();
             var group = inverse.get(key);
             if (group.size() > limit) continue;
             double weight = 1.0 / Math.log(1.0 + group.size());

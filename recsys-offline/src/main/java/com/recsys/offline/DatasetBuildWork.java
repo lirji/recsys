@@ -11,25 +11,25 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.UUID;
 
-/** 运行账保存有序检查点。向量文件独立存放，不向文件系统导出评分或标题。 */
+/** 运行账保存有序检查点。构建文件独立存放，不向文件系统导出评分或标题。 */
 record DatasetBuildWork(Plan plan, DatasetCheckSource source, DatasetBuildMapper output,
-                        DatasetVectorBuild vectors) implements JobRunService.VerifiedWork {
+                        DatasetArtifact artifact) implements JobRunService.VerifiedWork {
     @Override public List<Step> steps() {
-        if (vectors == null) return source.steps();
+        if (artifact == null) return source.steps();
         var all = new java.util.ArrayList<>(source.steps());
-        all.addAll(vectors.parts().steps());
+        all.addAll(artifact.steps());
         return List.copyOf(all);
     }
 
     @Override public String compute(String step, int part) throws Exception {
-        if (vectors != null && vectors.accepts(step)) return vectors.compute(step, part);
+        if (artifact != null && artifact.accepts(step)) return artifact.compute(step, part);
         return source.compute(step, part);
     }
 
     /** 已提交分片只能核对，不能在重领时改写旧证据。 */
     @Override public void verifySaved(Part part) throws Exception {
-        if (vectors != null && vectors.accepts(part.step())) {
-            vectors.restore(part);
+        if (artifact != null && artifact.accepts(part.step())) {
+            artifact.restore(part);
             return;
         }
         if (!compute(part.step(), part.part()).equals(part.payload())) {
@@ -39,10 +39,10 @@ record DatasetBuildWork(Plan plan, DatasetCheckSource source, DatasetBuildMapper
 
     /** 预防先写入的片在后续长耗时计算期间丢失或漂移。 */
     @Override public void verifyOutput(List<Part> parts) throws Exception {
-        if (vectors != null) {
+        if (artifact != null) {
             for (var part : parts) {
                 if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
-                if (vectors.accepts(part.step())) vectors.verify(part);
+                if (artifact.accepts(part.step())) artifact.verify(part);
             }
         }
     }
@@ -61,7 +61,7 @@ record DatasetBuildWork(Plan plan, DatasetCheckSource source, DatasetBuildMapper
             }
             manifest.append(part.step()).append('|').append(part.part()).append('|').append(part.digest()).append('\n');
         }
-        long expectedRows = source.rows() + (vectors == null ? 0 : vectors.parts().rows());
+        long expectedRows = source.rows() + (artifact == null ? 0 : artifact.rows());
         if (rows != expectedRows || parts.size() != steps().stream().mapToInt(Step::parts).sum()) {
             throw new PublicErrorException(ErrorCode.JOB_INPUT_INVALID);
         }

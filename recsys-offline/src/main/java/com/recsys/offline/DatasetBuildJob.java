@@ -95,15 +95,18 @@ public final class DatasetBuildJob implements OfflineJob {
         var snapshot = files.snapshot(plan.cutoff());
         if (!plan.datasetId().equals(snapshot.summary().digest())) throw new PublicErrorException(ErrorCode.JOB_INPUT_INVALID);
         var source = new DatasetCheckSource(data, snapshot, plan.cutoff());
-        DatasetVectorBuild vectors = null;
+        DatasetArtifact artifact = null;
         if (plan.vectors()) {
             require(encoder != null && encoder.isReady() && encoder.localOnly() && encoder.dimension() == 768
                     && encoder.indexSpace() != null && !encoder.indexSpace().isBlank());
             var revision = VectorRevision.of(plan.scope(), plan.datasetId(), plan.cutoff(), encoder);
             require(revision.version().equals(plan.vectorVersion()));
             var store = new VectorPartStore(Path.of(env.getProperty("JOBS_VECTOR_DIR", "")), id);
-            vectors = new DatasetVectorBuild(new DatasetVectorParts(snapshot, plan.cutoff()), encoder, store, revision.version());
+            artifact = new DatasetVectorBuild(new DatasetVectorParts(snapshot, plan.cutoff()), encoder, store, revision.version());
+        } else if (plan.cf()) {
+            var store = new CfPartStore(Path.of(env.getProperty("JOBS_CF_DIR", "")), id);
+            artifact = new DatasetCfBuild(new DatasetCfParts(snapshot, plan.cutoff()), store);
         }
-        return new DatasetBuildWork(plan.key(id), source, output, vectors);
+        return new DatasetBuildWork(plan.key(id), source, output, artifact);
     }
 }
