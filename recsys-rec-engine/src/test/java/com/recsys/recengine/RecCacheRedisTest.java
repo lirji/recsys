@@ -41,6 +41,26 @@ class RecCacheRedisTest {
         if (factory != null) factory.destroy();
     }
 
+    /** 旧提示即使键仍有新写入也应过期，跨范围与长整数不串号，损坏时返回未知。 */
+    @Test void recentClickScopeAndExpiry() {
+        var source = new com.recsys.recengine.filter.ReplicaSeenItemsSource(template, "lag-test");
+        long user = 43219L;
+        String key = com.recsys.common.constant.RedisKeys.recentClicks("lag-test", user);
+        template.opsForZSet().add(key, "1", 1);
+        template.opsForZSet().add(key, Long.toString(Long.MAX_VALUE), System.currentTimeMillis());
+        assertEquals(java.util.Set.of(Long.MAX_VALUE), source.recentClicks(user).orElseThrow());
+        assertTrue(source.seenItems(user).isEmpty());
+        assertTrue(source.generation(user).isEmpty());
+        assertTrue(new com.recsys.recengine.filter.ReplicaSeenItemsSource(template, "other")
+                .recentClicks(user).orElseThrow().isEmpty());
+        assertTrue(new com.recsys.recengine.filter.ReplicaSeenItemsSource(template)
+                .recentClicks(user).orElseThrow().isEmpty());
+        template.opsForValue().set(key, "wrong-type");
+        assertTrue(source.recentClicks(user).isEmpty());
+        assertThrows(IllegalArgumentException.class, () ->
+                new com.recsys.recengine.filter.ReplicaSeenItemsSource(template, "bad:scope"));
+    }
+
     private static List<RecommendItem> items(int n) {
         return LongStream.rangeClosed(1,n).mapToObj(id ->
                 new RecommendItem(id, .5, List.of("HOT"), "ok", "one-use")).toList();

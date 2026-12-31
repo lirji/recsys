@@ -72,7 +72,7 @@ public class CandidateMultiInstanceIT {
                 }
                 var left=Files.readAllLines(dir.resolve("A.ids"));
                 var right=Files.readAllLines(dir.resolve("B.ids"));
-                int perEngine=projection==null?84:108; // 消费延迟窗口额外核对每进程 8 页、24 个交付编号。
+                int perEngine=projection==null?84:132; // 积压期间每进程无提示和有提示各 8 页，合计额外 48 个交付编号。
                 assertEquals(perEngine,left.size());
                 assertEquals(perEngine,right.size());
                 assertEquals(2L*perEngine,java.util.stream.Stream.concat(left.stream(),right.stream()).distinct().count());
@@ -85,10 +85,10 @@ public class CandidateMultiInstanceIT {
     }
 
     /** Kafka 已确认写入、尚未恢复消费。两个引擎都完成本轮请求后，父进程才允许换代。 */
-    public static void observeLag(Path dir) throws Exception {
-        Files.createFile(dir.resolve("pending"));
-        waitFor(dir.resolve("pendingDoneA"));
-        waitFor(dir.resolve("pendingDoneB"));
+    public static void observeLag(Path dir,String phase) throws Exception {
+        Files.createFile(dir.resolve(phase));
+        waitFor(dir.resolve(phase+"DoneA"));
+        waitFor(dir.resolve(phase+"DoneB"));
     }
 
     /** 消费路径仅请求父进程投递；原交错回归继续直接写入独占 Redis。 */

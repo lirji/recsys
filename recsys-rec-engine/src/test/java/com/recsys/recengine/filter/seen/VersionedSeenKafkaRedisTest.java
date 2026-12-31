@@ -3,6 +3,7 @@ package com.recsys.recengine.filter.seen;
 import com.recsys.common.behavior.LegacyBehaviorAccepted;
 import com.recsys.common.behavior.LegacyBehaviorAccepted.*;
 import com.recsys.common.constant.ActionType;
+import com.recsys.common.constant.RedisKeys;
 import com.recsys.platform.behavior.LegacyBehaviorCodec;
 import com.recsys.recengine.CandidateMultiInstanceIT;
 import com.recsys.recengine.filter.SeenRedis;
@@ -77,7 +78,14 @@ class VersionedSeenKafkaRedisTest {
                         var end=client.listOffsets(Map.of(partition,org.apache.kafka.clients.admin.OffsetSpec.latest()));
                         assertEquals(offset+1,end.partitionResult(partition).get(5,java.util.concurrent.TimeUnit.SECONDS).offset());
                     }
-                    CandidateMultiInstanceIT.observeLag(dir);
+                    CandidateMultiInstanceIT.observeLag(dir,"pending");
+                    // 独占测试只注入受理提示，保留消费者对已看集合与反馈代的唯一写权限。
+                    var hint=RedisKeys.recentClicks("cache-test",user);
+                    assertTrue(live.redis.opsForZSet().add(hint,Long.toString(item),System.currentTimeMillis()));
+                    assertTrue(live.redis.expire(hint,java.time.Duration.ofMillis(RedisKeys.RECENT_CLICK_TTL_MS)));
+                    CandidateMultiInstanceIT.observeLag(dir,"hinted");
+                    assertFalse(live.listener.isRunning());
+                    assertEquals(Set.of("1","21"),live.redis.opsForSet().members("seen:"+user));
                     assertEquals(offset,committed(stream,0));
                     assertNull(f.at(stream,0,offset));
                     assertEquals(previous,SeenRedis.generation(live.redis,user));
@@ -90,6 +98,8 @@ class VersionedSeenKafkaRedisTest {
                 previous.ifPresent(v->assertEquals(v.epoch(),current.epoch()));
                 assertEquals(current.generation(),current.members());
                 assertEquals("APPLIED",f.at(stream,0,offset-1).status());
+                // 再次请求前撤掉临时提示，确认正式投影已独立接管过滤。
+                if(item==2L) assertTrue(live.redis.delete(RedisKeys.recentClicks("cache-test",user)));
                 if(item==1L) {
                     // 重投同一事件和曝光另一个候选，既不增加代号，也不把曝光当成已看。
                     publish(stream,0,user,click);
@@ -105,7 +115,7 @@ class VersionedSeenKafkaRedisTest {
             assertEquals(4,f.repo.statusCount(stream.name(),"APPLIED"));
             assertEquals(1,f.repo.statusCount(stream.name(),"NO_EFFECT"));
             assertEquals(Set.of("1","2","21"),live.redis.opsForSet().members("seen:"+user));
-            System.out.println("FEEDBACK_LIVE engines=2 committed=5 applied=4 no_effect=1 generations=3 pending_pages=16 fresh_pages=16 exposures=216");
+            System.out.println("FEEDBACK_LIVE engines=2 committed=5 applied=4 no_effect=1 generations=3 pending_pages=16 hinted_pages=16 fresh_pages=16 exposures=264");
         }
     }
 

@@ -271,6 +271,14 @@ public class RecommendOrchestrator {
             Set<Long> checkedSeen = null;
             com.recsys.recengine.filter.SeenGeneration generation=null;
             var settings=props.getCache();
+            // 近期点击只影响普通推荐，不能把旧接口的数字用户反馈带入本人交付。
+            boolean checkRecent = legacyExposure && props.getFilter().isSeenEnabled() && seenItemsFilter.recentClicksEnabled();
+            var recent = checkRecent ? seenItemsFilter.recentClicks(req.userId()) : java.util.Optional.of(Set.<Long>of());
+            if (recent.isEmpty()) {
+                unknownFeedback();
+                scope = null;
+            }
+            Set<Long> clicks = recent.orElseGet(Set::of);
             if(scope!=null && settings.isFeedbackGenerations()) {
                 generation=seenItemsFilter.generation(req.userId()).orElse(null);
                 if(generation==null || snapshotNamespace==null) {
@@ -289,6 +297,10 @@ public class RecommendOrchestrator {
                 } else {
                     scope = null;
                 }
+            }
+            // 同一投影代内的新点击必须隔离缓存及并发回源，旧请求迟写只能回填旧键。
+            if (scope != null && !clicks.isEmpty()) {
+                scope = scope.freeze("recent-click/v1/" + scope.feedback(), clicks);
             }
             if (scope == null) {
                 cacheEvent("bypass");
@@ -331,6 +343,10 @@ public class RecommendOrchestrator {
                         checkedSeen=null;
                         cached=null;
                     }
+                }
+                if (cached != null && checkRecent && !confirmRecent(req.userId(), clicks)) {
+                    scope = null;
+                    cached = null;
                 }
                 if (cached != null) {
                     List<RecommendItem> delivered = deliveryItems(cached.items(), legacyExposure,deliveryScope);
@@ -413,7 +429,7 @@ public class RecommendOrchestrator {
             Map<Long, Double> recallScore = new HashMap<>();
             Map<Long, List<String>> recallChannel = new LinkedHashMap<>();
             for (RecallItem r : recalled) {
-                if (seen.contains(r.itemId())) {
+                if (seen.contains(r.itemId()) || clicks.contains(r.itemId())) {
                     continue;
                 }
                 recallScore.merge(r.itemId(), r.recallScore(), Math::max);
@@ -546,6 +562,7 @@ public class RecommendOrchestrator {
             if (!full) cacheEvent(rankedItems.size() > req.size() ? "overflow" : "short");
             // 排序与回源期间可能出现新反馈。先核对，才可签发曝光、唤醒等待者或填充原键。
             if (!confirmGeneration(req.userId(),generation)) scope=null;
+            if (checkRecent && recent.isPresent() && !confirmRecent(req.userId(), clicks)) scope=null;
             List<RecommendItem> items = deliveryItems(
                     rankedItems.subList(0, Math.min(req.size(), rankedItems.size())), legacyExposure,deliveryScope);
 
@@ -599,6 +616,20 @@ public class RecommendOrchestrator {
     /** 最终列表命中任一已看项就重算整页，避免直接删行丢失必要补位。 */
     static boolean containsSeen(List<RecommendItem> items, Set<Long> seen) {
         return !seen.isEmpty() && items.stream().anyMatch(item -> seen.contains(item.itemId()));
+    }
+
+    /** 回源、缓存命中和合并等待期间出现新点击时，禁止继续签发旧页。 */
+    private boolean confirmRecent(long userId, Set<Long> expected) {
+        var now = seenItemsFilter.recentClicks(userId);
+        if (now.isEmpty()) {
+            unknownFeedback();
+            return false;
+        }
+        if (!expected.containsAll(now.get())) {
+            cacheEvent("recent_click_changed");
+            throw com.recsys.platform.web.PersonalRequests.unavailable();
+        }
+        return true;
     }
 
     /** 反馈换代后首请求与等待者一样拒绝旧页。来源未知时兼容模式只允许无缓存计算。 */

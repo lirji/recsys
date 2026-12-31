@@ -35,7 +35,7 @@ final class FeedbackCacheProbe {
         boolean consumer=dir!=null && Files.exists(dir.resolve("consumer"));
         long user=90007;
         var req=new RecommendRequest(user,3,"feed");
-        var source=new ReplicaSeenItemsSource(redis);
+        var source=consumer?new ReplicaSeenItemsSource(redis,"cache-test"):new ReplicaSeenItemsSource(redis);
         var props=new RecEngineProperties();
         props.getCache().setFeedbackGenerations(true);
         props.getCache().setCoalesceWaitMs(2000);
@@ -113,20 +113,27 @@ final class FeedbackCacheProbe {
                 var previous=source.generation(user).orElseThrow();
                 if(old) Files.createFile(dir.resolve("requested-2"));
                 CandidateMultiInstanceIT.waitFor(dir.resolve("pending"));
-                // 消费前只能看到旧代，严格校验也无法过滤还没进入副本的点击。
+                // 无提示对照。副本仍在旧代，16 次请求都应命中尚含物品 2 的旧页。
                 concurrentPages(orchestrator,req,dir,old,"pending",List.of(2L,3L,4L),issued);
                 assertEquals(1,count.get());
                 assertEquals(previous,source.generation(user).orElseThrow());
                 Files.createFile(dir.resolve(old?"pendingDoneA":"pendingDoneB"));
+                // 只有提示发生变化。两个进程都不能复用旧页，每个进程最多补算一次。
+                CandidateMultiInstanceIT.waitFor(dir.resolve("hinted"));
+                concurrentPages(orchestrator,req,dir,old,"hinted",List.of(3L,4L,5L),issued);
+                assertTrue(count.get()<=2);
+                assertEquals(previous,source.generation(user).orElseThrow());
+                Files.createFile(dir.resolve(old?"hintedDoneA":"hintedDoneB"));
                 CandidateMultiInstanceIT.waitFor(dir.resolve("projected-2"));
                 assertEquals(previous.generation()+1,source.generation(user).orElseThrow().generation());
             } else if(old) {
                 CandidateMultiInstanceIT.advance(dir,redis,user,22L);
             }
+            int beforeFresh=count.get();
             if(old) Files.createFile(dir.resolve("fresh"));
             CandidateMultiInstanceIT.waitFor(dir.resolve("fresh"));
             concurrentPages(orchestrator,req,dir,old,"fresh",consumer?List.of(3L,4L,5L):List.of(2L,3L,4L),issued);
-            assertTrue(count.get()<=2);
+            assertTrue(count.get()<=beforeFresh+1);
             Files.createFile(dir.resolve(old?"doneA":"doneB"));
             CandidateMultiInstanceIT.waitFor(dir.resolve(old?"doneB":"doneA"));
             // 集合基数与元数据矛盾时，两个实例都必须拒绝命中现存候选。

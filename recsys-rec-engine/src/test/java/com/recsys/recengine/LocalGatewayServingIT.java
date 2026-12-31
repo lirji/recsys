@@ -92,6 +92,9 @@ class LocalGatewayServingIT {
                     FROM training_v1.published_rating WHERE user_id <= 20
                     """) > 0);
         }
+        if (Boolean.getBoolean("probe.delayed")) {
+            r.add("recsys.behavior.recent-click-scope", () -> "local48");
+        }
         r.add("spring.datasource.url", PG::getJdbcUrl);
         r.add("spring.datasource.username", PG::getUsername);
         r.add("spring.datasource.password", PG::getPassword);
@@ -181,12 +184,16 @@ class LocalGatewayServingIT {
                             // 点击 HTTP 已受理。首个请求不等消息发布，第二个请求有明确的 Kafka 积压证据。
                             long observed = System.nanoTime();
                             var immediate = observeRefresh(client, target, user, clicked.itemId(), "accepted");
+                            assertEquals(java.util.Set.of(clicked.itemId()), source.recentClicks(user).orElseThrow());
+                            assertTrue(source.recentClicks(users.getLast()).orElseThrow().isEmpty());
                             DeliveryOutboxProbe.verify(jdbc, clicked.exposureId());
                             live.verifyBacklog();
                             assertEquals(history, source.seenItems(user));
                             var queued = observeRefresh(client, target, user, clicked.itemId(), "queued");
                             live.verifyBacklog();
                             assertEquals(history, source.seenItems(user));
+                            // 主动去掉临时提示，恢复后的结果必须来自真正的 LIVE 投影。
+                            assertTrue(redis.delete(RedisKeys.recentClicks("local48", user)));
                             long resume = System.nanoTime();
                             live.startConsumer();
                             // 首次读到点击和 Kafka 提交位点是两个时刻，分别观察。
@@ -204,6 +211,7 @@ class LocalGatewayServingIT {
                         live.confirm(user, clicked.itemId(), clicked.exposureId(), history.size());
                         assertTrue(source.seenItems(user).contains(clicked.itemId()));
                     } : null);
+                    if (delayed) assertTrue(source.recentClicks(user).orElseThrow().isEmpty(), "重试不能延长提示");
                     if (kafka) live.verifyRetry(DeliveryOutboxProbe.verify(jdbc, clicked.exposureId()));
                     assertTrue(page.items().stream().noneMatch(item -> item.itemId() == clicked.itemId()));
                     // 两次同号提交只产生一条点击，且分桶必须由服务端按本次曝光归因。
@@ -246,7 +254,7 @@ class LocalGatewayServingIT {
         return json.readValue(http.body(), RecommendResponse.class);
     }
 
-    /** 排名可能因通道超时而变化，是否重复单独报告，不把未出现当成投影已完成。 */
+    /** 消费前两次刷新都不能重复点击物品，另行检查提示和副本，避免仅依赖排名变化。 */
     private RecommendResponse observeRefresh(HttpClient client, int target, long user, long item, String phase)
             throws Exception {
         long start = System.nanoTime();
@@ -254,6 +262,7 @@ class LocalGatewayServingIT {
         long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
         boolean repeated = page.items().stream().anyMatch(candidate -> candidate.itemId() == item);
         System.out.printf("GATEWAY_LAG phase=%s repeated=%s requestMs=%d%n", phase, repeated, elapsed);
+        assertFalse(repeated, phase);
         return page;
     }
 

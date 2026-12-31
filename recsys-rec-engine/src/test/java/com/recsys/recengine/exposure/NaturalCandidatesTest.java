@@ -29,13 +29,14 @@ class NaturalCandidatesTest {
     ExperimentService experiments=mock(ExperimentService.class);
     RerankRouter reranks=mock(RerankRouter.class);
     RecommendOrchestrator orchestrator;
+    final RecEngineProperties settings = new RecEngineProperties();
     ContentGateway content=mock(ContentGateway.class);
     SeenItemsFilter seen=mock(SeenItemsFilter.class);
     ShadowRankRunner shadow=mock(ShadowRankRunner.class);
     RecommendRequest request=new RecommendRequest(1,3,"feed");
     @BeforeEach void setup() {
         var trace=mock(TraceIds.class);when(trace.current()).thenReturn("trace");
-        orchestrator=new RecommendOrchestrator(recall,ranks,pre,shadow,content,cache,new RecEngineProperties(),
+        orchestrator=new RecommendOrchestrator(recall,ranks,pre,shadow,content,cache,settings,
                 experiments,reranks,exposures,mock(ColdStartDetector.class),seen,mock(QueryUnderstandingService.class),
                 mock(PersonalizationScorer.class),mock(RecScoreCalibrator.class),mock(FtrlScorer.class),mock(BanditScorer.class),mock(DynamicTuningService.class),trace,new SimpleMeterRegistry());
     }
@@ -62,6 +63,29 @@ class NaturalCandidatesTest {
         var none=new com.recsys.recengine.personal.PersonalRanking(prefs,ids->Set.of(2L));
         assertTrue(orchestrator.personalCandidates(request,"v1",none).response().items().isEmpty());
         verifyNoInteractions(cache,exposures,shadow);
+    }
+
+    /** 点击在缓存读取期间到达，旧页不得签发，更不能记作曝光。 */
+    @Test void clickDuringCacheReadRejectsStaleDelivery() {
+        when(seen.recentClicksEnabled()).thenReturn(true);
+        when(seen.recentClicks(1)).thenReturn(Optional.of(Set.<Long>of())).thenReturn(Optional.of(Set.of(1L)));
+        var items = List.of(new RecommendItem(1,.5,List.of("HOT"),"reason"));
+        when(cache.get(new RecCache.Scope(1,"feed",3,null))).thenReturn(new RecCache.CacheEntry(items,"rank:original"));
+        var failure = assertThrows(com.recsys.platform.web.PublicHttpException.class,
+                () -> orchestrator.recommend(request));
+        assertEquals(503, failure.getStatusCode().value());
+        verifyNoInteractions(exposures, recall);
+    }
+
+    /** 开启严格模式后，提示读取故障不可解释为没有近期点击。 */
+    @Test void unavailableRecentClicksRejectStrictRequestBeforeCacheRead() {
+        settings.getCache().setStrictFreshness(true);
+        when(seen.recentClicksEnabled()).thenReturn(true);
+        when(seen.recentClicks(1)).thenReturn(Optional.empty());
+        var failure = assertThrows(com.recsys.platform.web.PublicHttpException.class,
+                () -> orchestrator.recommend(request));
+        assertEquals(503, failure.getStatusCode().value());
+        verifyNoInteractions(cache, exposures, recall);
     }
 
     @Test void cachedCandidatesDropOldExposureIdentityWithoutLegacySideEffects() {

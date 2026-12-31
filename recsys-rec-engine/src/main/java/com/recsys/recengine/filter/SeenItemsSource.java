@@ -17,6 +17,14 @@ public interface SeenItemsSource {
     /** 该用户正反馈(CLICK/LIKE/PLAY/RATING)过的物品 id 集合;失败返回空集(fail-open,不过滤)。 */
     Set<Long> seenItems(long userId);
 
+    /** 关闭时不改变已有反馈检查及缓存路径。 */
+    default boolean recentClicksEnabled() { return false; }
+
+    /** 直读库和未开启提示的副本沿用原路径。读取失败与没有点击分开处理。 */
+    default java.util.Optional<Set<Long>> recentClicks(long userId) {
+        return java.util.Optional.of(Set.of());
+    }
+
     /** 只查询有限候选。empty 表示结果未知，不能作为交集为空的证据。 */
     default java.util.Optional<Boolean> intersects(long userId,java.util.List<Long> candidates) {
         return snapshot(userId).map(seen->candidates.stream().anyMatch(seen::contains));

@@ -40,6 +40,9 @@ final class GatewayFeedbackHost implements AutoCloseable {
             builder.command().addAll(List.of("--recsys.behavior.events.capture-enabled=true",
                     "--recsys.behavior.events.relay-enabled=true", "--recsys.behavior.events.topic=" + live.liveTopic()));
         }
+        if (Boolean.getBoolean("probe.delayed")) {
+            builder.command().add("--recsys.behavior.recent-click-scope=local48");
+        }
         service = builder.directory(directory.toFile()).redirectErrorStream(true).redirectOutput(log.toFile()).start();
         try {
             var started = Pattern.compile("Tomcat started on port (\\d+)");

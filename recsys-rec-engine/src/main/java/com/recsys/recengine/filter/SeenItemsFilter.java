@@ -30,6 +30,14 @@ public class SeenItemsFilter {
         return source.intersects(userId,candidates);
     }
 
+    /** 关闭时不改变已有反馈检查及缓存路径。 */
+    public boolean recentClicksEnabled() { return source.recentClicksEnabled(); }
+
+    /** 只供普通推荐短时去重，不混入正式已看版本和训练数据。 */
+    public java.util.Optional<Set<Long>> recentClicks(long userId) {
+        return source.recentClicks(userId);
+    }
+
     /** 仅权威或原子副本可以提供本代。 */
     public java.util.Optional<SeenGeneration> generation(long userId) { return source.generation(userId); }
 

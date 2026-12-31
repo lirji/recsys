@@ -7,6 +7,12 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Component;
 
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
+
+import java.util.List;
+import java.util.Optional;
 import java.util.HashSet;
 import java.util.Set;
 
@@ -26,9 +32,50 @@ public class ReplicaSeenItemsSource implements SeenItemsSource {
 
     private final StringRedisTemplate redis;
 
-    /** 仅读取engine自有投影，不跨owner补查历史。 */
+    private final String recentScope;
+    // 读写使用相同的 Redis 时钟。持续有新点击时也按成员时间淘汰，单次返回有界。
+    private static final DefaultRedisScript<String> RECENT = new DefaultRedisScript<>("""
+            local t=redis.call('TIME')
+            local cutoff=t[1]*1000+math.floor(t[2]/1000)-tonumber(ARGV[1])
+            local items=redis.call('ZREVRANGEBYSCORE',KEYS[1],'+inf','('..cutoff,'LIMIT',0,ARGV[2])
+            return table.concat(items,',')
+            """, String.class);
+
+    /** 保留原来的纯副本构造方式。 */
     public ReplicaSeenItemsSource(StringRedisTemplate redis) {
+        this(redis, "");
+    }
+
+    /** 仅显式配置范围时读取行为服务提交后的提示。 */
+    @Autowired
+    public ReplicaSeenItemsSource(StringRedisTemplate redis,
+            @Value("${recsys.behavior.recent-click-scope:}") String recentScope) {
         this.redis = redis;
+        if (!recentScope.isEmpty()) RedisKeys.requireRecentClickScope(recentScope);
+        this.recentScope = recentScope;
+    }
+
+    /** 关闭时不改变已有反馈检查及缓存路径。 */
+    @Override public boolean recentClicksEnabled() { return !recentScope.isEmpty(); }
+
+    /** 提示集合单独读取，避免将尚未消费的点击误报为正式投影。 */
+    @Override public Optional<Set<Long>> recentClicks(long userId) {
+        if (recentScope.isEmpty()) return Optional.of(Set.of());
+        try {
+            String result = redis.execute(RECENT, List.of(RedisKeys.recentClicks(recentScope, userId)),
+                    Long.toString(RedisKeys.RECENT_CLICK_TTL_MS), Integer.toString(RedisKeys.RECENT_CLICK_LIMIT));
+            if (result == null) return Optional.empty();
+            if (result.isEmpty()) return Optional.of(Set.of());
+            var ids = new HashSet<Long>();
+            for (String value : result.split(",", -1)) {
+                long id = Long.parseLong(value);
+                if (id < 1 || !Long.toString(id).equals(value)) return Optional.empty();
+                ids.add(id);
+            }
+            return Optional.of(Set.copyOf(ids));
+        } catch (RuntimeException unavailable) {
+            return Optional.empty();
+        }
     }
 
     /** 失败沿原fail-open；结果不携带历史完整性承诺。 */
