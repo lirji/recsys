@@ -1,5 +1,6 @@
 package com.recsys.offline;
 
+import com.recsys.common.constant.RedisKeys;
 import com.recsys.common.error.ErrorCode;
 import com.recsys.common.error.PublicErrorException;
 import com.recsys.offline.persistence.mapper.dataset.DatasetMapper.Sample;
@@ -8,6 +9,9 @@ import com.recsys.offline.persistence.mapper.jobs.FeatureGenerationMapper.Revisi
 
 import java.security.MessageDigest;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.stream.Stream;
 import java.util.HexFormat;
 import java.util.Map;
 
@@ -16,6 +20,8 @@ final class FeatureRevisions {
     private final Map<Long, Long> users = new HashMap<>();
     private final Map<Long, Long> items = new HashMap<>();
     private final Map<Integer, Revision> corrections = new HashMap<>();
+    private final Set<Long> affectedUsers = new HashSet<>();
+    private final Set<Long> affectedItems = new HashSet<>();
     private int inspected;
 
     /** 原有独立构建不引用运行账，保持原评分口径。 */
@@ -67,11 +73,23 @@ final class FeatureRevisions {
         var correction = corrections.remove(row.rowNo());
         check(correction == null || correction.eventMs() == event);
         if (event <= users.getOrDefault(row.userId(), -1L) || event <= items.getOrDefault(row.itemId(), -1L)) {
+            // 一次删除可能同时清空另一侧的全部评分，复验范围必须包含双方。
+            affectedUsers.add(row.userId());
+            affectedItems.add(row.itemId());
             return null;
         }
         if (correction == null) return row;
         return new Sample(row.rowNo(), row.userId(), row.itemId(), correction.halfStars() / 2.0,
                 row.category(), row.eventSeconds());
+    }
+
+    /** 直接删除请求即便没有匹配行也要核验。截点内仍有贡献的实体由常规逐字段对照覆盖。 */
+    Stream<String> absentKeys(DatasetFeaturesJob.Data data) {
+        return Stream.concat(
+                Stream.concat(users.keySet().stream(), affectedUsers.stream()).distinct()
+                        .filter(id -> !data.users().containsKey(id)).map(RedisKeys::userFeature),
+                Stream.concat(items.keySet().stream(), affectedItems.stream()).distinct()
+                        .filter(id -> !data.items().containsKey(id)).map(RedisKeys::itemFeature));
     }
 
     /** 对照过滤前的行数，缺失的订正目标不可静默丢弃。 */

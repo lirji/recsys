@@ -53,6 +53,10 @@ class FeatureRevisionsTest {
         assertFalse(result.items().containsKey(7L));
         assertEquals(4.0, result.hot().get(8L));
         assertFalse(result.hot().containsKey(7L));
+        var absent = source.absentKeys(result).toList();
+        assertEquals(2000, absent.size());
+        assertFalse(absent.contains(com.recsys.common.constant.RedisKeys.userFeature(1)));
+        assertTrue(absent.contains(com.recsys.common.constant.RedisKeys.itemFeature(7)));
         verify(mapper).samples(DATA, 2, 2001, 2000);
     }
 }

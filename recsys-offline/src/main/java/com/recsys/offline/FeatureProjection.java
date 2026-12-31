@@ -74,7 +74,7 @@ final class FeatureProjection {
         });
         require(entry != null);
         var release = new FeatureRelease(spec.scope(), entry.generation());
-        var sealed = reader.execute(() -> materialize(config, release, plan, data, candidate.equals(entry.generation())));
+        var sealed = reader.execute(() -> materialize(config, release, plan, data, revisions, candidate.equals(entry.generation())));
         if (sealed == null) {
             // 未封存前不得接管同一代。超时仅放弃原代，重新领取必须使用新 UUID。
             if ("BUILDING".equals(entry.state())) {
@@ -99,7 +99,7 @@ final class FeatureProjection {
 
     /** 独占连接的生命周期跟随计算线程，超时返回不能提前释放仍在使用的资源。 */
     private static Sealed materialize(RedisStandaloneConfiguration config, FeatureRelease release,
-                                      DatasetBuildPlan plan, DatasetFeaturesJob.Data data, boolean fresh) throws Exception {
+                                      DatasetBuildPlan plan, DatasetFeaturesJob.Data data, FeatureRevisions revisions, boolean fresh) throws Exception {
         var factory = new LettuceConnectionFactory(config);
         try {
             factory.afterPropertiesSet();
@@ -111,6 +111,7 @@ final class FeatureProjection {
             String manifest = redis.opsForValue().get(release.manifest());
             if (manifest == null) return null;
             publisher.verify(release, plan.datasetId(), plan.cutoff(), data);
+            publisher.verifyAbsences(release, revisions.absentKeys(data));
             Long expires = redis.execute(new DefaultRedisScript<>("""
                     if redis.call('GET',KEYS[1]) ~= ARGV[1] then return -1 end
                     return redis.call('EXPIRETIME',KEYS[1])

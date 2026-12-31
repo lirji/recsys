@@ -1374,6 +1374,33 @@ class DatasetBuildPostgresTest {
         }
     }
 
+    @Test void revisionReplayRejectsDeletedItemAndOrphanUserKeys() throws Exception {
+        projectionPlan(null);
+        authorizeProjection();
+        // 物品 3 的删除同时移除用户 1 的最后一次评分，用户 2 仍保留对物品 7 的评分。
+        ledger.execute("INSERT INTO feature_source_v1.revision VALUES ('local',1,'ITEM',3,1950000,1950000,NULL,NULL)");
+        // 超过一页无匹配的删除请求也必须覆盖，避免漏查尾页。
+        ledger.execute("INSERT INTO feature_source_v1.revision SELECT 'local',i,'USER',100+i,1950000,1950000,NULL,NULL FROM generate_series(2,140) i");
+        ledger.execute("UPDATE jobs_v1.feature_source_head SET delete_watermark=140");
+        try (var redis = projectionRedis()) {
+            invoke("PIPELINE_REGISTER_RUN");
+            var generation = ledger.queryForObject("SELECT generation::text FROM jobs_v1.feature_generation WHERE state='BACKFILLED'", String.class);
+            String prefix = "rec:local:" + generation + ":";
+            int attempt = 30;
+            for (String deleted : java.util.List.of(RedisKeys.itemFeature(3), RedisKeys.userFeature(1), RedisKeys.userFeature(240))) {
+                String key = prefix + deleted;
+                assertEquals("1", redis.execInContainer("redis-cli", "hset", key, "stale", "1").getStdout().trim());
+                String trigger = "xxl/1/" + attempt++;
+                assertThrows(PublicErrorException.class, () -> job.scheduled(plan, trigger));
+                // 复验只读，不擅自清理损坏的版本，也不能切换线上指针。
+                assertEquals("1", redis.execInContainer("redis-cli", "del", key).getStdout().trim());
+                job.scheduled(plan, "xxl/1/" + attempt++);
+            }
+            assertEquals("0", redis.execInContainer("redis-cli", "exists", "rec:local:active").getStdout().trim());
+            assertEquals(1, number("SELECT count(*) FROM jobs_v1.feature_generation"));
+        }
+    }
+
     @Test void revisionGapsMutationsAndWrongTargetsFailClosed() throws Exception {
         projectionPlan(null);
         authorizeProjection();

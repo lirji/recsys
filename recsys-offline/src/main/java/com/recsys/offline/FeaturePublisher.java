@@ -120,6 +120,18 @@ final class FeaturePublisher {
         require(manifest.equals(redis.opsForValue().get(release.manifest())));
     }
 
+    /** 只读分批核验删除涉及的固定代键，不扫描整库，也不修改残留数据或有效期。 */
+    void verifyAbsences(FeatureRelease release, java.util.stream.Stream<String> suffixes) throws InterruptedException {
+        var keys = suffixes.iterator();
+        var page = new ArrayList<String>(PAGE);
+        while (keys.hasNext()) {
+            if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+            page.clear();
+            while (page.size() < PAGE && keys.hasNext()) page.add(release.prefix() + keys.next());
+            require(Long.valueOf(0).equals(redis.countExistingKeys(page)));
+        }
+    }
+
     private String process(FeatureRelease release, String dataset, long cutoff, DatasetFeaturesJob.Data data,
                            boolean build) throws Exception {
         var hash = MessageDigest.getInstance("SHA-256");
