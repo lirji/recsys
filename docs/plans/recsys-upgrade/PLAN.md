@@ -23,6 +23,11 @@
 - **召回时限**　`1e76dda0` 的 RecallCohortIT 在宽松对照前先执行默认时限，再按人比对四路来源和候选。单路及总时限均为 150 ms，预取 40 ms。两轮串行均完整返回 67 人的 29,465 对候选，零超时、零漂移。首轮 P95/P99 为 70.384/99.325 ms，追加 `-Dprobe.requireFull=true` 复测为 52.644/64.464 ms。MIND 1 次、LightGCN 16 次空集均与对照一致。尚缺并发、真实网关及最终曝光验收。
 - **广告主隔离**　`1bccf545` 通过 `python3 -B scripts/check_local_authz.py --suite console`。12 次 MockMvc 请求经签名过滤器、远程授权服务与隔离 SpiceDB 核验主体、范围、账户归属和资金动作。撤权及授权服务中断时均未调用账本替身。未修改权限策略，真实 Casdoor 会话与账本仍需另验。
 
+**2026-12-31 索引构建与公开目录模型验证**
+
+- **32**　`8d4ee7b0` 为[冻结构建](QUALITY.md#dataset-check)接入 SWING、HOT 与 IDF，累计 9/13 个预置节点。用 `-Ddataset.index.real=true -Ddataset.check.path="$PROJECT/recsys-offline/data/ml-latest-small"` 运行 DatasetBuildPostgresTest。SWING 6,191 行中 3,629 行有候选，共 161,159 条关系。HOT 6,298 行，总分 211,806.5。IDF 9,742 份文档、8,397 个词干、11,766 个兼容查询词。146 个检查点共 132,810 行，与串行结果逐项一致。第二轮启用真实 CF、索引和本机 BGE，55 项通过、零跳过。共享库未迁移。剩余 FEATURES、SAMPLES、SAMPLES_MT、QUALITY，优先验证按事件时间构建特征，避免使用未来信息。
+- **模型接入**　`25ec504f` 增加[公开目录离线重排](QUALITY.md#catalog-openai)。协议和入口回归分别 6 项、13 项通过。两个独立 CLI 进程从真实 SWING 各取 50 个候选，使用 768 维 text-embedding-3-large 筛至 20 个，GPT-5.4 返回完整排列。物品 1 的首位为 3114，向量和重排分别耗时 2,200 和 3,531 毫秒。物品 318 的首位为 3147，分别耗时 2,601 和 1,482 毫秒。仅验证目录级可用性，两条样本不能代表相关性提升。未替换线上模型、上传用户查询或评分。
+
 **2026-12-31 协同过滤与长分片保护**
 
 - **32**　`94ecc588` 接入[协同过滤构建](QUALITY.md#dataset-check)，累计 6/13 个预置节点。用 `-Ddataset.cf.real=true -Ddataset.check.path="$PROJECT/recsys-offline/data/ml-latest-small"` 运行 DatasetBuildPostgresTest，覆盖 6,191 个物品和 609 名用户。物品候选 305,084 条、用户候选 30,450 条，逐项与冻结特征作业比对，并按独立公式复算两组得分。26 个来源片、49 个物品片、5 个用户片，共 117,378 行。按目标合并全部来源，不提前截断。

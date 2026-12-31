@@ -409,13 +409,13 @@ RELEASE_AUDIT 的 schemaVersion=1 兼容原文件和运行键。版本 2 追加 
 
 <a id="dataset-check"></a>
 
-**已实现的范围**　`dataset-build` 的第 1 版计划 `DATASET_CHECK` 依次执行目录和评分核验。第 2 版计划 `VECTOR_BUILD` 先执行同样的核验，再运行 `ITEM_VECTOR` 和 `USER_VECTOR`。第 3 版计划 `CF_BUILD` 在来源核验后运行 `ITEM_CF` 和 `USER_CF`。三版都要求已导入的 MovieLens small 版本，不清空训练数据，不更新线上指针。下文四套完整构建模板仍待接入。
+**已实现的范围**　`dataset-build` 的第 1 版计划 `DATASET_CHECK` 依次执行目录和评分核验。第 2 版计划 `VECTOR_BUILD` 先执行同样的核验，再运行 `ITEM_VECTOR` 和 `USER_VECTOR`。第 3 版计划 `CF_BUILD` 在来源核验后运行 `ITEM_CF` 和 `USER_CF`。第 4 版计划 `INDEX_BUILD` 在来源核验后构建 SWING、HOT 和 IDF。四版都要求已导入的 MovieLens small 版本，不清空训练数据，不更新线上指针。下文四套完整构建模板仍待接入。
 
-**隔离执行**　训练库已有 `training_v1` 发布版本。设置只读 `DATASET_JDBC_URL`、`DATASET_DB_USER`、`DATASET_DB_PASSWORD` 与已挂载的原始文件目录 `MOVIELENS_PATH`。独立运行库按顺序应用 `db/jobs/V001` 至 `V006__cf_build.sql`，设置 `JOBS_JDBC_URL`、`JOBS_DB_USER`、`JOBS_DB_PASSWORD`。继续使用原有 `JOBS_SCOPE`、`JOBS_PLAN_DIR` 与受控文件签入方式。只从绝对目录读取 `<pin>.json`，pin 是已核准的完整文件 SHA-256。计划必须恰好包含以下字段。
+**隔离执行**　训练库已有 `training_v1` 发布版本。设置只读 `DATASET_JDBC_URL`、`DATASET_DB_USER`、`DATASET_DB_PASSWORD` 与已挂载的原始文件目录 `MOVIELENS_PATH`。独立运行库按顺序应用 `db/jobs/V001` 至 `V007__index_build.sql`，设置 `JOBS_JDBC_URL`、`JOBS_DB_USER`、`JOBS_DB_PASSWORD`。继续使用原有 `JOBS_SCOPE`、`JOBS_PLAN_DIR` 与受控文件签入方式。只从绝对目录读取 `<pin>.json`，pin 是已核准的完整文件 SHA-256。计划必须恰好包含以下字段。
 
 |字段|含义|
 |---|---|
-|schemaVersion、pipeline|整数 1 和 DATASET_CHECK、整数 2 和 VECTOR_BUILD、整数 3 和 CF_BUILD，严格配对|
+|schemaVersion、pipeline|整数 1 和 DATASET_CHECK、整数 2 和 VECTOR_BUILD、整数 3 和 CF_BUILD、整数 4 和 INDEX_BUILD，严格配对|
 |vectorVersion|第 2 版必填，其他版本禁止出现。用 VectorRevision.of 绑定 scope、datasetId、cutoff 和本机模型，取 64 位小写十六进制版本|
 |scope、datasetId|运行范围与已发布数据集的 64 位小写十六进制摘要|
 |businessWindow、cutoff、revision|窗口、原导入截点均为 Unix 秒，窗口不早于截点，修订号为正整数|
@@ -436,6 +436,18 @@ java -jar "$OFFLINE_JAR" --job=dataset-build --action=RUN --plan-sha256="$pin"
 
 **共现归并**　两个入口共用 `DatasetIndexes.CfGraph`。MovieLens small 的正反邻接表能放入内存，按目标逐行读取所有来源的贡献，避免额外保存全量共现对。ItemCF 按用户历史长度降权，UserCF 按物品受众数降权并跳过超过 1,000 人的物品。合计完整分子和支持度后才做归一和前 50 名裁剪，同分取较小编号。UserCF 按邻居编号顺序累加最相似的 50 名用户贡献，再取目标历史之外的前 50 个物品。接管重建邻接表，核对已提交片后只计算未提交的目标片。更大数据集仍需验证内存上限和外部归并。
 
+**第 4 版运行条件**　预建 `JOBS_INDEX_DIR`，使用真实绝对路径、仅运行账户可读写且支持硬链接的本地目录。只读训练连接须支持 PostgreSQL 内置 `pg_catalog.english`。登记、领取和恢复使用同一份已核准的计划文件，字段与第 1 版相同，仅替换版本和管线名。每个文件以 `<计划摘要>-<步骤>-<片号>-<文件摘要>.idx` 命名，上限 8 MiB，包含物品标识、候选或词条。恢复时挂载同一目录，保留原片。文件不写入在线缓存。清单行数包括来源行、SWING 目标行、热榜物品数、文档数及一份 IDF 快照。
+
+- **SWING**　复用最近 500 个正反馈物品的历史。每个用户对只计算一次完整交集，交集大小在 2 至 200 之间时，每个物品对累计 `1/(1+交集大小)`。每个物品取前 50 名，每 128 个物品一片，保留空行。某次尝试首次需要计算缺片时才建立交集倒排表。单次构建最多保留 400 万个交集物品引用，超过时中止。扩大数据规模前需验证内存和外部归并方案。
+- **HOT**　按现有冻结特征的全量口径，累计截止时间内所有正反馈权重，无额外时间衰减和 500 条裁剪。先按得分降序、物品号升序全局排序，再按名次每 128 条一片。其他窗口和衰减策略仍待单独验收。
+- **IDF**　按物品号每 512 份文档一片。中间步骤 `IDF_DOC` 对标题与首个类别分词，同一文档每个词干只计一次，停用词文档也计入分母。全局归并后按原规则保留六位小数。预检和登记会查询整批语料的词典结果。登记将各片文档频次和词干映射的有序摘要绑定到输入身份。领取前重算，接管与终态前复核已提交片。发现变化后核对词典配置，按审批流程使用新修订，不混合两次统计。中间步骤不另计预置节点。
+
+<a id="catalog-openai"></a>
+
+**OpenAI 公开目录评估**　单独运行 `java -jar "$OFFLINE_JAR" --job=catalog-openai --item-id=1`。通过进程环境提供 `OPENAI_API_KEY` 和 `MOVIELENS_PATH`。仅接受项目已固定摘要的 MovieLens small 文件和截点 1537799250。运行会产生 API 用量，不加入自动调度。更换输入文件、任意文本、多作业或额外参数都会在外呼前被拒绝。
+
+本地计算所选物品的 SWING 候选，最多 50 个。将参考电影和候选的公开片名、类别一次性提交给 [OpenAI Embeddings](https://developers.openai.com/api/docs/guides/embeddings)，用 `text-embedding-3-large` 生成 768 维单位向量。取余弦相似度前 20 名，调用 GPT-5.4 的 [Responses 结构化输出](https://developers.openai.com/api/docs/guides/structured-outputs)，设置 `store=false`，返回候选位置的完整排列。缺项、重复、越界、拒答或模型不符则终止。日志记录本地物品号、排序及两阶段耗时。每次执行重新计算，不覆盖已有 BGE 或线上重排配置。未接收个人查询，不外发评分、用户编号或向量数据库内容。该入口用于核对离线链路，不能据此推断线上收益或时延达标。
+
 **长分片保护**　冻结构建每次领取独占一名计算线程。调度线程每等待 60 秒在独立短事务中按持有者、尝试序号、运行状态和未过期条件续租，租期 180 秒。计算单片、复核单片和最终回读分别限时 10 分钟。超时或续租失败时中断计算并放弃结果，退出最多等待 1 秒。即使计算线程暂未退出也不能提交检查点。取消不保证原生推理立即停止。旧巡检仍用原执行方式。
 
 **边界与取舍。** [DagJob.DEPS 和 PIPELINES](../../../recsys-offline/src/main/java/com/recsys/offline/DagJob.java) 的四条预置管线共涉及 13 个节点。第一轮逐一转换这些节点，保留其他作业的显式处置清单。现有 [JobRunService.Work](../../../recsys-offline/src/main/java/com/recsys/offline/JobRunService.java) 已提供计算、分区摘要和同库发布。直接包一层 `OfflineJob.run` 仍可能先清表或覆盖 Redis，租约失效也无法撤回。选用冻结输入、分区不可变输出和运行库内单点发布。
@@ -450,8 +462,8 @@ java -jar "$OFFLINE_JAR" --job=dataset-build --action=RUN --plan-sha256="$pin"
 |user-embedding|USER_VECTOR（行为、物品向量、25），整用户分区|只读正权重历史，校验向量范数和缺失用户数|
 |item-cf|ITEM_CF（行为），按物品分片，逐行合并各用户的共现贡献|跨片先合计分子与支持度，再排序取 TopN，禁止先截断各片|
 |user-cf|USER_CF（行为），按用户分片，逐行合并各物品的用户对贡献|同分固定顺序，校验无自邻居或重复邻居|
-|swing|SWING（行为），整用户对只归一个分区，归并至物品|共享集合基于完整历史，合计权重后截断，与串行真值比对|
-|hot|HOT（行为），按时窗、物品累计后归并|冻结参考时间和衰减，核总量及同分次序|
+|swing|SWING（行为），按完整用户对计算交集，按物品分片归并|共享集合基于完整历史，合计权重后截断，与串行真值比对|
+|hot|HOT（行为），按截点和物品累计后全局排序|核对全量总分及同分次序，其他窗口和衰减策略另验|
 |idf|IDF（目录、词典版），按文档分区|文档内词去重，汇总文档频次与全局文档总数后再取对数|
 |build-features|FEATURES（行为、目录、25），按实体及时间块输出|同刻无穿越、五/八维分开，按 47 生成待验代，不改在线指针|
 |gen-samples|SAMPLES（FEATURES、25），按时间块输出 CSV 片|固定负采样种子、全局切分点及块起始状态，按时间合并并验清单|
@@ -463,7 +475,7 @@ java -jar "$OFFLINE_JAR" --job=dataset-build --action=RUN --plan-sha256="$pin"
 |分类|作业及迁移约束|
 |---|---|
 |已独立管理|`release-audit`、`release-worker` 沿用现有入口，`ad-simulation` 由广告侧命令和租约管理。`run-dag` 是旧编排入口，不作为子作业|
-|冻结数据依赖|`dataset-preflight`、`dataset-import`、`dataset-vectors`、`dataset-features`、`dataset-recall` 作为来源或新代生成适配器；`import-tower`、`import-r9-embeddings`、`import-semantic-id`、`title-dictionary`、`backfill-multimodal` 按制品摘要和 ID 块校验。只能挂载匹配的隔离代，禁止原地导入|
+|冻结数据依赖|`catalog-openai` 仅供公开目录手工评估，显式调用外部模型。`dataset-preflight`、`dataset-import`、`dataset-vectors`、`dataset-features`、`dataset-recall` 作为来源或新代生成适配器；`import-tower`、`import-r9-embeddings`、`import-semantic-id`、`title-dictionary`、`backfill-multimodal` 按制品摘要和 ID 块校验。只能挂载匹配的隔离代，禁止原地导入|
 |样本及模型|`gen-samples-impr`、`objective-samples`、`gen-ad-cvr-samples`、`gen-ad-uplift-samples`、`export-cvr-snapshot` 按授权快照、时间窗和分区留输出引用。`bandit-stats`、`cold-bandit-stats`、`train-ftrl`、`rec-calibrate`、`tune-fusion`、`eval` 按输入摘要、种子及模型版隔离，非可结合的迭代训练只允许从完整状态恢复或整步重算|
 |报表与广告|`ab-report`、`ab-evidence`、`verified-experiment`、`ad-report`、`ad-attribution`、`ad-calibrate`、`ad-delay`、`ad-explore-stats`、`ad-ocpc`、`ad-quality`、`lookalike` 以业务窗、来源和分片为输入，仅登记新报表或模型摘要。`publish-reports` 需独立批准及条件发布|
 |独立所有者保留|`sync-ad-event-log`、`sync-behavior-log`、`sync-item-catalog` 按原位点和目标投影去重，`billing-reconciliation` 按原账本对账。`seed-ads`、`sim-ad-events`、`sim-ad-uplift-data`、`sim-rec-events` 只准手工隔离造数。均不允许被预置依赖自动拉起|
@@ -500,7 +512,7 @@ java -jar "$OFFLINE_JAR" --job=dataset-build --action=RUN --plan-sha256="$pin"
 |CALIBRATION_SAFE / OBJECTIVES|37 预先约定的必需头中通过保留集检查的数量 / 必需头数|MIN 1，只阻断五目标。报告按头附 n、覆盖、ECE、Brier、AUC 或 MSE，缺段不可声称改善|
 |PSI、各路独有贡献|同分箱的基线与本期分布，或独有数 / 返回数|记录 PSI 原值与既有分级，独有贡献只观察。缺基线明确 UNKNOWN，不能用其他日期自动补齐|
 
-3. 将未归一化的标量、分箱和分组明细放入不可变扩展报告，追加 `db/jobs/V007__quality_detail.sql` 中 `quality_detail(run_id,metric,strategy,group_code,report_sha,sample_count,value,baseline,reason)`，主键前四列并外键指向 quality_metric。与比率不同的 PSI 用独立 `PSI_OBSERVED` 可选计数表示是否完成观测，绝不将大于 1 的 PSI 塞入分子分母。扩展报告及 `quality_report` 绑定同一计划与制品摘要，按运行号授权读取。表和列加注释，视图只公开聚合。`ReleaseQualityMapper.xml` 同事务写报告、指标、明细、更新当前头、追加告警和完成运行。
+3. 将未归一化的标量、分箱和分组明细放入不可变扩展报告，追加 `db/jobs/V009__quality_detail.sql` 中 `quality_detail(run_id,metric,strategy,group_code,report_sha,sample_count,value,baseline,reason)`，主键前四列并外键指向 quality_metric。与比率不同的 PSI 用独立 `PSI_OBSERVED` 可选计数表示是否完成观测，绝不将大于 1 的 PSI 塞入分子分母。扩展报告及 `quality_report` 绑定同一计划与制品摘要，按运行号授权读取。表和列加注释，视图只公开聚合。`ReleaseQualityMapper.xml` 同事务写报告、指标、明细、更新当前头、追加告警和完成运行。
 4. **判定次序。** 来源异常、计数非法、未来观测为 UNKNOWN，合法零分母 NO_DATA，已到有效期 STALE，其余为 PASSED 或 BREACHED。有效期取业务窗加 900 秒、来源截止、制品有效期和适用特征年龄期限的最小值。以数据库时钟判定，恰好到期即停。强制检查预期规则集合和报告数，ALL 必需项失败关闭基础资格，单策略失败只封该策略。新建待验版本不得借用旧版成功报告。晋级时重新核实策略适用、scope、目标、数据集、版本、摘要、时间和撤销状态。
 5. **告警和处理。** 同 `scope,target,metric,strategy` 按 `(business_window,revision)` 单调更新。相同次序不同摘要拒绝争用，旧报告只留历史。首次异常或到期写一条 OPEN，持续异常只更换证据，后续新鲜通过才写 RECOVER。运行重试和过期扫描共用唯一键。控制台只读展示原因、时间、关联运行和处理建议，不新增外部通知。缺片查 32，特征差异查 47，实际采用下降查 46 成员，校准退化查 37。
 
