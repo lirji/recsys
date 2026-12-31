@@ -93,7 +93,10 @@ def configs(args):
 def check_recall_bundle(service):
     """仅校验显式发布的只读召回目录，避免进程存活却因缺文件降级。"""
     env = service["environment"]
+    warmup = env.get("RECSYS_RECALL_BUNDLE_WARMUP", "false")
+    require(warmup in ("true", "false"), "召回预热开关必须是 true 或 false")
     if env.get("RECSYS_RECALL_BUNDLE_ENABLED") != "true":
+        require(warmup == "false", "召回预热需要启用发布包")
         return
     target = env.get("RECSYS_RECALL_BUNDLE_DIRECTORY")
     binds = [

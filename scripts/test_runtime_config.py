@@ -233,11 +233,20 @@ class DeploymentTest(unittest.TestCase):
                 check(self.services)
             bind["read_only"] = True
             check(self.services)
+            engine["environment"]["RECSYS_RECALL_BUNDLE_WARMUP"] = "true"
+            check(self.services)
             (root / "tiger.onnx").write_bytes(b"other")
             with self.assertRaisesRegex(Rejected, "摘要不符"):
                 check(self.services)
             (root / "tiger.onnx").unlink()
             with self.assertRaisesRegex(Rejected, "不可用"):
+                check(self.services)
+
+    def test_warmup_requires_bundle_and_explicit_boolean(self):
+        env = self.services["rec-engine"]["environment"]
+        for value in ("true", "yes", "1"):
+            env["RECSYS_RECALL_BUNDLE_WARMUP"] = value
+            with self.assertRaisesRegex(Rejected, "召回预热"):
                 check(self.services)
 
     def test_optional_environment(self):

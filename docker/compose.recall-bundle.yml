@@ -6,6 +6,7 @@ services:
       DERIVED_PG_USER: "${DERIVED_PG_USER:?missing read-only user}"
       DERIVED_PG_PASSWORD_FILE: /run/secrets/recsys-derived-password
       RECSYS_RECALL_BUNDLE_ENABLED: "true"
+      RECSYS_RECALL_BUNDLE_WARMUP: "${RECALL_BUNDLE_WARMUP:-false}"
       RECSYS_RECALL_BUNDLE_DIRECTORY: /opt/recsys/recall
       RECSYS_RECALL_BUNDLE_SHA256: "${RECALL_BUNDLE_SHA256:?missing recall digest}"
     volumes:
