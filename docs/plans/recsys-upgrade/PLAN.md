@@ -16,6 +16,13 @@
 
 **2026-12-31 并行增量**　[特征绑定、向量完整性与逐路对照](SERVING.md#serving-1231)覆盖 01～05、28 的部分验收。隔离环境已核对双实例精排、BGE 发布集合和四路独有候选。当前应用 Redis 缺少对应特征代，尚未切换。下一步按目标授权范围准备正式特征版本和模型包，复核成员准入及真实时限下的全链路结果。
 
+**2026-12-31 隔离复验**　下列结果仅覆盖各自验证范围，保留原专项状态。
+
+- **特征与容器**　`620fc9ed` 修复短期索引尚未到期便通过核验的问题。发布指针切换前原子检查所有数据键，复核旧代只读、不延长有效期。用 `DatasetFeaturesPostgresTest` 验证切换前缩短有效期时保留原指针、清单永久有效时拒绝、旧代仍可核对。运行 `scripts/check_local_serving.py --project <数据所在项目>` 时重建 cf-idf 全量索引，并在逐键复核后核对五条 ONNX 分数。
+- **Docker**　`37b19d16`、`3b313ca4` 修复严格文件权限下 appuser 不能读取 JAR 和入口丢失 `--job` 两个故障。用项目 Dockerfile 的 prebuilt 阶段构建引擎及离线镜像，输入 JAR 权限为 0600。引擎只读探针 READY。离线容器用独占网络、PostgreSQL 和 Redis 实跑 dataset-preflight、dataset-import、dataset-features 及 verify-release。100,836 条评分生成的 v3 清单与[已有结果](SERVING.md#published-indexes)逐字节一致。未发布到共享环境，回退可保留旧镜像及仍有效的旧代。
+- **召回时限**　`1e76dda0` 的 RecallCohortIT 在宽松对照前先执行默认时限，再按人比对四路来源和候选。单路及总时限均为 150 ms，预取 40 ms。两轮串行均完整返回 67 人的 29,465 对候选，零超时、零漂移。首轮 P95/P99 为 70.384/99.325 ms，追加 `-Dprobe.requireFull=true` 复测为 52.644/64.464 ms。MIND 1 次、LightGCN 16 次空集均与对照一致。尚缺并发、真实网关及最终曝光验收。
+- **广告主隔离**　`1bccf545` 通过 `python3 -B scripts/check_local_authz.py --suite console`。12 次 MockMvc 请求经签名过滤器、远程授权服务与隔离 SpiceDB 核验主体、范围、账户归属和资金动作。撤权及授权服务中断时均未调用账本替身。未修改权限策略，真实 Casdoor 会话与账本仍需另验。
+
 <a id="batch-1"></a>
 
 ## 第一批 · 12 项剩余工作实施入口
