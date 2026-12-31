@@ -72,3 +72,14 @@ scripts/dev-local.sh infra-stop  # 只停 recsys 基础设施，保留数据卷
 2. 为在线读取单设账号，只授予目标库连接、相应 schema 使用权和两张内容向量表、training_v1.recall_release 及五张 recall 索引表的 SELECT。密码使用独立的单行文件，确保容器内 UID 1001 可读。模型目录只放 manifest.json、三份 ONNX、四份 schema 和 mind_item_vocab.csv，禁止挂载训练原始数据。
 3. 在本机 scripts/dev-local.env 中配置 RECSYS_COMPOSE_OVERRIDE 指向本目录 compose.recall-bundle.yml 的绝对路径。设置 DERIVED_PG_DB、DERIVED_PG_USER、DERIVED_PG_PASSWORD_FILE、RECALL_BUNDLE_DIR、RECALL_BUNDLE_SHA256。两个文件系统路径均使用绝对路径，摘要须固定到已核对的发布记录。密码文件置于仓库外。切换前保留原配置和镜像。
 4. 先执行 `bash scripts/dev-local.sh check preflight`。确认镜像包含独立只读账号支持后，用 `bash scripts/dev-local.sh up --no-build --no-deps rec-engine` 切换，执行 `bash scripts/dev-local.sh check live`。检查引擎日志中三路模型加载成功，再对有正反馈历史的请求核对各通道实际返回。回退时恢复上一组配置、目录和镜像，重建推荐引擎并复验，保留原库与新库。
+
+<a id="openai-catalog"></a>
+
+## 公开电影向量与用户 360
+
+先完成[公开目录向量回填](../docs/plans/recsys-upgrade/QUALITY.md#catalog-openai-vectors)。本地覆盖文件 `compose.openai-vectors.yml` 复用现有召回包挂载和只读账号。引擎只加载发布版本和已算好的用户画像，保留双塔、MIND、图与 TIGER 召回。它不持有 OpenAI 密钥，文本查询不会触发外部编码。需要本地自由文本语义检索时，使用单独的 BGE 编码空间和对应索引。
+
+1. 在独立派生库应用 `V004__vector_status.sql`。向现有派生读账号授予 training_v1 下 vector_release、item_vector_v2、user_vector_v2 的 SELECT。为控制台创建单独的只读登录账号，只授予该库 CONNECT、vector_status_v1 的 USAGE 和函数 `vector_status_v1.has_profile(text,bigint)` 的 EXECUTE。验证其无权读取评分和向量表。
+2. 保留原召回包参数。在本机忽略的 `scripts/dev-local.env` 设置 `RECSYS_COMPOSE_OVERRIDE` 指向上述覆盖文件绝对路径。设置 `VECTOR_SCOPE` 与召回包 scope 相同，`VECTOR_VERSION` 为已发布向量摘要。设置 `VECTOR_STATUS_USER` 与 `VECTOR_STATUS_PASSWORD_FILE`，密码文件置于仓库外受限目录并允许容器用户只读。
+3. 重新创建 rec-engine 与 console-api，执行 `bash scripts/dev-local.sh check live`。用户 360 只读取当前固定版本的存在性，未发布或读取失败显示未知。MovieLens 用户 1 有画像，442 无画像。样本编号不能代表其他业务身份。
+4. 回退时恢复原 `compose.recall-bundle.yml` 与原镜像，重建这两个服务，再核验健康状态。保留向量库，停用专用账号前先确认无使用者。

@@ -10,6 +10,24 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class PublishedSearchTest {
+    @Test void catalogOnlyUsesProfilesAndRejectsOtherSpaces() {
+        var sql = mock(PublishedVectorMapper.class);
+        var revision = VectorRevision.publicMovies("local48");
+        when(sql.ready(revision)).thenReturn(true);
+        when(sql.hasProfile(revision, 7)).thenReturn(1);
+        var index = new PublishedVectorIndex(sql, null, revision.scope(), revision.dataset(),
+                revision.cutoffSeconds(), revision.version());
+        assertEquals(1, index.hasProfile(7));
+        assertTrue(index.byQuery("private", 2).isEmpty());
+        assertThrows(IllegalStateException.class, () -> index.byLocalQuery("private", 2,
+                revision.scope(), revision.dataset(), 0));
+        verify(sql, never()).byQuery(any(), any(), anyInt());
+        assertThrows(IllegalStateException.class, () -> new PublishedVectorIndex(sql, null,
+                revision.scope(), "a".repeat(64), revision.cutoffSeconds(), revision.version()));
+        assertThrows(IllegalStateException.class, () -> new PublishedVectorIndex(sql, null,
+                revision.scope(), revision.dataset(), revision.cutoffSeconds(), "b".repeat(64)));
+    }
+
     @Test void neverPassPersonalTextToOtherSpaceOrRemoteClient() {
         var client=mock(EmbeddingClient.class);
         var sql=mock(PublishedVectorMapper.class);

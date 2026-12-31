@@ -1,0 +1,28 @@
+# 仅消费已发布的公开目录向量。复用召回挂载和读账号，服务容器不接收 OpenAI 凭据。
+services:
+  rec-engine:
+    extends:
+      file: compose.recall-bundle.yml
+      service: rec-engine
+    environment:
+      RECSYS_VECTORS_ENABLED: "true"
+      RECSYS_VECTORS_SCOPE: "${VECTOR_SCOPE:?missing vector scope}"
+      RECSYS_VECTORS_DATASET: "30475b0983e793953d9cc179b3d1898509f5d43bea59a42acb01e19963810bf8"
+      RECSYS_VECTORS_CUTOFF_SECONDS: "1537799250"
+      RECSYS_VECTORS_VERSION: "${VECTOR_VERSION:?missing published version}"
+      EMBEDDING_PROVIDER: none
+  console-api:
+    environment:
+      RECSYS_CONSOLE_VECTORS_ENABLED: "true"
+      RECSYS_VECTORS_VERSION: "${VECTOR_VERSION:?missing published version}"
+      VECTOR_STATUS_JDBC_URL: "jdbc:postgresql://recsys-postgres:5432/${DERIVED_PG_DB:?missing published database}"
+      VECTOR_STATUS_USER: "${VECTOR_STATUS_USER:?missing status user}"
+      VECTOR_STATUS_PASSWORD_FILE: /run/secrets/recsys-vector-status
+    secrets:
+      - recsys-vector-status
+
+secrets:
+  recsys-derived-password:
+    file: "${DERIVED_PG_PASSWORD_FILE:?missing reader password file}"
+  recsys-vector-status:
+    file: "${VECTOR_STATUS_PASSWORD_FILE:?missing status password file}"

@@ -13,6 +13,19 @@ import static org.mockito.Mockito.*;
 
 /** 游标中途失败与可选依赖缺失属于未知，不能因已有部分结果而声称读取完成。 */
 class UserProfileFailureTest {
+    @Test void publishedVectorFailureNeverFallsBackToLegacyRows() {
+        var mapper = mock(UserProfileMapper.class);
+        var vectors = mock(VectorStatusStore.class);
+        when(vectors.hasProfile(7)).thenReturn(true, false).thenThrow(new IllegalStateException());
+        var service = new UserProfileService(mapper, null, "", vectors);
+        assertTrue(service.get(7).hasEmbedding());
+        assertFalse(service.get(7).hasEmbedding());
+        var failed = service.get(7);
+        assertNull(failed.hasEmbedding());
+        assertTrue(failed.errors().containsKey(UserProfileView.Section.EMBEDDING));
+        verify(mapper, never()).hasEmbedding(anyLong());
+    }
+
     @Test void partiallyReadActionCountsAreDiscardedButOtherSectionsRemain() {
         var mapper = mock(UserProfileMapper.class);
         when(mapper.profile(7)).thenReturn(new UserProfileMapper.Profile(7, "{}", null));

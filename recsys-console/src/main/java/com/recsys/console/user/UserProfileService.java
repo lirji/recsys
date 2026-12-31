@@ -31,6 +31,7 @@ public class UserProfileService {
     @Nullable private final UserProfileMapper mapper;
     @Nullable private final StringRedisTemplate redis;
     private final String realtimeNamespace;
+    @Nullable private final VectorStatusStore vectors;
 
     /** 依赖可选，但未装配与确定无数据必须通过errors区分。 */
     public UserProfileService(@Nullable UserProfileMapper mapper, @Nullable StringRedisTemplate redis) {
@@ -38,9 +39,17 @@ public class UserProfileService {
     }
 
     /** 与召回共用显式读namespace；默认不切换已运行环境。 */
-    @org.springframework.beans.factory.annotation.Autowired
     public UserProfileService(@Nullable UserProfileMapper mapper, @Nullable StringRedisTemplate redis,
-            @org.springframework.beans.factory.annotation.Value("${recsys.streaming.namespace:}") String namespace) {
+            String namespace) {
+        this(mapper, redis, namespace, null);
+    }
+
+    /** 开启版本化状态后只访问专用投影，异常交给分区错误处理。 */
+    @org.springframework.beans.factory.annotation.Autowired
+    UserProfileService(@Nullable UserProfileMapper mapper, @Nullable StringRedisTemplate redis,
+            @org.springframework.beans.factory.annotation.Value("${recsys.streaming.namespace:}") String namespace,
+            @Nullable VectorStatusStore vectors) {
+        this.vectors = vectors;
         this.mapper = mapper;
         this.redis = redis;
         RedisKeys.realtimeUser(namespace, 1); // 启动时验证受控配置，避免运行时读任意键。
@@ -51,7 +60,8 @@ public class UserProfileService {
     public UserProfileView get(long userId) {
         Map<Section, String> errors = new EnumMap<>(Section.class);
         var profile = readDb(Section.PROFILE, () -> mapper.profile(userId), null, errors);
-        Boolean embedding = readDb(Section.EMBEDDING, () -> mapper.hasEmbedding(userId), null, errors);
+        Boolean embedding = readDb(Section.EMBEDDING, () ->
+                vectors == null ? mapper.hasEmbedding(userId) : vectors.hasProfile(userId), null, errors);
         ActionSummary actions = readDb(Section.ACTIONS, () -> queryActions(userId), null, errors);
         Integer categories = readDb(Section.CATEGORIES, () -> mapper.distinctCategories(userId), null, errors);
         List<String> buckets = readDb(Section.BUCKETS, () -> Objects.requireNonNull(mapper.buckets(userId)), List.of(), errors);

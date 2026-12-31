@@ -246,6 +246,27 @@ def hot_read_settings(env):
     return values
 
 
+def check_vector_status(engine, console, recall):
+    """只读目录模式下，控制台和在线画像必须指向相同的公开版本。"""
+    enabled = console.get("RECSYS_CONSOLE_VECTORS_ENABLED", "false")
+    require(enabled in ("true", "false"), "向量状态开关无效")
+    if enabled != "true":
+        return
+    version = engine.get("RECSYS_VECTORS_VERSION", "")
+    require(recall and engine.get("RECSYS_VECTORS_ENABLED") == "true"
+            and engine.get("RECSYS_VECTORS_SCOPE") == recall.get("scope")
+            and engine.get("RECSYS_VECTORS_DATASET") == recall.get("datasetId")
+            and re.fullmatch("[a-f0-9]{64}", version)
+            and version == console.get("RECSYS_VECTORS_VERSION"), "向量版本与召回或控制台不一致")
+    require(engine.get("EMBEDDING_PROVIDER") == "none"
+            and not any("OPENAI_API_KEY" in env for env in (engine, console)), "公开目录模式禁止在线编码或传入 API 密钥")
+    db = engine.get("DERIVED_PG_DB")
+    require(db and console.get("VECTOR_STATUS_JDBC_URL") == "jdbc:postgresql://recsys-postgres:5432/" + db
+            and console.get("VECTOR_STATUS_USER")
+            and console["VECTOR_STATUS_USER"] != engine.get("DERIVED_PG_USER")
+            and console.get("VECTOR_STATUS_PASSWORD_FILE"), "向量状态需要同库独立只读账号")
+
+
 def switches(services):
     args = services["console"]["build"]["args"]
     keys = set(
@@ -322,6 +343,7 @@ def switches(services):
         )
     hot_read_settings(engine)
     recall = check_recall_bundle(services["rec-engine"])
+    check_vector_status(engine, env, recall)
     probe = check_rank_bundle(services["rec-engine"], recall)
     mode = engine.get("AD_SERVING_MODE", "grpc")
     require(mode in {"grpc", "in-process"}, "未知广告宿主模式")
@@ -568,6 +590,12 @@ def inspect_stack(app, infra, stage):
             if core or name == "console":
                 continue
             env = container_env(c["Config"]["Env"])
+            if name in ("console-api", "rec-engine"):
+                wanted = spec["environment"]
+                for key in ("RECSYS_CONSOLE_VECTORS_ENABLED", "RECSYS_VECTORS_ENABLED"):
+                    require(env.get(key, "false") == wanted.get(key, "false"), name + " 向量开关漂移")
+                if app["services"]["console-api"]["environment"].get("RECSYS_CONSOLE_VECTORS_ENABLED") == "true":
+                    require("OPENAI_API_KEY" not in env, name + " 不得携带离线向量凭据")
             if name == "rec-engine":
                 wanted = spec["environment"]
                 require(env.get(ADMISSION, "false") == wanted.get(ADMISSION, "false"), "精排准入开关漂移")
@@ -619,6 +647,9 @@ def inspect_stack(app, infra, stage):
                         "RECSYS_RECALL_INITIALIZECATALOG",
                         "RECSYS_RECALL_BUNDLE_",
                         "DERIVED_PG_",
+                        "RECSYS_VECTORS_",
+                        "VECTOR_STATUS_",
+                        "EMBEDDING_PROVIDER",
                         "NACOS_GROUP",
                         "NACOS_NAMESPACE",
                     )

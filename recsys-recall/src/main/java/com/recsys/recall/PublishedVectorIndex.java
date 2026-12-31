@@ -23,12 +23,16 @@ public final class PublishedVectorIndex {
     private final EmbeddingClient client;
 
     /** 启动即拒绝空间不符或未发布的索引，关闭开关才允许旧路径。 */
-    public PublishedVectorIndex(PublishedVectorMapper mapper, EmbeddingClient client,
+    public PublishedVectorIndex(PublishedVectorMapper mapper, @org.springframework.lang.Nullable EmbeddingClient client,
                                 @Value("${recsys.vectors.scope}") String scope,
                                 @Value("${recsys.vectors.dataset}") String dataset,
                                 @Value("${recsys.vectors.cutoff-seconds}") long cutoff,
                                 @Value("${recsys.vectors.version}") String version) {
-        this.revision = VectorRevision.of(scope, dataset, cutoff, client);
+        // 未装配在线编码器时，只接受精确固定的公开目录空间。查询文本不允许离开本机。
+        this.revision = client == null ? VectorRevision.publicMovies(scope) : VectorRevision.of(scope, dataset, cutoff, client);
+        if (!revision.dataset().equals(dataset) || revision.cutoffSeconds() != cutoff) {
+            throw new IllegalStateException("公开目录与向量版本不匹配");
+        }
         if (!revision.version().equals(version) || !mapper.ready(revision)) {
             throw new IllegalStateException("向量索引未就绪或版本不匹配");
         }
@@ -45,6 +49,7 @@ public final class PublishedVectorIndex {
 
     /** 对零向量及异常向量拒绝发起近邻查询。 */
     public List<RecallItem> byQuery(String text, int limit) {
+        if (client == null) return List.of();
         float[] values = client.embedText(text);
         if (values == null || values.length != 768) return List.of();
         double norm = 0;
@@ -60,7 +65,7 @@ public final class PublishedVectorIndex {
                 || !Double.isFinite(minimum) || minimum < 0 || minimum > 1) {
             throw new IllegalArgumentException("语义查询参数无效");
         }
-        if (!client.localOnly() || !revision.dataset().equals(dataset) || !revision.scope().equals(scope)
+        if (client == null || !client.localOnly() || !revision.dataset().equals(dataset) || !revision.scope().equals(scope)
                 || !mapper.ready(revision)) throw new IllegalStateException("本地检索未准入");
         var rows = byQuery(text, limit);
         if (rows.isEmpty() || rows.stream().anyMatch(r -> r.itemId() <= 0 || !Double.isFinite(r.recallScore())

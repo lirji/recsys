@@ -71,6 +71,36 @@ class LocalIndexesIT {
                                 "RECSYS_VECTORS_CUTOFF_SECONDS", "1537799250"))));
     }
 
+    /** 公开目录模式只读验收，不载入任何在线编码器或 OpenAI 密钥。 */
+    @org.junit.jupiter.api.Test
+    @org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable(named = "PROBE_CATALOG_ONLY", matches = "true")
+    void publicCatalogProfilesWithoutQueryEncoder() {
+        var revision = com.recsys.common.embedding.VectorRevision.publicMovies("local48");
+        app(Path.of(System.getenv("PROBE_RECALL_DIR")), true)
+                .withUserConfiguration(PublishedVectorIndex.class, PublishedEngineVectors.class,
+                        VectorRecaller.class, SemanticRecaller.class)
+                .withPropertyValues("recsys.embedding.provider=none", "recsys.vectors.enabled=true",
+                        "recsys.vectors.scope=" + revision.scope(), "recsys.vectors.dataset=" + revision.dataset(),
+                        "recsys.vectors.version=" + System.getenv("PROBE_VECTOR_SHA256"))
+                .run(ctx -> {
+                    assertThat(ctx).hasNotFailed();
+                    assertThat(ctx).doesNotHaveBean(com.recsys.common.embedding.EmbeddingClient.class);
+                    var request = new RecallContext(1, 10, "feed", List.of(), Map.of("query", "private"));
+                    assertThat(ctx.getBean(SemanticRecaller.class).recall(request)).isEmpty();
+                    var channel = ctx.getBean(VectorRecaller.class);
+                    var rows = channel.recall(request);
+                    assertThat(rows).isNotEmpty().allMatch(r -> Double.isFinite(r.recallScore()));
+                    assertThat(channel.recall(new RecallContext(442, 10, "feed"))).isEmpty();
+                    var reads = ctx.getBean(EngineEmbeddingMapper.class);
+                    assertThat(reads).isInstanceOf(PublishedEngineVectors.class);
+                    assertThat(reads.userEmbeddingCount(1)).isEqualTo(1);
+                    assertThat(reads.userEmbeddingCount(442)).isZero();
+                    assertThat(reads.affinities(1, List.of(rows.getFirst().itemId())).getFirst().affinity())
+                            .isEqualTo(rows.getFirst().recallScore());
+                    assertThat(ctx.getBean(PublishedVectorIndex.class).items(List.of(1L, 2L))).hasSize(2);
+                });
+    }
+
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
     void onlineLookupUsesOnlyPublishedRowsAndModels(boolean serving) {

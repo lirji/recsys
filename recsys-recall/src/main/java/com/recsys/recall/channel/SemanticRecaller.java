@@ -65,7 +65,7 @@ public class SemanticRecaller implements ChannelRecaller {
     @Override
     public List<RecallItem> recall(RecallContext ctx) {
         EmbeddingClient embedding = embeddingProvider.getIfAvailable();
-        if (published == null && embedding == null) {
+        if (embedding == null) {
             return List.of();
         }
         String query = resolveQuery(ctx);

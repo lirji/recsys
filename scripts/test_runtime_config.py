@@ -39,6 +39,23 @@ class DeploymentTest(unittest.TestCase):
                 actual = subprocess.check_output([*entry, *args], env=env, text=True, timeout=5)
                 self.assertEqual(actual.splitlines(), [*env["JAVA_OPTS"].split(), "-jar", "/app/app.jar", *args])
 
+    def test_catalog_vector_status_is_pinned_and_read_only(self):
+        engine = dict(RECSYS_VECTORS_ENABLED="true", RECSYS_VECTORS_VERSION="a"*64,
+                      RECSYS_VECTORS_SCOPE="lab", RECSYS_VECTORS_DATASET="b"*64,
+                      DERIVED_PG_DB="lab", DERIVED_PG_USER="reader", EMBEDDING_PROVIDER="none")
+        console = dict(RECSYS_CONSOLE_VECTORS_ENABLED="true", RECSYS_VECTORS_VERSION="a"*64,
+                       VECTOR_STATUS_USER="status", VECTOR_STATUS_PASSWORD_FILE="/run/secrets/status",
+                       VECTOR_STATUS_JDBC_URL="jdbc:postgresql://recsys-postgres:5432/lab")
+        recall = dict(scope="lab", datasetId="b"*64)
+        validate = guard["check_vector_status"]
+        validate(engine, console, recall)
+        for key, value in (("OPENAI_API_KEY", "test"), ("VECTOR_STATUS_USER", "reader"),
+                           ("VECTOR_STATUS_JDBC_URL", "other"), ("RECSYS_VECTORS_VERSION", "c"*64)):
+            with self.assertRaises(Rejected):
+                validate(engine, {**console, key: value}, recall)
+        with self.assertRaises(Rejected):
+            validate(engine, console, {**recall, "scope": "other"})
+
     def test_closed(self):
         check(self.services)
 
