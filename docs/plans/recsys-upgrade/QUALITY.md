@@ -407,6 +407,26 @@ RELEASE_AUDIT 的 schemaVersion=1 兼容原文件和运行键。版本 2 追加 
 
 ### 32　旧作业分批迁入持久运行账
 
+<a id="dataset-check"></a>
+
+**已实现的首批范围**　`dataset-build` 仅接受 `DATASET_CHECK`，依次运行 `CATALOG_CHECK` 和 `BEHAVIOR_CHECK`。它核验已导入的 MovieLens small 版本，不创建或清空训练数据，不更新线上指针。下文四套完整构建模板及其他节点仍是后续计划。此次产物只有有序检查点及清单，不需要另建样本文件。
+
+**隔离执行**　训练库已有 `training_v1` 发布版本。设置只读 `DATASET_JDBC_URL`、`DATASET_DB_USER`、`DATASET_DB_PASSWORD` 与已挂载的原始文件目录 `MOVIELENS_PATH`。独立运行库按顺序应用 `db/jobs/V001` 至 `V004__build_output.sql`，设置 `JOBS_JDBC_URL`、`JOBS_DB_USER`、`JOBS_DB_PASSWORD`。继续使用原有 `JOBS_SCOPE`、`JOBS_PLAN_DIR` 与受控文件签入方式。只从绝对目录读取 `<pin>.json`，pin 是已核准的完整文件 SHA-256。计划必须恰好包含以下字段。
+
+|字段|含义|
+|---|---|
+|schemaVersion、pipeline|整数 1 和字符串 DATASET_CHECK|
+|scope、datasetId|运行范围与已发布数据集的 64 位小写十六进制摘要|
+|businessWindow、cutoff、revision|窗口、原导入截点均为 Unix 秒，窗口不早于截点，修订号为正整数|
+
+```sh
+java -jar "$OFFLINE_JAR" --job=dataset-build --action=VALIDATE --plan-sha256="$pin"
+java -jar "$OFFLINE_JAR" --job=dataset-build --action=REGISTER --plan-sha256="$pin"
+java -jar "$OFFLINE_JAR" --job=dataset-build --action=RUN --plan-sha256="$pin"
+```
+
+预检比对文件、已发布库头与物理总数。执行时目录按物品号、评分按用户号和物品号分片，每片约 4096 行，同一用户不拆开。逐行比较原行号、内容和时间，检查点仅含版本、摘要、行数和排序偏移。每片计算前后在短事务中核对租约，单次查询限时 30 秒。失败或租约到期后，用原计划加 `--action=RESUME --run-id="$run" --expected-version="$version"`，重验已保存的片后才接续。已提交片漂移须停下核对数据，不能覆盖旧片。停止运行中任务用相同参数改为 `CANCEL`，保留账和检查点。成功后重发 RUN 返回原回执。只读视图 `jobs_api_v1.build_outputs` 提供成功运行的摘要和数量。旧巡检视图及投递仍限定 RELEASE_AUDIT，未授予新访问权限。
+
 **边界与取舍。** [DagJob.DEPS 和 PIPELINES](../../../recsys-offline/src/main/java/com/recsys/offline/DagJob.java) 的四条预置管线共涉及 13 个节点。第一轮逐一转换这些节点，保留其他作业的显式处置清单。现有 [JobRunService.Work](../../../recsys-offline/src/main/java/com/recsys/offline/JobRunService.java) 已提供计算、分区摘要和同库发布。直接包一层 `OfflineJob.run` 仍可能先清表或覆盖 Redis，租约失效也无法撤回。选用冻结输入、分区不可变输出和运行库内单点发布。
 
 **预置图映射。** 前两项由既有 `dataset-import` 在独占库显式准备，预置图只验证数据，不能自动清场。下表为新步骤名，括号内为直接输入。排序固定按原项目 ID 升序，区间左闭右开，分区边界随计划保存。
