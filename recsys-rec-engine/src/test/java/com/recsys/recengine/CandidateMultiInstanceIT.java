@@ -18,7 +18,7 @@ import java.util.concurrent.TimeUnit;
 import static org.junit.jupiter.api.Assertions.*;
 
 /** 07 两个 JVM 各建自己的编排器、合并请求表和连接，延迟点在最终写缓存之前。 */
-class CandidateMultiInstanceIT {
+public class CandidateMultiInstanceIT {
     @TempDir Path dir;
 
     @Test void lateFillCannotReplaceNewGeneration() throws Exception {
@@ -33,31 +33,68 @@ class CandidateMultiInstanceIT {
     private void race() throws Exception {
         try(var redis=new GenericContainer<>("redis:7-alpine").withExposedPorts(6379)) {
             redis.start();
-            var a=worker(redis,"A");
-            try {
-                var b=worker(redis,"B");
-                try {
-                    for(var proc:List.of(a,b)) {
-                        assertTrue(proc.waitFor(55,TimeUnit.SECONDS));
-                        assertFalse(Files.exists(dir.resolve("stale")),"最终签发前已换代仍返回刚看过的物品");
-                        var role=proc==a?"A":"B";
-                        assertEquals(0,proc.exitValue(),()->"子进程 "+role+" 失败");
-                    }
-                    var left=Files.readAllLines(dir.resolve("A.ids"));
-                    var right=Files.readAllLines(dir.resolve("B.ids"));
-                    assertEquals(84,left.size());
-                    assertEquals(84,right.size());
-                    assertEquals(168,java.util.stream.Stream.concat(left.stream(),right.stream()).distinct().count());
-                } finally {
-                    if(b.isAlive()) b.destroyForcibly().waitFor();
-                }
-            } finally {
-                if(a.isAlive()) a.destroyForcibly().waitFor();
-            }
+            race(dir,redis,null);
         }
     }
 
-    private Process worker(GenericContainer<?> redis,String role) throws Exception {
+    /** 真实消费者在父进程驱动；子进程不直写反馈，屏障仅在测试临时目录内可见。 */
+    @FunctionalInterface
+    public interface Projection {
+        void apply(long item) throws Exception;
+    }
+
+    /** 将首次点击、重复投递和并发回填串到独占 Kafka 组，沿用直接 Redis 路径的全部断言。 */
+    public static void projectedRace(Path dir,GenericContainer<?> redis,Projection projection) throws Exception {
+        Files.createFile(dir.resolve("before-review"));
+        Files.createFile(dir.resolve("consumer"));
+        projection.apply(21L);
+        race(dir,redis,projection);
+    }
+
+    private static void race(Path dir,GenericContainer<?> redis,Projection projection) throws Exception {
+        var a=worker(dir,redis,"A");
+        try {
+            var b=worker(dir,redis,"B");
+            try {
+                if(projection!=null) {
+                    // B 只在 A 停于签发前时请求换代。第二次换代触发两个进程并发回源。
+                    for(long item:List.of(1L,2L)) {
+                        waitFor(dir.resolve("requested-"+item));
+                        projection.apply(item);
+                        Files.createFile(dir.resolve("projected-"+item));
+                    }
+                }
+                for(var proc:List.of(a,b)) {
+                    assertTrue(proc.waitFor(55,TimeUnit.SECONDS));
+                    assertFalse(Files.exists(dir.resolve("stale")),"最终签发前已换代仍返回刚看过的物品");
+                    var role=proc==a?"A":"B";
+                    assertEquals(0,proc.exitValue(),()->"子进程 "+role+" 失败");
+                }
+                var left=Files.readAllLines(dir.resolve("A.ids"));
+                var right=Files.readAllLines(dir.resolve("B.ids"));
+                assertEquals(84,left.size());
+                assertEquals(84,right.size());
+                assertEquals(168,java.util.stream.Stream.concat(left.stream(),right.stream()).distinct().count());
+            } finally {
+                if(b.isAlive()) b.destroyForcibly().waitFor();
+            }
+        } finally {
+            if(a.isAlive()) a.destroyForcibly().waitFor();
+        }
+    }
+
+    /** 消费路径仅请求父进程投递；原交错回归继续直接写入独占 Redis。 */
+    static void advance(Path dir,StringRedisTemplate redis,long user,long item) throws Exception {
+        if(Files.exists(dir.resolve("consumer"))) {
+            Files.createFile(dir.resolve("requested-"+item));
+            waitFor(dir.resolve("projected-"+item));
+        } else {
+            SeenRedis.add(redis,user,item);
+            if(item==1L) SeenRedis.add(redis,user,item);
+        }
+    }
+
+    private static Process worker(Path dir,GenericContainer<?> redis,String role) throws Exception {
         var builder=new ProcessBuilder(Path.of(System.getProperty("java.home"),"bin/java").toString(),
                 "-XX:ActiveProcessorCount=2","-Xmx384m","-cp",System.getProperty("surefire.test.class.path"),
                 CandidateMultiInstanceIT.class.getName(),role,dir.toString(),redis.getHost(),redis.getMappedPort(6379).toString());
@@ -93,7 +130,7 @@ class CandidateMultiInstanceIT {
                     assertNotNull(get(key));
                 }
             };
-            if(old) SeenRedis.add(redis,90007L,21L);
+            if(old && !Files.exists(dir.resolve("consumer"))) SeenRedis.add(redis,90007L,21L);
             FeedbackCacheProbe.interleave(redis,cache,dir,old);
         } finally {
             factory.destroy();
