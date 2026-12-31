@@ -13,6 +13,7 @@ import org.slf4j.MDC;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
@@ -24,6 +25,7 @@ final class JobRunService {
     private final JobDatabase db;
     private final JobRunMapper mapper;
     private final int leaseSeconds;
+    private final Duration partTimeout;
 
     interface Work {
         Plan plan();
@@ -45,6 +47,13 @@ final class JobRunService {
     private record Claim(Result result, Lease lease) {}
 
     JobRunService(JobDatabase db, int leaseSeconds) {
+        this(db, leaseSeconds, Duration.ofMinutes(10));
+    }
+
+    /** 限时针对单片独立计量，缩短租期只能加快检测，不能延长计算时限。 */
+    JobRunService(JobDatabase db, int leaseSeconds, Duration partTimeout) {
+        if (partTimeout == null || !partTimeout.isPositive()) throw invalid();
+        this.partTimeout = partTimeout;
         this.db = db;
         this.mapper = db.sql.getMapper(JobRunMapper.class);
         if (leaseSeconds < 1 || leaseSeconds > 3600) throw invalid();
@@ -141,6 +150,24 @@ final class JobRunService {
     }
 
     private void process(Work work, Plan plan, List<Step> steps, Lease lease) throws Exception {
+        List<Part> results;
+        // 旧巡检保持原线程执行。冻结构建的计算和文件核验独立限时，结束后才进入最终事务。
+        try (var executor = work instanceof VerifiedWork ? new LeasePartExecutor(lease.seconds(), partTimeout,
+                () -> db.tx.executeWithoutResult(s -> owned(mapper.renew(lease)))) : null) {
+            results = computeParts(work, plan, steps, lease, executor);
+        }
+        checkInterrupted();
+        db.tx.executeWithoutResult(s -> {
+            owned(mapper.renew(lease));
+            if (mapper.remaining(lease.runId()) != 0 || !results.equals(mapper.checkpoints(lease.runId()))) throw invalid();
+            work.publish(lease.runId(), results, mapper.epoch());
+            checkInterrupted();
+            finish(lease, "SUCCEEDED", null);
+        });
+    }
+
+    private List<Part> computeParts(Work work, Plan plan, List<Step> steps, Lease lease,
+                                    LeasePartExecutor executor) throws Exception {
         List<Part> saved = mapper.checkpoints(lease.runId());
         List<Part> results = new ArrayList<>();
         for (Step step : steps) {
@@ -152,7 +179,10 @@ final class JobRunService {
                     if (!previous.equals(signed(plan, step.step(), part, previous.payload()))) throw invalid();
                     if (work instanceof VerifiedWork verified) {
                         db.tx.executeWithoutResult(s -> owned(mapper.renew(lease)));
-                        verified.verifySaved(previous);
+                        executor.execute(() -> {
+                            verified.verifySaved(previous);
+                            return null;
+                        });
                     }
                     results.add(previous);
                     continue;
@@ -161,7 +191,9 @@ final class JobRunService {
                     owned(mapper.renew(lease));
                     owned(mapper.beginPart(lease.runId(), step.step(), part));
                 });
-                var result = signed(plan, step.step(), part, work.compute(step.step(), part));
+                String payload = executor == null ? work.compute(step.step(), part)
+                        : executor.execute(() -> work.compute(step.step(), part));
+                var result = signed(plan, step.step(), part, payload);
                 checkInterrupted();
                 db.tx.executeWithoutResult(s -> {
                     owned(mapper.renew(lease));
@@ -172,15 +204,15 @@ final class JobRunService {
             }
         }
         checkInterrupted();
-        if (work instanceof VerifiedWork verified) verified.verifyOutput(List.copyOf(results));
-        checkInterrupted();
-        db.tx.executeWithoutResult(s -> {
-            owned(mapper.renew(lease));
-            if (mapper.remaining(lease.runId()) != 0 || !results.equals(mapper.checkpoints(lease.runId()))) throw invalid();
-            work.publish(lease.runId(), List.copyOf(results), mapper.epoch());
-            checkInterrupted();
-            finish(lease, "SUCCEEDED", null);
-        });
+        var completed = List.copyOf(results);
+        if (work instanceof VerifiedWork verified) {
+            db.tx.executeWithoutResult(s -> owned(mapper.renew(lease)));
+            executor.execute(() -> {
+                verified.verifyOutput(completed);
+                return null;
+            });
+        }
+        return completed;
     }
 
     private void finish(Lease lease, String state, String code) {

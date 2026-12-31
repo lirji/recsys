@@ -14,6 +14,7 @@ import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
@@ -152,6 +153,120 @@ class JobRunPostgresTest {
         assertThrows(PublicErrorException.class,()->second.execute(new Work(),true,2,"cli"));
         assertEquals(0,count("output"));
         assertEquals(List.of("FAILED","FAILED"),attempts());
+    }
+
+    class Verified extends Work implements JobRunService.VerifiedWork {
+        @Override public void verifySaved(Part part) { }
+    }
+
+    /** 长于初始租期仍不能被抢占，且续租不把运行账事务传给计算线程。 */
+    @Test void verifiedPartRenewsWhileWaitingAndRestoresTrace() throws Exception {
+        var shortLease = new JobRunService(jobsDb(), 2);
+        var reached = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var traces = new java.util.ArrayList<String>();
+        var workers = new java.util.HashSet<Thread>();
+        var slow = new Verified() {
+            @Override public String compute(String step, int part) throws Exception {
+                assertFalse(org.springframework.transaction.support.TransactionSynchronizationManager
+                        .isActualTransactionActive());
+                traces.add(MDC.get("traceId"));
+                workers.add(Thread.currentThread());
+                MDC.put("traceId", "do-not-propagate");
+                if (calls.get() == 0) {
+                    reached.countDown();
+                    assertTrue(release.await(15, TimeUnit.SECONDS));
+                }
+                return super.compute(step, part);
+            }
+        };
+        try (var pool = Executors.newSingleThreadExecutor()) {
+            var run = pool.submit(() -> shortLease.execute(slow, false, 0, "cli"));
+            try {
+                assertTrue(reached.await(5, TimeUnit.SECONDS));
+                Thread.sleep(2400);
+                assertEquals(ErrorCode.JOB_ALREADY_RUNNING, assertThrows(PublicErrorException.class,
+                        () -> second.execute(new Work(), true, 1, "cli")).errorCode());
+            } finally {
+                release.countDown();
+            }
+            assertEquals("SUCCEEDED", run.get(5, TimeUnit.SECONDS).state());
+        }
+        assertEquals(1, workers.size());
+        assertTrue(workers.iterator().next().join(Duration.ofSeconds(2)));
+        var trace = jdbc.queryForObject("SELECT trace_id FROM jobs_v1.job_attempt", String.class);
+        assertEquals(List.of(trace, trace, trace), traces);
+        assertEquals(1, count("output"));
+    }
+
+    /** 取消后无需等待计算自然返回，下一次条件续租失效即中断。 */
+    @Test void cancelledVerifiedPartIsInterruptedAndCannotCheckpoint() throws Exception {
+        var shortLease = new JobRunService(jobsDb(), 2);
+        var reached = new CountDownLatch(1);
+        var interrupted = new CountDownLatch(1);
+        var slow = new Verified() {
+            @Override public String compute(String step, int part) throws Exception {
+                reached.countDown();
+                try {
+                    Thread.sleep(12000);
+                } catch (InterruptedException stop) {
+                    interrupted.countDown();
+                    throw stop;
+                }
+                return super.compute(step, part);
+            }
+        };
+        try (var pool = Executors.newSingleThreadExecutor()) {
+            var old = pool.submit(() -> assertThrows(PublicErrorException.class,
+                    () -> shortLease.execute(slow, false, 0, "cli")));
+            assertTrue(reached.await(5, TimeUnit.SECONDS));
+            second.cancel(PLAN.planId(), 1);
+            assertTrue(interrupted.await(5, TimeUnit.SECONDS));
+            assertEquals(ErrorCode.JOB_LOCK_UNAVAILABLE, old.get(5, TimeUnit.SECONDS).errorCode());
+        }
+        assertEquals("CANCELLED", state());
+        assertEquals(0, count("job_checkpoint"));
+        assertEquals(0, count("output"));
+    }
+
+    /** 模拟忽略中断的原生调用，迟到结果不能越过后继者的提交。 */
+    @Test void deadlineStopsRenewalEvenWhenVerifiedPartIgnoresInterrupts() throws Exception {
+        var bounded = new JobRunService(jobsDb(), 5, Duration.ofMillis(500));
+        var release = new CountDownLatch(1);
+        var exited = new CountDownLatch(1);
+        var ignored = new CountDownLatch(1);
+        var slow = new Verified() {
+            @Override public String compute(String step, int part) throws Exception {
+                try {
+                    assertTrue(Thread.currentThread().isDaemon());
+                    while (release.getCount() != 0) {
+                        try {
+                            assertTrue(release.await(12, TimeUnit.SECONDS));
+                        } catch (InterruptedException stop) {
+                            ignored.countDown();
+                        }
+                    }
+                    return super.compute(step, part);
+                } finally {
+                    exited.countDown();
+                }
+            }
+        };
+        try {
+            assertEquals(ErrorCode.JOB_INTERRUPTED, assertThrows(PublicErrorException.class,
+                    () -> bounded.execute(slow, false, 0, "cli")).errorCode());
+            assertEquals(0, ignored.getCount());
+            assertEquals(1, exited.getCount());
+            assertEquals("FAILED", state());
+            assertEquals(0, count("job_checkpoint"));
+            assertEquals("SUCCEEDED", second.execute(new Verified(), true, 2, "cli").state());
+        } finally {
+            release.countDown();
+        }
+        assertTrue(exited.await(5, TimeUnit.SECONDS));
+        assertEquals(List.of("FAILED", "SUCCEEDED"), attempts());
+        assertEquals(3, count("job_checkpoint"));
+        assertEquals(1, count("output"));
     }
 
     @Test void onlySuccessorCanPublishAfterLeaseExpiry() throws Exception { interrupt(false); }
