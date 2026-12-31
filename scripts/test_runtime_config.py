@@ -5,6 +5,7 @@ import json
 import runpy
 import tempfile
 import socket
+import subprocess
 import unittest
 from unittest.mock import Mock, patch
 from pathlib import Path
@@ -22,6 +23,21 @@ class DeploymentTest(unittest.TestCase):
         }
         self.args = {"VITE_EXPERIENCE_SAMPLE_RATE": "0", "VITE_AUTH_MODE": "legacy"}
         self.services["console"] = {"build": {"args": self.args}}
+
+    def test_container_passes_job_arguments_unchanged(self):
+        # 执行实际入口命令，只记录传给 JVM 的参数，不启动应用或访问数据库。
+        dockerfile = Path(__file__).resolve().parents[1] / "docker/Dockerfile"
+        entry, = [json.loads(line.removeprefix("ENTRYPOINT ")) for line in dockerfile.read_text().splitlines()
+                  if line.startswith("ENTRYPOINT ")]
+        with tempfile.TemporaryDirectory() as directory:
+            java = Path(directory, "java")
+            java.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\"\n")
+            java.chmod(0o700)
+            env = {"PATH": directory + ":/usr/bin:/bin", "JAVA_OPTS": "-Xmx512m -XX:ActiveProcessorCount=2"}
+            for args in ([], ["--job=dataset-features", "--scope=s", "--indexes=cf-idf"],
+                         ["--job=dataset-preflight", "--recsys.offline.movielens-path=/input/movie files"]):
+                actual = subprocess.check_output([*entry, *args], env=env, text=True, timeout=5)
+                self.assertEqual(actual.splitlines(), [*env["JAVA_OPTS"].split(), "-jar", "/app/app.jar", *args])
 
     def test_closed(self):
         check(self.services)

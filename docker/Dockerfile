@@ -17,7 +17,8 @@ ENV JAVA_OPTS="" SERVER_PORT=${PORT}
 EXPOSE ${PORT}
 USER appuser
 # k8s readiness/liveness 探针打 /actuator/health/{readiness,liveness}
-ENTRYPOINT ["sh", "-c", "exec java $JAVA_OPTS -jar /app/app.jar"]
+# sh -c 后第一个参数是 $0。保留占位并逐项转交作业及服务参数，避免丢失 --job 后启用错误上下文。
+ENTRYPOINT ["sh", "-c", "exec java $JAVA_OPTS -jar /app/app.jar \"$@\"", "recsys"]
 
 # 受控发布和隔离验证从已验收 JAR 构建，使用与正常构建完全相同的非 root 运行层。
 FROM runtime AS prebuilt
