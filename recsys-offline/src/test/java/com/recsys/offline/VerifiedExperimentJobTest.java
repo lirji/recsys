@@ -116,6 +116,7 @@ class VerifiedExperimentJobTest {
         if(target!=null) {
             var out=Files.createDirectory(Path.of(target));
             for(String name:files.keySet()) Files.copy(root.resolve(name+".json"),out.resolve(name+".json"));
+            Files.copy(root.resolve("report.json"),out.resolve("report.json"));
         }
     }
 

@@ -63,4 +63,49 @@ class ExperimentVersionCacheTest {
         assertThatThrownBy(admin::clear).isInstanceOf(PublicHttpException.class);
         assertThatThrownBy(()->admin.setGlobalEnabled(true)).isInstanceOf(PublicHttpException.class);
     }
+
+    /** 20 从旧覆盖迁入首版后，按真实序列化格式回读，核实自然与广告各层盐的边界。 */
+    @Test void frozenOverridesPreserveThousandAssignments() {
+        var base=new ExperimentProperties();
+        var legacy=mock(ExperimentOverrideService.class);
+        when(legacy.globalEnabled()).thenReturn(true);
+        var values=new LinkedHashMap<String,Object>();
+        values.put("enabled","true");
+        for(String name:List.of("rank","recall","ad")) {
+            var layer=new ExperimentProperties.Layer();
+            layer.setSalt("b2-"+name);
+            var control=new ExperimentProperties.Variant();
+            control.setWeight(37);
+            var treatment=new ExperimentProperties.Variant();
+            treatment.setName("next");
+            treatment.setWeight(0);
+            layer.setVariants(List.of(control,treatment));
+            base.getLayers().put(name,layer);
+            values.put(name+".next.weight","63");
+            when(legacy.layerEnabled(name)).thenReturn(true);
+            when(legacy.variantWeight(name,"default")).thenReturn(null);
+            when(legacy.variantWeight(name,"next")).thenReturn(63);
+        }
+        var old=new ExperimentService(base,legacy);
+        var text=new VersionPayload(base,values).frozen();
+        var restored=VersionPayload.restore(text,VersionPayload.digest(text));
+        var authority=mock(ExperimentAuthority.class);
+        when(authority.loaded()).thenReturn(new ExperimentAuthority.Loaded("v1",1,restored));
+        var service=new ExperimentService(base,null);
+        ReflectionTestUtils.setField(service,"authority",authority);
+        var frozen=service.freeze(null);
+        var covered=new HashSet<Integer>();
+        for(long user=1;user<=1000;user++) {
+            var before=old.assign(user,"feed");
+            var after=frozen.assign(user,"feed");
+            assertThat(after.bucketTag()).isEqualTo(before.bucketTag());
+            assertThat(frozen.adVariant(user).getName()).isEqualTo(old.adVariant(user).getName());
+            int bucket=Math.floorMod((user+"|b2-rank").hashCode(),100);
+            covered.add(bucket);
+            assertThat(after.variant("rank")).isEqualTo(bucket<37?"default":"next");
+        }
+        assertThat(covered).contains(0,36,37,99);
+        assertThatThrownBy(()->VersionPayload.restore(text+" ",VersionPayload.digest(text)))
+                .isInstanceOf(PublicHttpException.class);
+    }
 }

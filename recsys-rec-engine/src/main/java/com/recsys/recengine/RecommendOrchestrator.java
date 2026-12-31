@@ -317,12 +317,14 @@ public class RecommendOrchestrator {
                         var overlap=seenItemsFilter.intersects(req.userId(),ids);
                         if(overlap.isEmpty()) { unknownFeedback();scope=null; }
                         changed=overlap.orElse(true);
-                        if(generation!=null && !generation.equals(seenItemsFilter.generation(req.userId()).orElse(null))) {
-                            changed=true;scope=null;
-                        }
                     } else {
                         if(checkedSeen==null) checkedSeen=seenItemsFilter.seenItems(req.userId());
                         changed=containsSeen(cached.items(),checkedSeen);
+                    }
+                    // 命中后也要复核反馈代。等待者已在 await 返回时复核。
+                    if (!confirmGeneration(req.userId(),generation)) {
+                        scope=null;
+                        changed=true;
                     }
                     if(changed) {
                         cacheEvent("seen_changed");
@@ -391,7 +393,8 @@ public class RecommendOrchestrator {
             if (recalled.isEmpty()) {
                 meterRegistry.counter("recsys.recommend.empty", "stage", "recall").increment();
                 outcome = "empty";
-                if(ticket!=null) ticket.complete(new RecCache.CacheEntry(List.of(),bucketTag));
+                if(confirmGeneration(req.userId(),generation) && ticket!=null && scope!=null)
+                    ticket.complete(new RecCache.CacheEntry(List.of(),bucketTag));
                 return new NaturalCandidates(new RecommendResponse(req.userId(), req.scene(), List.of(), traceId), bucketTag,cacheVersion,null);
             }
 
@@ -541,6 +544,8 @@ public class RecommendOrchestrator {
             if (rankedItems == null) rankedItems = List.of();
             boolean full = rankedItems.size() == req.size();
             if (!full) cacheEvent(rankedItems.size() > req.size() ? "overflow" : "short");
+            // 排序与回源期间可能出现新反馈。先核对，才可签发曝光、唤醒等待者或填充原键。
+            if (!confirmGeneration(req.userId(),generation)) scope=null;
             List<RecommendItem> items = deliveryItems(
                     rankedItems.subList(0, Math.min(req.size(), rankedItems.size())), legacyExposure,deliveryScope);
 
@@ -563,7 +568,7 @@ public class RecommendOrchestrator {
                 if(generation==null) recCache.put(scope,items,bucketTag);
                 else recCache.put(scope,items,bucketTag,generation.changedMs());
             }
-            if(ticket!=null && ticket.leader()) ticket.complete(new RecCache.CacheEntry(
+            if(scope!=null && ticket!=null && ticket.leader()) ticket.complete(new RecCache.CacheEntry(
                     items.stream().map(i->i.withExposureId(null)).toList(),bucketTag));
             log.debug("推荐完成 user={} cold={} bucket=[{}] trace={} items={}",
                     req.userId(), cold, bucketTag, traceId, items.size());
@@ -594,6 +599,21 @@ public class RecommendOrchestrator {
     /** 最终列表命中任一已看项就重算整页，避免直接删行丢失必要补位。 */
     static boolean containsSeen(List<RecommendItem> items, Set<Long> seen) {
         return !seen.isEmpty() && items.stream().anyMatch(item -> seen.contains(item.itemId()));
+    }
+
+    /** 反馈换代后首请求与等待者一样拒绝旧页。来源未知时兼容模式只允许无缓存计算。 */
+    private boolean confirmGeneration(long userId,com.recsys.recengine.filter.SeenGeneration expected) {
+        if(expected==null) return true;
+        var current=seenItemsFilter.generation(userId);
+        if(current.isEmpty()) {
+            unknownFeedback();
+            return false;
+        }
+        if(!expected.equals(current.get())) {
+            cacheEvent("generation_changed");
+            throw com.recsys.platform.web.PersonalRequests.unavailable();
+        }
+        return true;
     }
 
     private void unknownFeedback() {

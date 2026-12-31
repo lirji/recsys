@@ -35,16 +35,23 @@ class LocalIndexesIT {
     @TempDir Path broken;
 
     private ApplicationContextRunner app(Path directory, boolean serving) {
+        var inputs = mock(RecallInputMapper.class);
+        when(inputs.latestPositiveEvents(eq(1L), anyInt())).thenReturn(List.of(1L));
+        return app(directory, serving, inputs, System.getenv("DATASET_JDBC_URL"),
+                System.getenv("DATASET_DB_USER"), System.getenv("DATASET_DB_PASSWORD"), System.getenv("PROBE_RECALL_SHA256"));
+    }
+
+    /** 复用真实读装配，分层验证显式传入独占库与冻结的历史。 */
+    static ApplicationContextRunner app(Path directory, boolean serving, RecallInputMapper inputs,
+                                        String jdbc, String user, String password, String pin) {
         var config = new HikariConfig();
-        config.setJdbcUrl(System.getenv("DATASET_JDBC_URL"));
-        config.setUsername(System.getenv("DATASET_DB_USER"));
-        config.setPassword(System.getenv("DATASET_DB_PASSWORD"));
+        config.setJdbcUrl(jdbc);
+        config.setUsername(user);
+        config.setPassword(password);
         config.setReadOnly(true);
         // 对照项目派生库连接配置与 PostgreSQL 默认配置，不能靠扩大搜索宽度掩盖索引偏差。
         if (serving) config.setConnectionInitSql("SET hnsw.ef_search=200; SET statement_timeout=2000");
         config.setMaximumPoolSize(3);
-        var inputs = mock(RecallInputMapper.class);
-        when(inputs.latestPositiveEvents(eq(1L), anyInt())).thenReturn(List.of(1L));
         return new ApplicationContextRunner()
                 .withBean("dataSource", DataSource.class, () -> new HikariDataSource(config), d -> d.setPrimary(true))
                 .withBean("derivedDbDataSource", DataSource.class, () -> new HikariDataSource(config))
@@ -57,7 +64,7 @@ class LocalIndexesIT {
                 .withInitializer(context -> context.getEnvironment().getPropertySources().addFirst(
                         new org.springframework.core.env.SystemEnvironmentPropertySource("compose", Map.of(
                                 "RECSYS_RECALL_BUNDLE_ENABLED", "true", "RECSYS_RECALL_BUNDLE_DIRECTORY", directory.toString(),
-                                "RECSYS_RECALL_BUNDLE_SHA256", System.getenv("PROBE_RECALL_SHA256"),
+                                "RECSYS_RECALL_BUNDLE_SHA256", pin,
                                 "RECSYS_VECTORS_CUTOFF_SECONDS", "1537799250"))));
     }
 

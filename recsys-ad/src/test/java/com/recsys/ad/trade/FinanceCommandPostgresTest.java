@@ -266,4 +266,64 @@ class FinanceCommandPostgresTest {
                 "-d",target.getDatabaseName(),path);
         assertEquals(0,restore.getExitCode(),restore.getStderr());
     }
+
+    /** 45 越过 50 户分页边界，首户渠道缺行不能拖住最后一户，也不能跳过待结日。 */
+    @Test void missingFirstAccountDoesNotStarvePageTwo() {
+        var top=f.apply(Action.TOP_UP,"15",null);
+        f.approve(top);
+        assertEquals(State.POSTED,service.dispatch(id,top.commandId(),MISSING_REPORT).state());
+        for(long offset=1;offset<=50;offset++) f.account(id+offset);
+        int first=day(f.time.get());
+        f.time.set(end(first));
+        var page=service.reconcile(0,50);
+        assertEquals(id+49,page.cursor());
+        assertEquals(49,page.closed());
+        assertEquals(1,page.pending());
+        var last=service.reconcile(page.cursor(),50);
+        assertEquals(1,last.closed());
+        assertEquals(0,last.pending());
+        assertEquals(0,last.cursor());
+        assertEquals("CLOSED",service.closeDay(id+50,first).state());
+        assertNull(f.balance().closedThrough());
+        assertEquals(1,service.reconcile(0,50).pending());
+        assertThrows(PublicErrorException.class,()->service.closeDay(id,first+1));
+        f.channel.exportLine(id,top.commandId().toString());
+        assertEquals(1,service.reconcile(0,50).closed());
+        assertEquals("15.000000",service.closeDay(id,first).closing());
+        assertEquals(0,service.reconcile(0,50).closed());
+    }
+
+    /** 资金按原资格结算，次日冲正不得改写已封存的前一日。 */
+    @Test void fullRefundAndSpendScenarioClosesAtSeventyOneThenEighty() {
+        int first=day(f.time.get());
+        var top=f.topUp("100");
+        String hold=UUID.randomUUID().toString();
+        f.store.tx.executeWithoutResult(t->f.ledger.reserve(f.ledger.lock(id),hold,9000000,f.time.get()));
+        assertEquals("91.000000",f.balance().available());
+        assertEquals("9.000000",f.balance().held());
+        f.store.tx.executeWithoutResult(t->f.ledger.settle(f.ledger.lock(id),hold,9000000,true,
+                digest("batch2-visible"),f.time.get()));
+        var refund=f.apply(Action.REFUND,"20",top.commandId().toString());
+        f.approve(refund);
+        var receipt=service.dispatch(id,refund.commandId());
+        assertEquals(State.POSTED,receipt.state());
+        assertEquals(receipt,service.dispatch(id,refund.commandId()));
+        assertEquals("71.000000",f.balance().available());
+        f.time.set(end(first));
+        var closed=service.closeDay(id,first);
+        assertEquals("CLOSED",closed.state());
+        assertEquals("71.000000",closed.closing());
+        assertEquals("0.000000",closed.difference());
+        var reversal=f.apply(Action.REVERSE,"9","ad:"+hold);
+        f.approve(reversal);
+        assertThrows(PublicErrorException.class,()->f.apply(Action.REVERSE,"9","ad:"+hold));
+        assertEquals("80.000000",f.balance().available());
+        f.time.set(end(first+1));
+        var next=service.closeDay(id,first+1);
+        assertEquals("CLOSED",next.state());
+        assertEquals(closed.closing(),next.opening());
+        assertEquals("80.000000",next.closing());
+        assertEquals("0.000000",next.difference());
+        assertEquals(closed,service.closeDay(id,first));
+    }
 }

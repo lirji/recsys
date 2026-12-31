@@ -163,4 +163,30 @@ class VerifiedReceiptPostgresTest {
         assertEquals("EXPIRED",service.submit(p,visible()).reasonCode());
         assertEquals(0,f.count("user_behavior"));
     }
+
+    /** 15 点击先到后撤权，旧标签页与重建服务都不能在撤权期补齐可见并形成行为。 */
+    @Test void pendingClickCannotBeCompletedDuringRevocation() {
+        var early=click();
+        var seen=visible();
+        var pending=service.submit(p,early);
+        assertEquals(State.PENDING,pending.state());
+        measure=false;
+        var restarted=create(true);
+        for(var tab:List.of(service,restarted)) {
+            fails(403,()->tab.find(p,early.id()));
+            fails(403,()->tab.submit(p,early));
+            fails(403,()->tab.submit(p,seen));
+        }
+        assertEquals(1,count("command"));
+        assertEquals(0,f.count("user_behavior"));
+        assertEquals(0,f.count("behavior_event_outbox"));
+        measure=true;
+        assertEquals(pending.receiptId(),restarted.find(p,early.id()).receiptId());
+        assertTrue(restarted.submit(p,seen).qualified());
+        var completed=service.submit(p,early);
+        assertEquals(State.COMPLETED,completed.state());
+        assertEquals(pending.receiptId(),completed.receiptId());
+        assertEquals(1,f.count("user_behavior"));
+        assertEquals(1,f.count("behavior_event_outbox"));
+    }
 }

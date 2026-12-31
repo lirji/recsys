@@ -204,4 +204,61 @@ class FeatureRecoveryTest {
         assertTrue(found, "保留缺口必须明确失败而不是跳过未消费记录");
         assertEquals(end, windowEnd()); job = null;
     }
+
+    /** 22 双分区、默认窗口和独立计数。曝光推进两侧水位，不能贡献热度或刷新旧窗寿命。 */
+    @Test void twoPartitionsMatchFrozenWindowAndClearAllUsers() throws Exception {
+        try(var admin=AdminClient.create(Map.of("bootstrap.servers", KAFKA.bootstrap()))) {
+            admin.createPartitions(Map.of(topic,org.apache.kafka.clients.admin.NewPartitions.increaseTo(2)))
+                    .all().get(15,TimeUnit.SECONDS);
+        }
+        try(var connection=PG.createConnection("");var sql=connection.createStatement()) {
+            sql.execute("TRUNCATE item");
+            sql.execute("INSERT INTO item SELECT n,'family-'||(n%3) FROM generate_series(1,19) AS n");
+        }
+        long end=System.currentTimeMillis()/20000*20000;
+        var settings=new FeatureSettings(KAFKA.bootstrap(),topic,"group-"+projection,projection,namespace,SOURCE,true,
+                directory.toUri().toString(),null,REDIS.getHost(),REDIS.getMappedPort(6379),PG.getJdbcUrl(),
+                PG.getUsername(),PG.getPassword(),600000,20000,30000,120000,10000,3000,"isolated-source:"+topic);
+        var counts=new HashMap<Integer,Map<String,String>>();
+        for(int user=1;user<=100;user++) {
+            var categories=new HashMap<String,String>();
+            for(int item=1;item<=20;item++) {
+                int id=(user-1)*20+item;
+                var key=Integer.toString(user).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                byte[] bytes=event(id,user,item,end-2001+id,ActionType.CLICK);
+                producer.send(new ProducerRecord<>(topic,user%2,key,bytes));
+                if(id%37==0) producer.send(new ProducerRecord<>(topic,user%2,key,bytes));
+                if(item!=20) categories.merge("family-"+item%3,"1",(a,b)->Integer.toString(Integer.parseInt(a)+1));
+            }
+            counts.put(user,categories);
+        }
+        producer.flush();
+        // 两个分区必须越过同一窗口末端。第二批水位单独触发删除最后一个成员的空窗。
+        advanceBoth(3000,end+30001);
+        start(settings,true);
+        await(()->windowEnd()==end,60);
+        assertEquals(20,redis.zcard(namespace+":hot"));
+        for(int item=1;item<=20;item++) assertEquals(100d,redis.zscore(namespace+":hot",Integer.toString(item)));
+        assertEquals(100,redis.scard(namespace+":users"));
+        assertEquals(end+120000,redis.pexpireTime(namespace+":hot"));
+        for(int user=1;user<=100;user++) {
+            String key=namespace+":user:"+user;
+            assertEquals(counts.get(user),redis.hgetAll(key));
+            assertEquals(end+120000,redis.pexpireTime(key));
+        }
+        advanceBoth(4000,end+630001);
+        await(()->windowEnd()==end+600000,60);
+        assertEquals(0,redis.scard(namespace+":users"));
+        assertEquals(0,redis.zcard(namespace+":hot"));
+        for(int i=1;i<=100;i++) assertFalse(redis.exists(namespace+":user:"+i));
+    }
+
+    private void advanceBoth(int id,long timestamp) throws Exception {
+        for(int partition=0;partition<2;partition++) {
+            int user=partition+2;
+            var key=Integer.toString(user).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            producer.send(new ProducerRecord<>(topic,partition,key,event(id+partition,user,1,timestamp,
+                    ActionType.IMPRESSION))).get(10,TimeUnit.SECONDS);
+        }
+    }
 }

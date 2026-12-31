@@ -119,4 +119,32 @@ class PersonalEdgeTest {
                 oidc.getGroupRoles(),"recsys")).extracting(a->a.getAuthority())
                 .containsExactly("ROLE_ADVERTISER","ROLE_ADMIN");
     }
+
+    /** 14 同一签发方、相同用户号和会话号，组织与受众均须与本机配置相符。 */
+    @Test void pairedOrganizationsRejectEachOthersSessions() {
+        var identities=new java.util.HashSet<String>();
+        for(String org:List.of("alpha","beta")) {
+            var config=new EdgeCasdoorProperties();
+            config.setEnabled(true);
+            config.setIssuer(issuer);
+            config.setOrganization(org);
+            config.setAudiences(List.of(client));
+            String tenant=client+"-org-"+org;
+            var edge=new PersonalEdge(security,config,scope+"-"+org,tenant);
+            for(String owner:List.of("alpha","beta")) {
+                for(String audience:List.of(client+"-org-alpha",client+"-org-beta")) {
+                    var token=auth(Map.of("owner",owner,"aud",List.of(audience),"azp",client,"sid","same"));
+                    if(!org.equals(owner) || !tenant.equals(audience)) {
+                        assertThatThrownBy(()->edge.issue(token,now)).isInstanceOf(PublicErrorException.class);
+                        continue;
+                    }
+                    var proof=InternalToken.verify(edge.issue(token,now),now.getEpochSecond(),security.getInternalSecret());
+                    var person=PersonalIdentity.parse(scope+"-"+org,proof.subject(),proof.scene());
+                    assertThat(person).isEqualTo(PersonalIdentity.fromClaims(scope+"-"+org,issuer,org,sub,tenant,"same"));
+                    assertThat(identities.add(person.subject())).isTrue();
+                }
+            }
+        }
+        assertThat(identities).hasSize(2);
+    }
 }

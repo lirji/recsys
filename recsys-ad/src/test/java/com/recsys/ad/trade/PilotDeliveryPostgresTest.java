@@ -75,14 +75,18 @@ class PilotDeliveryPostgresTest {
                 2,4999,1000,false)).accepted());
         assertThrows(PublicErrorException.class,()->d.engine.receive(d.user,UUID.randomUUID(),
                 new ReceiptRequest(view.qualificationRef(),Kind.VISIBLE,3,5000,1000,false)));
+        // 比例刚达标，连续时间差 1 毫秒时仍不可扣费。
+        assertFalse(d.engine.receive(d.user,UUID.randomUUID(),new ReceiptRequest(view.qualificationRef(),Kind.VISIBLE,
+                2,5000,999,false)).accepted());
         assertEquals("2.000000",d.f.balance().held());
         d.f.jdbc.update("UPDATE ad_pilot_v1.placement SET issuing=false WHERE scope=?",d.f.scope);
         assertThrows(PublicErrorException.class,()->d.issue(UUID.randomUUID()));
-        var actual=d.receive(view,Kind.VISIBLE);
+        var threshold=new ReceiptRequest(view.qualificationRef(),Kind.VISIBLE,2,5000,1000,false);
+        var actual=d.engine.receive(d.user,UUID.randomUUID(),threshold);
         assertTrue(actual.accepted());
         assertEquals(Status.CHARGED,actual.status());
         assertEquals(actual,d.engine.receipt(d.user,actual.commandId()));
-        assertEquals(actual,d.engine.receive(d.user,actual.commandId(),d.proof(view,Kind.VISIBLE)));
+        assertEquals(actual,d.engine.receive(d.user,actual.commandId(),threshold));
         assertFalse(d.receive(view,Kind.VISIBLE).accepted());
         assertEquals("98.000000",d.f.balance().posted());
         assertEquals(2,d.count("finance_v1.journal"));
@@ -100,9 +104,14 @@ class PilotDeliveryPostgresTest {
         assertTrue(visible.accepted());
         assertEquals(Status.HELD,visible.status());
         assertFalse(d.receive(view,Kind.RELEASE).accepted());
-        try(var pool=Executors.newFixedThreadPool(4)) {
+        try(var pool=Executors.newFixedThreadPool(6)) {
+            // 所有点击先到屏障，防止后两个任务始终等首批结算后才开始。
+            var barrier=new CyclicBarrier(6);
             var clicks=new ArrayList<Future<Receipt>>();
-            for(int i=0;i<6;i++) clicks.add(pool.submit(()->d.receive(view,Kind.CLICK)));
+            for(int i=0;i<6;i++) clicks.add(pool.submit(()->{
+                barrier.await(5,TimeUnit.SECONDS);
+                return d.receive(view,Kind.CLICK);
+            }));
             var wins=new AtomicInteger();
             for(var receipt:clicks) if(receipt.get(15,TimeUnit.SECONDS).accepted()) wins.incrementAndGet();
             assertEquals(1,wins.get());

@@ -118,6 +118,9 @@ class R9RecallPostgresTest {
                 "DB 序列应过滤弱反馈、按 item 最后正反馈去重并返回 oldest→newest");
         RecallProperties props = new RecallProperties();
         props.getMultiInterest().setPerInterestLimit(3);
+        // 独立工作树不含被忽略的权重。批次运行器先核对固定摘要，再传入只读文件。
+        String frozen=System.getProperty("batch2.mind");
+        if(frozen!=null) props.getMultiInterest().setModelPath(frozen);
         MultiInterestRecaller recaller = new MultiInterestRecaller(embeddingMapper, props);
         recaller.load();
         Assumptions.assumeTrue(recaller.isReady(),

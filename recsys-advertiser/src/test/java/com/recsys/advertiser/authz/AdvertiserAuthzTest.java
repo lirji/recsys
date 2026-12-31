@@ -208,4 +208,33 @@ class AdvertiserAuthzTest {
                 .isInstanceOfSatisfying(ResponseStatusException.class,
                         e -> assertThat(e.getStatusCode()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE));
     }
+
+    /** 17 授权快照必须完整，超上限和畸形末项不能退化为前五千条。 */
+    @Test void ownerSnapshotRejectsOverflowBeforeDeduplication() {
+        var guard=authz("enforce");
+        var login=new UsernamePasswordAuthenticationToken("owner",null,List.of(
+                new org.springframework.security.core.authority.SimpleGrantedAuthority("ROLE_ADVERTISER")));
+        SecurityContextHolder.getContext().setAuthentication(login);
+        assertThatThrownBy(()->guard.catalogOwners(5000)).isInstanceOfSatisfying(ResponseStatusException.class,
+                ex->assertThat(ex.getStatusCode().value()).isEqualTo(403));
+        verifyNoInteractions(engine);
+        login.setDetails("edge");
+        var ids=java.util.stream.IntStream.rangeClosed(1,5000).mapToObj(i->String.valueOf(5001-i)).toList();
+        var overflow=new java.util.ArrayList<>(ids);
+        overflow.add("5001");
+        var repeated=new java.util.ArrayList<>(ids);
+        repeated.add("1");
+        var malformed=new java.util.ArrayList<>(ids);
+        malformed.set(4999,"01");
+        when(engine.lookupResources(any(),eq("view"),eq("advertiser"),any()))
+                .thenReturn(ids).thenReturn(overflow).thenReturn(repeated).thenReturn(malformed)
+                .thenReturn(List.of("42"));
+        assertThat(guard.catalogOwners(5000)).containsExactlyElementsOf(
+                java.util.stream.LongStream.rangeClosed(1,5000).boxed().toList());
+        for(int i=0;i<3;i++) {
+            assertThatThrownBy(()->guard.catalogOwners(5000)).isInstanceOfSatisfying(ResponseStatusException.class,
+                    ex->assertThat(ex.getStatusCode().value()).isEqualTo(503));
+        }
+        assertThat(guard.catalogOwners(5000)).containsExactly(42L);
+    }
 }

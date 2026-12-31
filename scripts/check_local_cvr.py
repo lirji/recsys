@@ -32,20 +32,23 @@ def mvn(module, tests, output, phase, offline, *props):
             raise RuntimeError('必跑测试不完整 ' + name)
 
 
-def check(output, revision, offline):
+def check(output, revision, offline, expanded=False):
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
     samples = output / 'samples'
     model = output / 'bundle'
     metrics = output / 'metrics'
     mvn('recsys-offline', {'FrozenAdCvrPostgresTest': 'recsys-offline'}, output, 'freeze', offline,
-        '-Dcvr.test.samples=' + str(samples))
+        ('-Dbatch2.cvr=' if expanded else '-Dcvr.test.samples=') + str(samples))
     meta = json.loads((samples / 'manifest.json').read_bytes())
     if meta['mode'] != 'SYNTHETIC':
         raise RuntimeError('只允许合成输入')
+    if expanded:
+        from batch2_cvr import audit
+        audit(samples)
     with (output / 'train.log').open('xb') as logs:
         rc = subprocess.run([sys.executable, '-B', 'recsys-offline/train/train_dfm.py',
                              '--samples-dir', str(samples), '--output', str(model), '--code-revision', revision,
-                             '--min-per-class', '1', '--max-valid-nll', '10', '--epochs', '2'],
+                             '--min-per-class', '100' if expanded else '1', '--max-valid-nll', '10', '--epochs', '8' if expanded else '2'],
                             cwd=ROOT, env=dict(os.environ, OMP_NUM_THREADS='1', OPENBLAS_NUM_THREADS='1'),
                             stdout=logs, stderr=subprocess.STDOUT).returncode
     if rc:
@@ -57,16 +60,18 @@ def check(output, revision, offline):
         raise RuntimeError('模型与快照不符')
     mvn('recsys-ad-serving', {'DfmCvrServiceTest': 'recsys-ad', 'SearchAdsCvrTest': 'recsys-rec-engine',
                                'IsolatedCvrHostsIT': 'recsys-ad-serving'}, output, 'hosts', offline,
-        '-Ddfm.test.bundle=' + str(model), '-Ddfm.host.output=' + str(metrics))
+        '-Ddfm.test.bundle=' + str(model), '-Ddfm.host.output=' + str(metrics),
+        '-Dbatch2.repeat=' + str(expanded).lower())
+    count = 200 if expanded else 2
     for mode in ('in-process', 'grpc'):
         before = ''
         for idx, pin in enumerate(('none', bundle, 'none')):
             after = (metrics / f'{mode}-{idx}.prom').read_text()
-            verify(before, after, mode, pin, 'false', 'false', 2)
+            verify(before, after, mode, pin, 'false', 'false', count)
             before = after
     result = {'scope': 'SYNTHETIC_ONLY', 'samplesSha256': meta['samplesSha256'], 'quality': meta['quality'],
               'bundle': bundle, 'metrics': manifest['metrics'], 'probe': manifest['probe'],
-              'candidatesPerHost': {'off': 2, 'dfm': 2, 'rollback': 2}}
+              'candidatesPerHost': {'off': count, 'dfm': count, 'rollback': count}}
     with (output / 'result.json').open('x') as report:
         json.dump(result, report, sort_keys=True, allow_nan=False)
     print(json.dumps(result, sort_keys=True, allow_nan=False))
