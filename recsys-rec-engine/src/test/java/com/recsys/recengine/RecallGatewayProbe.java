@@ -95,6 +95,33 @@ class RecallGatewayProbe extends RecommendIntegrationTest {
         assertEquals(2L,jdbc.queryForObject("SELECT count(*) FROM user_behavior",Long.class));
         assertFalse(redis.hasKey(RedisKeys.seenItems(9060)));
         assertFalse(redis.hasKey(RedisKeys.recommendResult(9060,"feed",3,null)));
+        long elapsed = cost;
+        withGateway(bundle, dir, port, (edge, client, target, startup) -> {
+            System.out.printf("GATEWAY initialized=%s initUs=%d startupMs=%d%n",initialize,elapsed,
+                    startup);
+            var issued=new HashSet<String>();
+            var first=read(client,target,9060,"first",issued);
+            String key=RedisKeys.recommendResult(9060,"feed",3,null);
+            assertTrue(redis.hasKey(key));
+            var hot=read(client,target,9060,"hit",issued);
+            assertEquals(first.items().stream().map(i->i.itemId()).toList(),hot.items().stream().map(i->i.itemId()).toList());
+            read(client,target,9061,"distinct",issued);
+            assertTrue(redis.delete(key));
+            read(client,target,9060,"invalidate",issued);
+            assertEquals(12,issued.size());
+            String window=System.getProperty("batch2.gateway");
+            if(window!=null) measure(edge,client,target,Path.of(window),issued);
+            afterWarmup(client,target,issued);
+        });
+    }
+
+    @FunctionalInterface
+    interface GatewayCheck {
+        void verify(Process edge, HttpClient client, int target, long startup) throws Exception;
+    }
+
+    /** 只向本次随机端口转发，连同启动失败路径一起回收网关进程。 */
+    static void withGateway(Path bundle, Path dir, int port, GatewayCheck check) throws Exception {
         Path log=dir.resolve("gateway.log");
         var builder=new ProcessBuilder(Path.of(System.getProperty("java.home"),"bin","java").toString(),
                 "-Duser.home="+dir,"-Djava.net.preferIPv4Stack=true","-XX:ActiveProcessorCount=2","-Xmx768m",
@@ -113,21 +140,7 @@ class RecallGatewayProbe extends RecommendIntegrationTest {
         try (var client=HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1)
                 .connectTimeout(Duration.ofSeconds(3)).proxy(HttpClient.Builder.NO_PROXY).build()) {
             int target=ready(edge,log);
-            System.out.printf("GATEWAY initialized=%s initUs=%d startupMs=%d%n",initialize,cost,
-                    TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-gatewayStart));
-            var issued=new HashSet<String>();
-            var first=read(client,target,9060,"first",issued);
-            String key=RedisKeys.recommendResult(9060,"feed",3,null);
-            assertTrue(redis.hasKey(key));
-            var hot=read(client,target,9060,"hit",issued);
-            assertEquals(first.items().stream().map(i->i.itemId()).toList(),hot.items().stream().map(i->i.itemId()).toList());
-            read(client,target,9061,"distinct",issued);
-            assertTrue(redis.delete(key));
-            read(client,target,9060,"invalidate",issued);
-            assertEquals(12,issued.size());
-            String window=System.getProperty("batch2.gateway");
-            if(window!=null) measure(edge,client,target,Path.of(window),issued);
-            afterWarmup(client,target,issued);
+            check.verify(edge, client, target, TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-gatewayStart));
         } finally {
             edge.destroy();
             if (!edge.waitFor(10,TimeUnit.SECONDS)) {
@@ -140,7 +153,7 @@ class RecallGatewayProbe extends RecommendIntegrationTest {
     /** 子类复用同一回环网关和首访断言，单独启动混合组。 */
     void afterWarmup(HttpClient client,int target,HashSet<String> issued) throws Exception { }
 
-    private int ready(Process process,Path log) throws Exception {
+    private static int ready(Process process,Path log) throws Exception {
         long end=System.nanoTime()+TimeUnit.SECONDS.toNanos(90);
         while (System.nanoTime()<end && process.isAlive()) {
             var match=STARTED.matcher(Files.readString(log));

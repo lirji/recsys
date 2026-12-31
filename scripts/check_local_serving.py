@@ -109,6 +109,13 @@ def export_probe(project, directory, release, features, vector):
         print('模型清单摘要', probe['manifest'], '参考文件摘要', pin)
 
 
+def require_fresh_report(report, old):
+    suite = ET.parse(report).getroot()
+    if (report.stat().st_mtime_ns == old or suite.get('tests') != '1'
+            or any(suite.get(k) != '0' for k in ('skipped', 'failures', 'errors'))):
+        raise RuntimeError('本次未完成指定测试')
+
+
 def verify(project, temp):
     cutoff, dataset, scores, manifest, model = prepare(project, temp)
     data = project / 'recsys-offline/data/ml-latest-small'
@@ -120,20 +127,45 @@ def verify(project, temp):
     subprocess.run(['mvn', '-B', '-pl', 'recsys-offline,recsys-rec-engine', '-am', 'package',
                     '-Dtest=LocalServingIT,ServingBundleTest,AdLaneTest,RankEvidenceTest',
                     '-Dsurefire.failIfNoSpecifiedTests=false'], check=True, env=env, cwd=ROOT)
-    suite = ET.parse(report).getroot()
-    if (report.stat().st_mtime_ns == old or suite.get('tests') != '1'
-            or any(suite.get(k) != '0' for k in ('skipped', 'failures', 'errors'))):
-        raise RuntimeError('本次未完成指定测试')
+    require_fresh_report(report, old)
     jar, = (ROOT / 'recsys-rec-engine/target').glob('recsys-rec-engine-*.jar')
     subprocess.run(['python3', 'scripts/verify-serving-bundle.py', '--jar', jar,
                     '--directory', temp, '--sha256', digest(manifest)], check=True, cwd=ROOT)
     print('仅隔离核验通过', dataset, flush=True)
 
 
+def verify_gateway(project, temp):
+    """只在本次容器中导入评分，运行实际网关 JAR 和引擎应用上下文。"""
+    from check_local_recall import export
+    rank = temp / 'rank'
+    rank.mkdir()
+    cutoff, dataset, _, manifest, model = prepare(project, rank, scope='local48')
+    recall = temp / 'recall'
+    export(project, recall, 'local48')
+    env = dict(os.environ, PROBE_DATA=str(project / 'recsys-offline/data/ml-latest-small'),
+               PROBE_CUTOFF=str(cutoff), PROBE_DATA_ID=dataset, PROBE_BUNDLE=str(rank), PROBE_RECALL_DIR=str(recall),
+               PROBE_MODEL=digest(model / 'model.onnx'), PROBE_MANIFEST=digest(manifest),
+               NACOS_DISCOVERY='false', NACOS_ADDR='127.0.0.1:1')
+    subprocess.run(['mvn', '-B', '-pl', 'recsys-gateway,recsys-offline', '-am', 'package',
+                    '-DskipTests'], check=True, env=env, cwd=ROOT)
+    offline, = (ROOT / 'recsys-offline/target').glob('recsys-offline-*.jar')
+    gateway, = (ROOT / 'recsys-gateway/target').glob('recsys-gateway-*.jar')
+    env['BATCH2_OFFLINE_JAR'] = str(offline)
+    report = ROOT / 'recsys-rec-engine/target/surefire-reports/TEST-com.recsys.recengine.LocalGatewayServingIT.xml'
+    old = report.stat().st_mtime_ns if report.exists() else None
+    subprocess.run(['mvn', '-B', '-pl', 'recsys-rec-engine', '-am', 'test', '-Dtest=LocalGatewayServingIT',
+                    '-Dsurefire.failIfNoSpecifiedTests=false', '-Drecsys.behavior.seen-source=db',
+                    '-Dprobe.gateway=' + str(gateway)], check=True, env=env, cwd=ROOT)
+    require_fresh_report(report, old)
+    print('隔离网关核验通过', dataset, env['PROBE_MODEL'], flush=True)
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--project', type=Path, default=ROOT)
-    parser.add_argument('--export', type=Path, help='在新目录导出仅供隔离核验的模型与独立参考分')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--gateway', action='store_true', help='用网关和引擎核对实际排序、交付及曝光归因')
+    mode.add_argument('--export', type=Path, help='在新目录导出仅供隔离核验的模型与独立参考分')
     parser.add_argument('--feature-release')
     parser.add_argument('--feature-manifest', type=Path)
     parser.add_argument('--vector-version', default='none')
@@ -147,4 +179,5 @@ if __name__ == '__main__':
         if args.feature_release or args.feature_manifest or args.vector_version != 'none':
             parser.error('额外版本参数只用于导出')
         with tempfile.TemporaryDirectory() as directory:
-            verify(args.project.resolve(), Path(directory))
+            check = verify_gateway if args.gateway else verify
+            check(args.project.resolve(), Path(directory))

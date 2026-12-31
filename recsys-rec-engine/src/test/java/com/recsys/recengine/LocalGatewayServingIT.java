@@ -1,0 +1,194 @@
+package com.recsys.recengine;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.recsys.common.constant.FeatureRelease;
+import com.recsys.common.constant.RedisKeys;
+import com.recsys.common.dto.RecommendResponse;
+import com.recsys.common.experiment.ExposureAttribution;
+import com.recsys.recengine.experiment.ExperimentService;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.mock.mockito.MockBean;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.testcontainers.containers.GenericContainer;
+import org.testcontainers.containers.PostgreSQLContainer;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.utility.DockerImageName;
+
+import java.net.URI;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.HashSet;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/** 从项目原始评分构建固定特征代，经独立网关验证自然推荐交付。只允许写本用例的容器。 */
+@Testcontainers
+@SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT, properties={
+        "server.address=127.0.0.1", "management.tracing.enabled=false",
+        "spring.cloud.nacos.config.enabled=false", "spring.cloud.nacos.discovery.enabled=false",
+        "spring.cloud.nacos.config.import-check.enabled=false", "spring.cloud.service-registry.auto-registration.enabled=false",
+        "recsys.feedback.policy=v2", "recsys.rank.evidence-enabled=true", "recsys.rank.evidence-build=local-gateway",
+        "recsys.query.llm.enabled=false", "recsys.rank.strategy=v1", "recsys.experiment.enabled=true"})
+class LocalGatewayServingIT {
+    @Container static final PostgreSQLContainer<?> PG = new PostgreSQLContainer<>(
+            DockerImageName.parse("pgvector/pgvector:pg16").asCompatibleSubstituteFor("postgres"));
+    @Container static final GenericContainer<?> CACHE = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
+    @TempDir static Path directory;
+    @LocalServerPort int port;
+    @Autowired JdbcTemplate jdbc;
+    @Autowired StringRedisTemplate redis;
+    @Autowired ExperimentService experiments;
+    @Autowired ObjectMapper json;
+    @Autowired io.micrometer.core.instrument.MeterRegistry metrics;
+    @MockBean com.recsys.common.embedding.EmbeddingClient embeddings;
+    @MockBean com.recsys.ad.persistence.mapper.sharded.AdCatalogMapper ads;
+
+    /** 先发布独占训练数据和特征，再让 Spring 的读方绑定不可变代。 */
+    @DynamicPropertySource
+    static void prepare(DynamicPropertyRegistry r) throws Exception {
+        var offline = Path.of("../recsys-offline");
+        try (var db = PG.createConnection(""); var sql = db.createStatement()) {
+            sql.execute(Files.readString(offline.resolve("sql/01_schema.sql")));
+            sql.execute(Files.readString(offline.resolve("src/main/resources/db/dataset/V001__dataset.sql")));
+            sql.execute(Files.readString(offline.resolve("src/main/resources/db/dataset/V002__vectors.sql")));
+            sql.execute(Files.readString(offline.resolve("src/main/resources/db/dataset/V003__recall.sql")));
+            sql.execute(Files.readString(Path.of("src/main/resources/db/rank-evidence/V001__rank_evidence.sql")));
+        }
+        job("dataset-import", "--recsys.offline.movielens-path=" + System.getenv("PROBE_DATA"));
+        job("dataset-features", "--scope=local48", "--indexes=cf-idf", "--expected-release=none");
+        job("dataset-recall", "--scope=local48", "--bundle-dir=" + System.getenv("PROBE_RECALL_DIR"),
+                "--bundle-sha256=" + RecallCohortIT.PIN);
+        var active = CACHE.execInContainer("redis-cli", "--raw", "GET", "rec:local48:active");
+        assertEquals(0, active.getExitCode());
+        var version = FeatureRelease.parse(active.getStdout().trim());
+        assertEquals("local48", version.scope());
+        try (var db = PG.createConnection(""); var sql = db.createStatement()) {
+            assertTrue(sql.executeUpdate("""
+                    INSERT INTO item(item_id,title,category,popularity)
+                    SELECT m.item_id,m.title,split_part(m.genres,'|',1),count(r.user_id)
+                    FROM training_v1.published_movie m LEFT JOIN training_v1.published_rating r USING(dataset_id,item_id)
+                    GROUP BY m.item_id,m.title,m.genres
+                    """) > 0);
+            assertTrue(sql.executeUpdate("""
+                    INSERT INTO user_behavior(user_id,item_id,action,value,ts)
+                    SELECT user_id,item_id,'RATING',rating,to_timestamp(event_seconds)
+                    FROM training_v1.published_rating WHERE user_id <= 20
+                    """) > 0);
+        }
+        r.add("spring.datasource.url", PG::getJdbcUrl);
+        r.add("spring.datasource.username", PG::getUsername);
+        r.add("spring.datasource.password", PG::getPassword);
+        r.add("PG_HOST", PG::getHost);
+        r.add("PG_PORT", () -> PG.getMappedPort(5432).toString());
+        r.add("PG_DB", PG::getDatabaseName);
+        r.add("PG_USER", PG::getUsername);
+        r.add("PG_PASSWORD", PG::getPassword);
+        r.add("spring.data.redis.host", CACHE::getHost);
+        r.add("spring.data.redis.port", () -> CACHE.getMappedPort(6379));
+        r.add("recsys.rank.onnx-bundle-dir", () -> System.getenv("PROBE_BUNDLE"));
+        r.add("recsys.rank.onnx-bundle-sha256", () -> System.getenv("PROBE_MANIFEST"));
+        r.add("recsys.feature.release", version::id);
+        r.add("recsys.recall-bundle.enabled", () -> true);
+        r.add("recsys.recall-bundle.directory", () -> System.getenv("PROBE_RECALL_DIR"));
+        r.add("recsys.recall-bundle.sha256", () -> RecallCohortIT.PIN);
+    }
+
+    private static void job(String name, String... extra) throws Exception {
+        var args = new java.util.ArrayList<>(List.of(Path.of(System.getProperty("java.home"),"bin/java").toString(),
+                "-Xmx1200m", "-XX:ActiveProcessorCount=3", "-jar", System.getenv("BATCH2_OFFLINE_JAR"),
+                "--job=" + name, "--dataset-id=" + System.getenv("PROBE_DATA_ID"),
+                "--cutoff-seconds=" + System.getenv("PROBE_CUTOFF")));
+        args.addAll(List.of(extra));
+        var pb = new ProcessBuilder(args).redirectErrorStream(true).redirectOutput(directory.resolve(name+".log").toFile());
+        var env = pb.environment();
+        env.clear();
+        env.put("DATASET_JDBC_URL", PG.getJdbcUrl());
+        env.put("DATASET_DB_USER", PG.getUsername());
+        env.put("DATASET_DB_PASSWORD", PG.getPassword());
+        env.put("DATASET_REDIS_HOST", CACHE.getHost());
+        env.put("DATASET_REDIS_PORT", CACHE.getMappedPort(6379).toString());
+        var child = pb.start();
+        try {
+            assertTrue(child.waitFor(300, TimeUnit.SECONDS), name);
+            assertEquals(0, child.exitValue(), name);
+        } finally {
+            if (child.isAlive()) child.destroyForcibly().waitFor();
+        }
+    }
+
+    @Test void verifyDelivery() throws Exception {
+        var users = jdbc.queryForList("""
+                SELECT user_id FROM user_behavior WHERE action='RATING' AND value>=4
+                GROUP BY user_id HAVING count(*)>=5 ORDER BY user_id
+                """, Long.class).stream().filter(id -> "onnx".equals(experiments.assign(id,"feed").rankStrategy()))
+                .filter(id -> experiments.assign(id,"feed").recallChannels().contains(
+                        com.recsys.common.recall.RecallChannel.TIGER))
+                .limit(2).toList();
+        assertEquals(2, users.size());
+        var ids = new HashSet<String>();
+        var traces = new HashSet<String>();
+        RecallGatewayProbe.withGateway(Path.of(System.getProperty("probe.gateway")).toRealPath(), directory, port,
+                (edge, client, target, startup) -> {
+            for (long user : List.of(users.getFirst(), users.getLast(), users.getFirst())) {
+                var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:"+target+
+                        "/api/recommend?userId="+user+"&size=3")).timeout(Duration.ofSeconds(15)).GET().build();
+                var http = client.send(request, HttpResponse.BodyHandlers.ofByteArray());
+                assertEquals(200, http.statusCode());
+                var page = json.readValue(http.body(), RecommendResponse.class);
+                assertEquals(user, page.userId());
+                assertEquals(3, page.items().size());
+                assertNull(page.explain());
+                assertFalse(page.traceId().isBlank());
+                assertTrue(traces.add(page.traceId()));
+                var bucket = experiments.assign(user,"feed").bucketTag();
+                var seen = new HashSet<Long>();
+                for (int i=0; i<3; i++) {
+                    var item = page.items().get(i);
+                    assertTrue(seen.add(item.itemId()));
+                    assertTrue(Double.isFinite(item.score()));
+                    assertFalse(item.recallFrom().isEmpty());
+                    assertTrue(ids.add(item.exposureId()));
+                    assertEquals(0, jdbc.queryForObject("""
+                            SELECT count(*) FROM training_v1.published_rating WHERE user_id=? AND item_id=?
+                            """, Integer.class, user, item.itemId()));
+                    var key = RedisKeys.exposure(item.exposureId());
+                    assertEquals(new ExposureAttribution(user,item.itemId(),bucket).encode(),redis.opsForValue().get(key));
+                    assertTrue(redis.getExpire(key)>0);
+                    // 归因在响应前可用，数据库批量落库异步完成。
+                    long limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(8);
+                    while (jdbc.queryForObject("SELECT count(*) FROM rank_delivery_evidence WHERE exposure_id=?",
+                            Integer.class,item.exposureId()) == 0 && System.nanoTime()<limit) Thread.sleep(50);
+                    assertEquals(1,jdbc.queryForObject("""
+                            SELECT count(*) FROM user_behavior b JOIN rank_delivery_evidence e USING(exposure_id)
+                            WHERE b.exposure_id=? AND user_id=? AND item_id=? AND position=? AND bucket=?
+                            AND action='IMPRESSION' AND scene='feed' AND requested='onnx' AND served='onnx'
+                            AND reason='ok' AND artifact=?
+                            """,Integer.class,item.exposureId(),user,item.itemId(),i+1,bucket,System.getenv("PROBE_MODEL")));
+                }
+            }
+        });
+        // 只有实际返回候选才视为模型参与；单凭装载成功或落入实验桶不足以证明执行。
+        for (String channel : List.of("TWO_TOWER", "MULTI_INTEREST", "TIGER", "GRAPH")) {
+            double returned = metrics.find("recsys.recall.channel").tags("channel", channel, "outcome", "results")
+                    .counters().stream().mapToDouble(io.micrometer.core.instrument.Counter::count).sum();
+            System.out.printf("GATEWAY channel=%s nonempty=%.0f requests=3%n", channel, returned);
+            assertTrue(returned > 0, channel);
+        }
+        assertEquals(9, ids.size());
+        assertEquals(9, jdbc.queryForObject("SELECT count(*) FROM user_behavior WHERE action='IMPRESSION'",Integer.class));
+        assertEquals(9, jdbc.queryForObject("SELECT count(*) FROM rank_delivery_evidence",Integer.class));
+    }
+}
