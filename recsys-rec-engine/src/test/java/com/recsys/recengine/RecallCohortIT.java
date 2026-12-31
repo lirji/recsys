@@ -103,8 +103,25 @@ class RecallCohortIT {
                 var mind=ctx.getBean(MultiInterestRecaller.class);
                 var tiger=ctx.getBean(TigerRecaller.class);
                 assertTrue(tower.isReady() && mind.isReady() && tiger.isReady());
-                // 专项验证候选集合，不借本机宽松预算推断在线时延达标。
-                var properties = ctx.getBean(RecallProperties.class);
+                // 首轮先跑服务默认时限，不让宽松对照提前预热线程、索引和模型。
+                var defaults = ctx.getBean(RecallProperties.class);
+                var timed = new BudgetRun(defaults.getParallel());
+                var registry = new SimpleMeterRegistry();
+                try {
+                    var tasks = new RecallExecution(defaults, registry);
+                    try {
+                        var service = new MultiChannelRecallService(List.of(tower, mind, graph, tiger), defaults,
+                                ctx.getBean(RecentPositiveItemsSource.class), ctx.getBean(BehaviorSequenceSource.class),
+                                tasks);
+                        timed.measure(service, rows, histories, registry);
+                    } finally {
+                        tasks.close();
+                    }
+                } finally {
+                    registry.close();
+                }
+                // 使用另一执行器与配置，避免修改仍在退出的超时任务所见的时限。
+                var properties = new RecallProperties();
                 var parallel = properties.getParallel();
                 parallel.setTimeoutMs(3000);
                 parallel.setTotalTimeoutMs(5000);
@@ -116,7 +133,8 @@ class RecallCohortIT {
                         var service = new MultiChannelRecallService(List.of(tower, mind, graph, tiger), properties,
                                 ctx.getBean(RecentPositiveItemsSource.class), ctx.getBean(BehaviorSequenceSource.class),
                                 execution);
-                        verifyCohort(rows, histories, tower, mind, graph, tiger, service);
+                        verifyCohort(rows, histories, tower, mind, graph, tiger, service, timed);
+                        timed.report();
                     } finally {
                         execution.close();
                     }
@@ -130,7 +148,7 @@ class RecallCohortIT {
     /** 先核对参考分，再计算四路各自带来的候选增量。 */
     private void verifyCohort(JsonNode rows, Map<Long, List<Long>> histories, TwoTowerRecaller tower,
                               MultiInterestRecaller mind, GraphRecaller graph, TigerRecaller tiger,
-                              MultiChannelRecallService service) {
+                              MultiChannelRecallService service, BudgetRun timed) {
         var totals = new EnumMap<RecallChannel, Contribution>(RecallChannel.class);
         int merged = 0;
         for (var row : rows) {
@@ -142,6 +160,7 @@ class RecallCohortIT {
             check(row,"mind",raw.get(mind.channel()));
             check(row,"graph",raw.get(graph.channel()));
             check(row,"tiger",raw.get(tiger.channel()));
+            timed.compare(id, raw);
             merged += compareContributions(service, request, raw, totals);
         }
         assertEquals(4, totals.size());
@@ -153,6 +172,103 @@ class RecallCohortIT {
                     channel, stats.users, rows.size(), stats.raw, stats.raw - stats.exclusive,
                     stats.exclusive, stats.primary, unionSize);
         });
+    }
+
+    /** 请求线程冻结每次融合结果，按完整对照区分合法空集与未返回数据。 */
+    private static final class BudgetRun {
+        private record Result(RecallExplain explain, List<RecallItem> items) {}
+        private final RecallProperties.Parallel budget;
+        private final Map<Long, Result> results = new HashMap<>();
+        private final List<Long> elapsed = new ArrayList<>();
+        private final Map<String, Long> outcomes = new TreeMap<>();
+        private final Map<RecallChannel, Integer> empty = new EnumMap<>(RecallChannel.class);
+        private final Map<RecallChannel, Integer> drift = new EnumMap<>(RecallChannel.class);
+        private int complete, partial, unavailable, overBudget, retained, reference;
+
+        private BudgetRun(RecallProperties.Parallel budget) { this.budget = budget; }
+
+        private void measure(MultiChannelRecallService service, JsonNode rows, Map<Long, List<Long>> histories,
+                             SimpleMeterRegistry registry) {
+            for (var row : rows) {
+                long id = row.required("user").longValue();
+                var explain = new RecallExplain();
+                var request = new RecallContext(id, 20, "feed", List.of(), Map.of(), explain)
+                        .withBehaviorSequence(histories.get(id));
+                long start = System.nanoTime();
+                var items = service.recall(request);
+                long nanos = System.nanoTime() - start;
+                elapsed.add(nanos);
+                if (nanos > TimeUnit.MILLISECONDS.toNanos(budget.getTotalTimeoutMs())) overBudget++;
+                assertNull(results.put(id, new Result(explain, items)));
+            }
+            // 依据执行器的实际结果码分开统计 timeout、late_result、失败和排队拒绝。
+            for (var counter : registry.find("recsys.recall.channel").counters()) {
+                var id = counter.getId();
+                outcomes.put(id.getTag("channel") + "." + id.getTag("outcome"), (long) counter.count());
+            }
+            assertEquals(4L * rows.size(), outcomes.values().stream().mapToLong(Long::longValue).sum(),
+                    "单请求串行验收不应触发整请求拒绝");
+        }
+
+        private void compare(long user, Map<RecallChannel, List<RecallItem>> raw) {
+            var result = results.remove(user);
+            var explain = result.explain();
+            assertEquals(raw.keySet(), explain.perChannel().keySet());
+            var union = new HashSet<Long>();
+            var merged = new HashSet<Long>();
+            for (var item : result.items()) {
+                assertTrue(merged.add(item.itemId()));
+                assertTrue(raw.keySet().containsAll(item.channels()));
+                assertFalse(item.channels().isEmpty());
+            }
+            boolean full = true;
+            for (var channel : raw.keySet()) {
+                var expected = new HashSet<Long>();
+                raw.get(channel).forEach(item -> expected.add(item.itemId()));
+                union.addAll(expected);
+                var actual = new HashSet<Long>();
+                for (var item : result.items()) if (item.channels().contains(channel)) actual.add(item.itemId());
+                assertEquals(actual.size(), explain.perChannel().get(channel));
+                if (!explain.onTime(channel)) {
+                    assertTrue(actual.isEmpty(), "超时通道不得混入候选");
+                    full = false;
+                } else if (!actual.equals(expected)) {
+                    // 预取失败或内部降级也可能按时返回空集，不能记为真实无历史。
+                    drift.merge(channel, 1, Integer::sum);
+                    full = false;
+                } else if (expected.isEmpty()) {
+                    empty.merge(channel, 1, Integer::sum);
+                }
+            }
+            assertFalse(union.isEmpty());
+            reference += union.size();
+            merged.retainAll(union);
+            retained += merged.size();
+            if (full) complete++;
+            else if (result.items().isEmpty()) unavailable++;
+            else partial++;
+        }
+
+        private void report() {
+            assertTrue(results.isEmpty());
+            int n = elapsed.size();
+            assertEquals(n, complete + partial + unavailable);
+            long first = elapsed.getFirst();
+            elapsed.sort(Long::compareTo);
+            System.out.printf(Locale.ROOT, "budget channelMs=%d totalMs=%d prefetchMs=%d n=%d firstMs=%.3f "
+                            + "p95Ms=%.3f p99Ms=%.3f overBudget=%d complete=%d partial=%d unavailable=%d "
+                            + "retained=%d/%d legalEmpty=%s drift=%s outcomes=%s%n",
+                    budget.getTimeoutMs(), budget.getTotalTimeoutMs(), budget.getPrefetchTimeoutMs(), n,
+                    first / 1e6, elapsed.get((int)Math.ceil(n * .95) - 1) / 1e6,
+                    elapsed.get((int)Math.ceil(n * .99) - 1) / 1e6, overBudget, complete, partial, unavailable,
+                    retained, reference, empty, drift, outcomes);
+            // 默认只验证统计与集合一致性，显式要求全量时拒绝降级和超时。
+            assertTrue(complete > 0, "未完成任何一次四路对照");
+            if (Boolean.getBoolean("probe.requireFull")) {
+                assertEquals(n, complete);
+                assertEquals(0, overBudget);
+            }
+        }
     }
 
     /** 按用户计数，同件物品在不同用户处分别贡献一次。主来源不等于独有来源。 */
