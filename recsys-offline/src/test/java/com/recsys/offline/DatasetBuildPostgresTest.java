@@ -1401,6 +1401,96 @@ class DatasetBuildPostgresTest {
         }
     }
 
+    /** 新计划须先登记，再由隔离来源方重新授权，既有样本计划和基代保持不变。 */
+    private void nextProjection(String check, int revision, String base, long from, long until) throws Exception {
+        var next = document(check).put("schemaVersion", base == null ? 5 : 7)
+                .put("pipeline", "SAMPLE_BUILD").put("dimensions", 8).put("revision", revision);
+        if (base != null) next.put("baseRelease", "local:" + base).put("fromOffset", from).put("toOffset", until);
+        writePlan(next);
+        invoke("REGISTER");
+        var sample = plan;
+        ledger.update("UPDATE jobs_v1.feature_source_head SET plan_id=?,delete_watermark=? WHERE scope='local'", sample, until - 1);
+        pipeline("ranking", check, sample);
+        environment.setProperty("JOBS_PIPELINE_SHA256", plan);
+        environment.setProperty("JOBS_FEATURE_PLAN_SHA256", sample);
+    }
+
+    private String generation(int revision) {
+        return ledger.queryForObject("""
+                SELECT g.generation::text FROM jobs_v1.feature_generation g
+                JOIN jobs_api_v1.build_outputs b USING(run_id) JOIN jobs_v1.plan p ON p.plan_id=b.plan_id
+                WHERE p.revision=? AND g.state='BACKFILLED'
+                """, String.class, revision);
+    }
+
+    @Test
+    @EnabledIfSystemProperty(named = "dataset.projection.path", matches = ".+")
+    void incrementalMovieLensMatchesIndependentFullGeneration() throws Exception {
+        projectionPlan(System.getProperty("dataset.projection.path"));
+        var check = document(plan).get("plans").get(0).asText();
+        var dataset = document(check).get("datasetId").asText();
+        authorizeProjection();
+        try (var redis = projectionRedis()) {
+            invoke("PIPELINE_REGISTER_RUN");
+            long time = source.queryForObject("SELECT event_seconds*1000::bigint FROM training_v1.published_rating WHERE dataset_id=? AND row_no=1",
+                    Long.class, dataset);
+            ledger.update("INSERT INTO feature_source_v1.revision VALUES ('local',1,'RATING',1,?,?,?,2)", time, time, dataset);
+            nextProjection(check, 2, generation(1), 1, 2);
+            invoke("PIPELINE_REGISTER_RUN");
+            nextProjection(check, 3, null, 0, 2);
+            invoke("PIPELINE_REGISTER_RUN");
+            var original = redis.execInContainer("redis-cli","get","rec:local:"+generation(1)+":manifest").getStdout();
+            var delta = redis.execInContainer("redis-cli","get","rec:local:"+generation(2)+":manifest").getStdout();
+            var full = redis.execInContainer("redis-cli","get","rec:local:"+generation(3)+":manifest").getStdout();
+            assertTrue(delta.startsWith("v2|" + dataset + "|1537799250|100836|9724|610|"));
+            assertNotEquals(original, delta);
+            assertEquals(full, delta);
+            assertEquals("0", redis.execInContainer("redis-cli","exists","rec:local:active").getStdout().trim());
+        }
+    }
+
+    @Test void incrementalRatingsMatchFullAndRecoverAfterSealing() throws Exception {
+        projectionPlan(null);
+        authorizeProjection();
+        var check = document(plan).get("plans").get(0).asText();
+        var dataset = document(check).get("datasetId").asText();
+        try (var redis = projectionRedis()) {
+            invoke("PIPELINE_REGISTER_RUN");
+            String original = generation(1);
+            String old = "rec:local:" + original + ":";
+            ledger.update("INSERT INTO feature_source_v1.revision VALUES ('local',1,'RATING',1,2000000,2000000,?,10)", dataset);
+            nextProjection(check, 2, original, 1, 2);
+            // 保留旧榜和清单，篡改一个未变片也必须在领取前拒绝。
+            String unchanged = old + RedisKeys.userFeature(1);
+            redis.execInContainer("redis-cli","hset",unchanged,"extra","bad");
+            assertThrows(PublicErrorException.class, () -> invoke("PIPELINE_REGISTER_RUN"));
+            assertEquals(1, number("SELECT count(*) FROM jobs_v1.feature_generation"));
+            redis.execInContainer("redis-cli","hdel",unchanged,"extra");
+            ledger.execute("ALTER TABLE jobs_v1.feature_generation ADD CONSTRAINT crash CHECK (delete_watermark=0 OR state!='BACKFILLED')");
+            assertThrows(DataIntegrityViolationException.class, () -> invoke("PIPELINE_REGISTER_RUN"));
+            ledger.execute("ALTER TABLE jobs_v1.feature_generation DROP CONSTRAINT crash");
+            job.scheduled(plan, "xxl/1/40");
+            String corrected = generation(2);
+            assertEquals("4.5", redis.execInContainer("redis-cli","zscore",old + RedisKeys.HOT_RECALL,"7").getStdout().trim());
+            assertEquals("5", redis.execInContainer("redis-cli","zscore","rec:local:"+corrected+":"+RedisKeys.HOT_RECALL,"7").getStdout().trim());
+            // 删除使物品侧最大计数从 2 降至 1，未直接命中的物品 7 也必须重新归一化。
+            ledger.execute("INSERT INTO feature_source_v1.revision VALUES ('local',2,'USER',1,1900000,1900000,NULL,NULL)");
+            nextProjection(check, 3, corrected, 2, 3);
+            invoke("PIPELINE_REGISTER_RUN");
+            job.scheduled(plan, "xxl/1/41");
+            String delta = "rec:local:" + generation(3) + ":";
+            assertEquals("0", redis.execInContainer("redis-cli","exists",delta+RedisKeys.userFeature(1)).getStdout().trim());
+            assertEquals("1.0", redis.execInContainer("redis-cli","hget",delta+RedisKeys.itemFeature(7),"item_pop_norm").getStdout().trim());
+            nextProjection(check, 4, null, 0, 3);
+            invoke("PIPELINE_REGISTER_RUN");
+            String full = "rec:local:" + generation(4) + ":";
+            assertEquals(redis.execInContainer("redis-cli","get",full+"manifest").getStdout(),
+                    redis.execInContainer("redis-cli","get",delta+"manifest").getStdout());
+            assertEquals(4, number("SELECT count(*) FROM jobs_v1.feature_generation"));
+            assertEquals("0", redis.execInContainer("redis-cli","exists","rec:local:active").getStdout().trim());
+        }
+    }
+
     @Test void revisionGapsMutationsAndWrongTargetsFailClosed() throws Exception {
         projectionPlan(null);
         authorizeProjection();

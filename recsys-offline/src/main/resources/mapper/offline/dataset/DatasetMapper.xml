@@ -49,6 +49,14 @@
         WHERE r.dataset_id=#{id} AND r.event_seconds &lt;= #{cutoff} AND r.row_no > #{after}
         ORDER BY r.row_no LIMIT #{limit}
     </select>
+    <select id="affectedSamples" resultType="com.recsys.offline.persistence.mapper.dataset.DatasetMapper$Sample">
+        SELECT r.row_no,r.user_id,r.item_id,r.rating::float8 AS rating,
+               <include refid="category"/> AS category,r.event_seconds
+        FROM training_v1.published_rating r JOIN training_v1.published_movie m USING(dataset_id,item_id)
+        WHERE r.dataset_id=#{id} AND r.event_seconds &lt;= #{cutoff}
+          AND r.row_no = ANY(#{rows,jdbcType=ARRAY,typeHandler=com.recsys.persistence.typehandler.IntegerArrayTypeHandler})
+        ORDER BY r.row_no
+    </select>
     <insert id="create">
         INSERT INTO training_v1.dataset_batch(dataset_id,cutoff_seconds,movie_count,rating_count)
         VALUES (#{datasetId},#{cutoffSeconds},#{movieCount},#{ratingCount})

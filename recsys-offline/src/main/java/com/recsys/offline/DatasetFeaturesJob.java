@@ -151,8 +151,7 @@ public final class DatasetFeaturesJob implements OfflineJob {
                 if (row == null) continue;
                 items.computeIfAbsent(row.itemId(), k -> new Stats()).add(row.rating());
                 var user = users.computeIfAbsent(row.userId(), k -> new Stats());
-                user.add(row.rating());
-                user.categories.computeIfAbsent(row.category(), k -> new Stats()).add(row.rating());
+                user.addUser(row);
                 double weight = FeedbackPolicy.interestWeight(ActionType.RATING, row.rating());
                 if (weight > 0) {
                     hot.merge(row.itemId(), weight, Double::sum);
@@ -168,11 +167,28 @@ public final class DatasetFeaturesJob implements OfflineJob {
     /** 与旧 build-features 的字段名、总体标准差和四位舍入保持一致。 */
     static final class Stats {
         private int count;
+        private Map<String, String> frozen;
+
+        /** 基代只能按原字段复用，无法从四位小数反推原始统计。 */
+        static Stats frozen(int count, Map<String, String> fields) {
+            var stats = new Stats();
+            stats.count = count;
+            stats.frozen = new TreeMap<>(fields);
+            return stats;
+        }
+
+        boolean copied() { return frozen != null; }
+
+        void addUser(DatasetMapper.Sample row) {
+            add(row.rating());
+            categories.computeIfAbsent(row.category(), k -> new Stats()).add(row.rating());
+        }
         private double sum;
         private double squares;
         private final Map<String, Stats> categories = new TreeMap<>();
 
         void add(double rating) {
+            if (copied()) throw new IllegalStateException("已封存特征不可继续聚合");
             count++;
             sum += rating;
             squares += rating * rating;
@@ -181,6 +197,7 @@ public final class DatasetFeaturesJob implements OfflineJob {
         int count() { return count; }
 
         Map<String, String> features(int maximum, boolean item) {
+            if (copied()) return frozen;
             var fields = new TreeMap<String, String>();
             double logMax = Math.log1p(maximum);
             double avg = sum / count;

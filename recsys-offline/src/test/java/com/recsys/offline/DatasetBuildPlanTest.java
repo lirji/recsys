@@ -33,6 +33,27 @@ class DatasetBuildPlanTest {
         assertThrows(PublicErrorException.class, () -> read(plan.put("schemaVersion", 3).put("pipeline", "DATASET_CHECK")));
     }
 
+    @Test void incrementalPlanBindsReleaseRangeAndProjectionWithoutChangingFullPlans() throws Exception {
+        var raw = ReleaseAuditPlan.JSON.createObjectNode().put("schemaVersion", 5).put("pipeline", "SAMPLE_BUILD")
+                .put("scope", "local").put("businessWindow", 100).put("cutoff", 90).put("dimensions", 8)
+                .put("datasetId", "a".repeat(64)).put("revision", 2);
+        var full = read(raw);
+        raw.put("baseRelease", "local:" + java.util.UUID.randomUUID()).put("fromOffset", 1).put("toOffset", 3);
+        assertThrows(PublicErrorException.class, () -> read(raw));
+        var delta = read(raw.put("schemaVersion", 7));
+        assertNotEquals(full.key("id").inputDigest(), delta.key("id").inputDigest());
+        var pipeline = new DatasetPipeline("ranking", java.util.List.of(new DatasetPipeline.Node("sample", delta)));
+        assertThrows(PublicErrorException.class, () -> pipeline.checkProjection(""));
+        pipeline.checkProjection("sample");
+        assertNotEquals(delta.key("id").inputDigest(), read(raw.put("toOffset", 4)).key("id").inputDigest());
+        assertThrows(PublicErrorException.class, () -> read(raw.put("fromOffset", 4)));
+        assertThrows(PublicErrorException.class, () -> read(raw.put("fromOffset", 0)));
+        assertThrows(PublicErrorException.class, () -> read(raw.put("fromOffset", 1)
+                .put("baseRelease", "other:" + java.util.UUID.randomUUID())));
+        raw.remove("baseRelease");
+        assertThrows(PublicErrorException.class, () -> read(raw));
+    }
+
     @Test void sampleAndQualityInputsAreStrictlySeparated() throws Exception {
         var raw = ReleaseAuditPlan.JSON.createObjectNode().put("schemaVersion", 5).put("pipeline", "SAMPLE_BUILD")
                 .put("scope", "local").put("businessWindow", 100).put("cutoff", 90)

@@ -52,7 +52,7 @@ class DatasetIndexBuildTest {
     }
 
     @Test void indexIdentityRequiresTheExactDictionary() {
-        var plan = new DatasetBuildPlan(4, "INDEX_BUILD", "scope", 100, 100, "a".repeat(64), 1, "none", 0, "none", "none");
+        var plan = new DatasetBuildPlan(4, "INDEX_BUILD", "scope", 100, 100, "a".repeat(64), 1, "none", 0, "none", "none", "none", 0, 0);
         String id = "b".repeat(64);
         assertThrows(PublicErrorException.class, () -> plan.key(id));
         assertNotEquals(plan.key(id, "c".repeat(64)), plan.key(id, "d".repeat(64)));

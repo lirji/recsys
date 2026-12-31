@@ -1,6 +1,16 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.recsys.offline.persistence.mapper.jobs.FeatureGenerationMapper">
+    <select id="base" resultType="com.recsys.offline.persistence.mapper.jobs.FeatureGenerationMapper$Base">
+        SELECT g.manifest_sha,extract(epoch FROM g.expires_at)::bigint expires,g.calculation_sha
+        FROM jobs_v1.feature_generation g
+        JOIN jobs_api_v1.build_outputs b ON b.scope=g.scope AND b.run_id=g.run_id AND b.manifest_sha=g.source_sha
+        JOIN jobs_v1.plan p ON p.plan_id=b.plan_id
+        WHERE g.scope=#{scope} AND g.generation=#{generation} AND g.state='BACKFILLED'
+          AND g.expires_at > clock_timestamp() AND g.definition_sha=#{definition}
+          AND b.target='SAMPLE_BUILD' AND b.dataset_id=#{dataset} AND p.revision &lt; #{revision}
+          AND g.cutoff_ms=#{cutoff} AND g.delete_watermark=#{watermark}
+    </select>
     <select id="revisions" resultType="com.recsys.offline.persistence.mapper.jobs.FeatureGenerationMapper$Revision" timeout="30">
         SELECT source_revision,entity,entity_ref,event_ms,available_ms,dataset_id,half_stars
         FROM jobs_api_v1.feature_revisions

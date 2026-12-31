@@ -54,6 +54,8 @@ record DatasetPipeline(String preset, List<Node> nodes) {
 
     /** 只允许本机绑定清单中明确列出的样本计划，预检与执行沿用同一规则。 */
     void checkProjection(String projection) {
+        // 增量计划必须实际执行投影，避免只完成样本节点就被当作回填成功。
+        require(nodes.stream().noneMatch(n -> n.plan().incremental() && !n.id().equals(projection)));
         require(projection.isEmpty() || nodes.stream().anyMatch(n -> n.plan().samples() && n.id().equals(projection)));
     }
 

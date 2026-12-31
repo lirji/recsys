@@ -49,7 +49,7 @@ final class FeaturePublisher {
     /** 不重用失败代。临时数据七天自动回收，清单和指针比数据提前一小时过期。 */
     void publish(FeatureRelease release, String expected, String dataset, long cutoff,
                  DatasetFeaturesJob.Data data) throws Exception {
-        seal(release, expected, dataset, cutoff, data, true);
+        seal(release, expected, dataset, cutoff, data, true, null, null);
     }
 
     /** 仅封存随机新代。脚本不接收线上指针键，后续核验无需更改服务版本。 */
@@ -61,17 +61,26 @@ final class FeaturePublisher {
 
     /** 持久投影必须先登记随机代号，沿用同一独占写入检查。 */
     void stage(FeatureRelease release, String dataset, long cutoff, DatasetFeaturesJob.Data data) throws Exception {
-        seal(release, "", dataset, cutoff, data, false);
+        seal(release, "", dataset, cutoff, data, false, null, null);
+    }
+
+    /** 只复制已验证基代中的未变分区，目标代仍走独占领取与完整封存。 */
+    void stageDelta(FeatureRelease target, String dataset, long cutoff, DatasetFeaturesJob.Data data,
+                    FeatureRelease base, DatasetFeaturesJob.Data previous) throws Exception {
+        require(base.scope().equals(target.scope()) && !base.equals(target) && data.indexes() == null);
+        seal(target, "", dataset, cutoff, data, false, base, previous);
     }
 
     private void seal(FeatureRelease release, String expected, String dataset, long cutoff,
-                      DatasetFeaturesJob.Data data, boolean publish) throws Exception {
+                      DatasetFeaturesJob.Data data, boolean publish,
+                      FeatureRelease base, DatasetFeaturesJob.Data previous) throws Exception {
         String claim = release.prefix() + "building";
         require(Boolean.TRUE.equals(redis.opsForValue().setIfAbsent(claim, dataset, RETENTION)));
         Long millis = redis.execute((RedisCallback<Long>) c -> c.serverCommands().time());
         require(millis != null);
         long expires = millis / 1000 + MANIFEST_TTL;
-        String manifest = process(release, dataset, cutoff, data, true);
+        if (base != null) copyHot(base, release, previous.hot(), data.hot());
+        String manifest = process(release, dataset, cutoff, data, true, base);
         // 单机小批次发布时，在同一个脚本内拒绝被逐出、永久或早于清单失效的键。
         var keys = new ArrayList<>(List.of(publish ? release.pointer() : claim, release.manifest(), claim));
         keys.addAll(dataKeys(release, data));
@@ -101,7 +110,7 @@ final class FeaturePublisher {
     void verify(FeatureRelease release, String dataset, long cutoff, DatasetFeaturesJob.Data data) throws Exception {
         String manifest = redis.opsForValue().get(release.manifest());
         require(FeatureRelease.validManifest(manifest));
-        require(manifest.equals(process(release, dataset, cutoff, data, false)));
+        require(manifest.equals(process(release, dataset, cutoff, data, false, null)));
         // 每页先读清单的剩余毫秒数，后读每个分区。只用只读命令，不续期、不要求脚本写权限。
         var keys = dataKeys(release, data);
         for (int start = 0; start < keys.size(); start += PAGE) {
@@ -133,18 +142,18 @@ final class FeaturePublisher {
     }
 
     private String process(FeatureRelease release, String dataset, long cutoff, DatasetFeaturesJob.Data data,
-                           boolean build) throws Exception {
+                           boolean build, FeatureRelease base) throws Exception {
         var hash = MessageDigest.getInstance("SHA-256");
-        hashes(release, data.items(), true, hash, build);
-        hashes(release, data.users(), false, hash, build);
+        hashes(release, data.items(), true, hash, build, base);
+        hashes(release, data.users(), false, hash, build, base);
         String hot = release.prefix() + RedisKeys.HOT_RECALL;
         var entries = new LinkedHashSet<ZSetOperations.TypedTuple<String>>();
         for (var row : data.hot().entrySet()) {
             entries.add(ZSetOperations.TypedTuple.of(row.getKey().toString(), row.getValue()));
             hash.update(bytes("hot/" + row.getKey() + "/" + row.getValue() + "\n"));
-            if (entries.size() == PAGE) flushHot(hot, entries, build);
+            if (entries.size() == PAGE) flushHot(hot, entries, build && base == null);
         }
-        if (!entries.isEmpty()) flushHot(hot, entries, build);
+        if (!entries.isEmpty()) flushHot(hot, entries, build && base == null);
         require(Long.valueOf(data.hot().size()).equals(redis.opsForZSet().size(hot)));
         require(redis.getExpire(hot) > 0);
         String counts = dataset + "|" + cutoff + "|" + data.rows() + "|" + data.items().size()
@@ -255,13 +264,72 @@ final class FeaturePublisher {
         require(Long.valueOf(values.size()).equals(fields.size(key)) && redis.getExpire(key) > 0);
     }
 
+    /** 基代哈希按原有字段排序参与清单摘要，不信任单独的 Redis 清单。 */
+    Map<Long, DatasetFeaturesJob.Stats> frozen(FeatureRelease base, Map<Long,Integer> counts, boolean item) {
+        var result = new java.util.TreeMap<Long, DatasetFeaturesJob.Stats>();
+        var ids = counts.keySet().iterator();
+        while (ids.hasNext()) {
+            var page = new ArrayList<Long>();
+            while (ids.hasNext() && page.size() < PAGE) page.add(ids.next());
+            var values = redis.executePipelined((RedisCallback<Object>) connection -> {
+                for (long id : page) connection.hashCommands().hGetAll(bytes(base.prefix()
+                        + (item ? RedisKeys.itemFeature(id) : RedisKeys.userFeature(id))));
+                return null;
+            });
+            require(values.size() == page.size());
+            for (int i = 0; i < page.size(); i++) {
+                long id = page.get(i);
+                require(values.get(i) instanceof Map<?,?> fields && !fields.isEmpty());
+                var fields = new java.util.TreeMap<String,String>();
+                ((Map<?,?>) values.get(i)).forEach((k,v) -> fields.put((String) k, (String) v));
+                result.put(id, DatasetFeaturesJob.Stats.frozen(counts.get(id), fields));
+            }
+        }
+        return result;
+    }
+
+    // COPY 不覆盖同名键，复制与设置新代寿命在同一脚本内完成，绝不续期基代。
+    private static final String COPY = """
+            if redis.call('COPY',KEYS[1],KEYS[2]) ~= 1 then return 0 end
+            return redis.call('EXPIRE',KEYS[2],ARGV[1])
+            """;
+
+    /** 热榜先复制，再按分数差异分批删除或替换，封存前仍逐项对照分数和基数。 */
+    private void copyHot(FeatureRelease base, FeatureRelease target, Map<Long,Double> previous, Map<Long,Double> current) {
+        String key = target.prefix() + RedisKeys.HOT_RECALL;
+        require(Long.valueOf(1).equals(redis.execute(new DefaultRedisScript<>(COPY, Long.class),
+                List.of(base.prefix() + RedisKeys.HOT_RECALL, key), Long.toString(RETENTION.toSeconds()))));
+        // 新成员必须先加入，避免移除最后一个旧成员时 Redis 删除键并丢失有效期。
+        var ids = new LinkedHashSet<>(current.keySet());
+        ids.addAll(previous.keySet());
+        var changed = ids.stream().filter(id -> !java.util.Objects.equals(previous.get(id), current.get(id))).iterator();
+        var patch = new DefaultRedisScript<Long>("""
+                if redis.call('TTL',KEYS[1]) <= 0 then return 0 end
+                for i=1,#ARGV,2 do
+                    if ARGV[i+1] == '' then redis.call('ZREM',KEYS[1],ARGV[i])
+                    else redis.call('ZADD',KEYS[1],ARGV[i+1],ARGV[i]) end
+                end
+                return 1
+                """, Long.class);
+        while (changed.hasNext()) {
+            var args = new ArrayList<String>();
+            while (args.size() < PAGE * 2 && changed.hasNext()) {
+                long id = changed.next();
+                args.add(Long.toString(id));
+                args.add(current.containsKey(id) ? current.get(id).toString() : "");
+            }
+            require(Long.valueOf(1).equals(redis.execute(patch, List.of(key), args.toArray())));
+        }
+    }
+
     /** 每页同时回读，不将短写、旧字段或丢失的过期时间当作完成。 */
     private void hashes(FeatureRelease release, Map<Long, DatasetFeaturesJob.Stats> rows,
-                       boolean item, MessageDigest hash, boolean build) {
+                       boolean item, MessageDigest hash, boolean build, FeatureRelease base) {
         int max = rows.values().stream().mapToInt(DatasetFeaturesJob.Stats::count).max().orElseThrow();
         var iterator = rows.entrySet().iterator();
         while (iterator.hasNext()) {
             var page = new ArrayList<Map.Entry<String, Map<String, String>>>();
+            var copies = new java.util.HashMap<String,String>();
             while (iterator.hasNext() && page.size() < PAGE) {
                 var row = iterator.next();
                 String key = item ? RedisKeys.itemFeature(row.getKey()) : RedisKeys.userFeature(row.getKey());
@@ -269,11 +337,19 @@ final class FeaturePublisher {
                 hash.update(bytes(key + "\n"));
                 fields.forEach((k, v) -> hash.update(bytes(k.length() + ":" + k + "=" + v + "\n")));
                 page.add(Map.entry(release.prefix() + key, fields));
+                if (build && row.getValue().copied()) {
+                    require(base != null);
+                    copies.put(release.prefix() + key, base.prefix() + key);
+                }
             }
             var results = redis.executePipelined((RedisCallback<Object>) connection -> {
                 for (var entry : page) {
                     byte[] key = bytes(entry.getKey());
-                    if (build) {
+                    if (copies.containsKey(entry.getKey())) {
+                        connection.scriptingCommands().eval(bytes(COPY),
+                                org.springframework.data.redis.connection.ReturnType.INTEGER, 2,
+                                bytes(copies.get(entry.getKey())), key, bytes(Long.toString(RETENTION.toSeconds())));
+                    } else if (build) {
                         var args = new ArrayList<byte[]>();
                         args.add(key);
                         args.add(bytes(Long.toString(RETENTION.toSeconds())));

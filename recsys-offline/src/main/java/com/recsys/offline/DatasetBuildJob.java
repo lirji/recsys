@@ -58,7 +58,9 @@ public final class DatasetBuildJob implements OfflineJob {
             return;
         }
         var plan = DatasetBuildPlan.read(directory, id, env.getProperty("JOBS_SCOPE", ""));
-        require(!action.equals("EXPORT") || plan.samples());
+        // 增量修订仅应用于待验投影，不能把未修订的冻结样本当成增量训练文件导出。
+        require(!action.equals("EXPORT") || (plan.samples() && !plan.incremental()));
+        require(!plan.incremental() || !action.equals("RUN"));
         var log = LoggerFactory.getLogger(DatasetBuildJob.class);
         if (action.equals("VALIDATE") && !plan.quality()) {
             JobRunService.validate(work(plan, id, null).steps());

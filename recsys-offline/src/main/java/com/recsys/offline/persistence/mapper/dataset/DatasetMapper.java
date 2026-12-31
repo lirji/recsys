@@ -29,6 +29,10 @@ public interface DatasetMapper {
     List<Sample> samples(@Param("id") String id, @Param("cutoff") long cutoff,
                          @Param("after") int after, @Param("limit") int limit);
 
+    /** 按已冻结原始行号只取本次需要重算的评分及其首分类。 */
+    List<Sample> affectedSamples(@Param("id") String id, @Param("cutoff") long cutoff,
+                                 @Param("rows") Integer[] rows);
+
     /** 同摘要并发创建仅一方成功。 */
     int create(Header header);
     /** 核对不可变头并锁定版本，串行处理同一批次。 */

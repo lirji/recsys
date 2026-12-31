@@ -51,6 +51,14 @@ final class DatasetCheckSource {
     /** 词典查询复用同一训练库的只读配置，不从运行库解析词干。 */
     DatasetMapper dictionary() { return dataset; }
 
+    /** 投影仅在所有来源分片通过核对后调用。复用冻结行，避免再次读取整批训练库评分。 */
+    void verifiedRatings(java.util.function.Consumer<Rating> visitor) throws InterruptedException {
+        for (var part : ratings) {
+            if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+            part.expected().forEach(visitor);
+        }
+    }
+
     /** 发布清单汇总须与完整快照行数相等。 */
     long rows() { return (long) header.movieCount() + header.ratingCount(); }
     /** 先验证目录，再检查预检已确认外键与截点的完整行为序列。 */

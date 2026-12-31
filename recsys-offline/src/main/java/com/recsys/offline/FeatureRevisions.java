@@ -27,6 +27,15 @@ final class FeatureRevisions {
     /** 原有独立构建不引用运行账，保持原评分口径。 */
     FeatureRevisions() {}
 
+    /** 每次遍历独立消费订正目标，防止第二次读取漏掉已验证的订正。 */
+    FeatureRevisions copy() {
+        var copy = new FeatureRevisions();
+        copy.users.putAll(users);
+        copy.items.putAll(items);
+        copy.corrections.putAll(corrections);
+        return copy;
+    }
+
     /** 每页校验连续性。摘要包含所有修订，即便订正尚不可见或属于另一批次。 */
     static FeatureRevisions read(FeatureGenerationMapper mapper, DatasetBuildPlan plan,
                                  long watermark, StringBuilder offsets) throws Exception {

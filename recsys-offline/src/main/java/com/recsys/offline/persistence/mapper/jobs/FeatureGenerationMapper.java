@@ -9,6 +9,13 @@ public interface FeatureGenerationMapper {
                 String calculationSha, long cutoffMs, String offsetsSha, long watermark) {}
     record Entry(UUID generation, String state, boolean overdue, String manifestSha, Long expires) {}
 
+    record Base(String manifestSha, long expires, String calculationSha) {}
+
+    /** 只承认同范围、同批数据、同截点和同定义的更早成功版本。 */
+    Base base(@Param("scope") String scope, @Param("generation") UUID generation,
+              @Param("dataset") String dataset, @Param("revision") int revision, @Param("cutoff") long cutoff,
+              @Param("watermark") long watermark, @Param("definition") String definition);
+
     record Revision(long sourceRevision, String entity, long entityRef, long eventMs, long availableMs,
                     String datasetId, Integer halfStars) {}
 
