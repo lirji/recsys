@@ -2,10 +2,17 @@ package com.recsys.recengine;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.recsys.common.recall.RecallChannel;
 import com.recsys.common.recall.RecallContext;
+import com.recsys.common.recall.RecallExplain;
 import com.recsys.common.recall.RecallItem;
+import com.recsys.recall.BehaviorSequenceSource;
+import com.recsys.recall.MultiChannelRecallService;
+import com.recsys.recall.RecallProperties;
+import com.recsys.recall.execution.RecallExecution;
 import com.recsys.recall.channel.*;
 import com.recsys.recall.persistence.mapper.primary.RecallInputMapper;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.utility.DockerImageName;
@@ -88,22 +95,115 @@ class RecallCohortIT {
         try(var pg=new PostgreSQLContainer<>(image)) {
             pg.start();
             load(pg,bundle);
-            LocalIndexesIT.app(bundle,true,inputs,pg.getJdbcUrl(),"reader",readerSecret,PIN).run(ctx->{
+            LocalIndexesIT.app(bundle,true,inputs,pg.getJdbcUrl(),"reader",readerSecret,PIN)
+                    .withUserConfiguration(RecentPositiveItemsSource.class, BehaviorSequenceSource.class)
+                    .run(ctx->{
                 var tower=ctx.getBean(TwoTowerRecaller.class);
                 var graph=ctx.getBean(GraphRecaller.class);
                 var mind=ctx.getBean(MultiInterestRecaller.class);
                 var tiger=ctx.getBean(TigerRecaller.class);
                 assertTrue(tower.isReady() && mind.isReady() && tiger.isReady());
-                for(var row:rows) {
-                    long id=row.required("user").longValue();
-                    var request=new RecallContext(id,20,"feed").withBehaviorSequence(histories.get(id));
-                    check(row,"tower",tower.recall(request));
-                    check(row,"mind",mind.recall(request));
-                    check(row,"graph",graph.recall(request));
-                    check(row,"tiger",tiger.recall(request));
+                // 专项验证候选集合，不借本机宽松预算推断在线时延达标。
+                var properties = ctx.getBean(RecallProperties.class);
+                var parallel = properties.getParallel();
+                parallel.setTimeoutMs(3000);
+                parallel.setTotalTimeoutMs(5000);
+                parallel.setPrefetchTimeoutMs(1000);
+                var meters = new SimpleMeterRegistry();
+                try {
+                    var execution = new RecallExecution(properties, meters);
+                    try {
+                        var service = new MultiChannelRecallService(List.of(tower, mind, graph, tiger), properties,
+                                ctx.getBean(RecentPositiveItemsSource.class), ctx.getBean(BehaviorSequenceSource.class),
+                                execution);
+                        verifyCohort(rows, histories, tower, mind, graph, tiger, service);
+                    } finally {
+                        execution.close();
+                    }
+                } finally {
+                    meters.close();
                 }
             });
         }
+    }
+
+    /** 先核对参考分，再计算四路各自带来的候选增量。 */
+    private void verifyCohort(JsonNode rows, Map<Long, List<Long>> histories, TwoTowerRecaller tower,
+                              MultiInterestRecaller mind, GraphRecaller graph, TigerRecaller tiger,
+                              MultiChannelRecallService service) {
+        var totals = new EnumMap<RecallChannel, Contribution>(RecallChannel.class);
+        int merged = 0;
+        for (var row : rows) {
+            long id = row.required("user").longValue();
+            var request = new RecallContext(id,20,"feed").withBehaviorSequence(histories.get(id));
+            var raw = Map.of(tower.channel(), tower.recall(request), mind.channel(), mind.recall(request),
+                    graph.channel(), graph.recall(request), tiger.channel(), tiger.recall(request));
+            check(row,"tower",raw.get(tower.channel()));
+            check(row,"mind",raw.get(mind.channel()));
+            check(row,"graph",raw.get(graph.channel()));
+            check(row,"tiger",raw.get(tiger.channel()));
+            merged += compareContributions(service, request, raw, totals);
+        }
+        assertEquals(4, totals.size());
+        assertEquals(merged, totals.values().stream().mapToInt(c -> c.primary).sum());
+        int unionSize = merged;
+        totals.forEach((channel, stats) -> {
+            assertTrue(stats.exclusive > 0, channel.name());
+            System.out.printf("recall %s users=%d/%d raw=%d shared=%d exclusive=%d primary=%d merged=%d%n",
+                    channel, stats.users, rows.size(), stats.raw, stats.raw - stats.exclusive,
+                    stats.exclusive, stats.primary, unionSize);
+        });
+    }
+
+    /** 按用户计数，同件物品在不同用户处分别贡献一次。主来源不等于独有来源。 */
+    private static final class Contribution {
+        int users, raw, exclusive, primary;
+    }
+
+    /** 保持历史和配额不变，实跑四路及四组逐路关闭的对照，逐物品验证来源归属。 */
+    private int compareContributions(MultiChannelRecallService service, RecallContext request,
+                                     Map<RecallChannel, List<RecallItem>> raw,
+                                     Map<RecallChannel, Contribution> totals) {
+        var enabled = EnumSet.copyOf(raw.keySet());
+        var all = mergedCandidates(service, request, raw, enabled);
+        for (var channel : raw.keySet()) {
+            var others = EnumSet.copyOf(enabled);
+            others.remove(channel);
+            var remaining = mergedCandidates(service, request, raw, others);
+            var stats = totals.computeIfAbsent(channel, ignored -> new Contribution());
+            if (!raw.get(channel).isEmpty()) stats.users++;
+            stats.raw += raw.get(channel).size();
+            stats.exclusive += all.size() - remaining.size();
+            stats.primary += (int) all.stream().filter(i -> i.channel() == channel).count();
+        }
+        return all.size();
+    }
+
+    /** 独立汇总单路结果，超时或异常不可冒充冷用户的合法空集。 */
+    private List<RecallItem> mergedCandidates(MultiChannelRecallService service, RecallContext request,
+                                              Map<RecallChannel, List<RecallItem>> raw,
+                                              Set<RecallChannel> enabled) {
+        var explain = new RecallExplain();
+        var merged = service.recall(new RecallContext(request.userId(), request.size(), request.scene(),
+                List.copyOf(enabled), request.params(), explain).withBehaviorSequence(request.behaviorSequence()));
+        assertEquals(enabled, explain.perChannel().keySet());
+        var sources = new HashMap<Long, Set<RecallChannel>>();
+        for (var channel : enabled) {
+            assertTrue(explain.onTime(channel), channel.name());
+            assertEquals(raw.get(channel).size(), explain.perChannel().get(channel), channel.name());
+            for (var item : raw.get(channel)) {
+                sources.computeIfAbsent(item.itemId(), ignored -> EnumSet.noneOf(RecallChannel.class)).add(channel);
+            }
+        }
+        assertEquals(sources.size(), merged.size());
+        for (var item : merged) {
+            assertEquals(sources.remove(item.itemId()), Set.copyOf(item.channels()));
+            assertEquals(item.channels().size(), Set.copyOf(item.channels()).size());
+            assertEquals(item.channel(), item.channels().getFirst());
+            assertTrue(Double.isFinite(item.recallScore()));
+        }
+        assertTrue(sources.isEmpty());
+        return merged;
     }
 
     /** 向量按精确顺序比较。TIGER 同码整组比较，避免把并列的内部迭代顺序当成模型误差。 */
