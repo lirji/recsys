@@ -31,6 +31,8 @@ class RankReadinessTest(unittest.TestCase):
 
     def docker(self, *args):
         self.calls.append(args)
+        if args[:2] == ("exec", "engine-id"):
+            return self.metrics
         if args[0] == "exec":
             return json.dumps(self.active)
         if args[0] == "image":
@@ -43,10 +45,10 @@ class RankReadinessTest(unittest.TestCase):
             env = self.engine if service == "rec-engine" else self.gateway
         labels = {"com.docker.compose.project": project, "com.docker.compose.service": service,
                   audit.REVISION: "2" * 40}
-        return json.dumps([{"Config": {"Labels": labels, "Env": [f"{k}={v}" for k, v in env.items()]},
+        return json.dumps([{"Id": "engine-id", "Config": {"Labels": labels, "Env": [f"{k}={v}" for k, v in env.items()]},
                             "Image": "sha256:" + "1" * 64, "State": {"Running": True}, "Mounts": []}])
 
-    def run_audit(self, fail=False):
+    def run_audit(self, fail=False, runtime=False):
         out = io.StringIO()
         checks = {"check_recall_bundle": lambda spec: {"scope": "scope"},
                   "check_rank_bundle": lambda spec, recall: {"release": self.release}}
@@ -59,8 +61,34 @@ class RankReadinessTest(unittest.TestCase):
         checks["check_feature_manifest"] = verify
         with patch.object(audit, "docker", self.docker), patch.dict(audit.guard, checks), \
                 patch.object(audit, "check_origin", return_value=True), redirect_stdout(out):
-            result = audit.main()
+            result = audit.main(["--runtime"] if runtime else [])
         return result, out.getvalue()
+
+    def test_process_snapshot_separates_requested_and_served(self):
+        self.metrics = ('recsys_rank_total{served="onnx",requested="onnx",reason="ok"} 1.2E1\n'
+                        'recsys_rank_total{reason="ok",requested="v1",served="rule",} 99.0')
+        code, text = self.run_audit(runtime=True)
+        self.assertEqual(0, code)
+        self.assertIn("ONNX 请求 12，实际服务 12", text)
+        self.metrics += '\nrecsys_recommend_empty_total{stage="recall",} 4.0'
+        code, text = self.run_audit(runtime=True)
+        self.assertEqual(1, code)
+        self.assertIn("空召回 4", text)
+        self.metrics = self.metrics.splitlines()[0] + '\nrecsys_rank_total{reason="not_ready",requested="onnx",served="rule",} 2.0'
+        code, text = self.run_audit(runtime=True)
+        self.assertEqual(1, code)
+        self.assertIn("ONNX 请求 14，实际服务 12", text)
+        self.assertIn("not_ready 2", text)
+        self.assertEqual(0, self.run_audit()[0])
+
+    def test_runtime_without_reliable_samples_is_unverified(self):
+        good = 'recsys_rank_total{reason="ok",requested="onnx",served="onnx"} '
+        for invalid in ("", good + "0", good + "NaN", good + "0.5", good + "1\n" + good + "1",
+                        good + '1\nrecsys_rank_total{reason="SECRET-MARKER"} 1'):
+            self.metrics = invalid
+            code, text = self.run_audit(runtime=True)
+            self.assertEqual(2, code)
+            self.assertNotIn("SECRET-MARKER", text)
 
     def test_lists_gaps_even_when_inputs_missing(self):
         self.engine = {"RECSYS_INTERNAL_SECRET": "SECRET-MARKER"}

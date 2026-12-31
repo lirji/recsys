@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
 """只读检查本机 Docker 的 ONNX 实验准入缺口。运行 python3 scripts/check_rank_readiness.py。
 
-退出码 1 表示发现配置缺口，2 表示部分资源无法核验。0 仅代表本机静态条件满足。
+退出码 1 表示发现配置缺口，2 表示部分资源无法核验。默认仅检查静态条件。
+--runtime 另查引擎进程累计计数，历史回退或空召回返回 1，无 ONNX 样本返回 2。
 不切换指针、不调用实验接口、不创建授权或回退配置，不代表成员已经实际接流。
 """
+import argparse
 import hashlib
+from collections import Counter
+from decimal import Decimal
 import json
 import re
 import runpy
@@ -66,7 +70,48 @@ def check_origin(engine):
             and manifest.get("bundleId") not in {None, "", "local-verification", "ci-probe"})
 
 
-def audit():
+def runtime_rows(metrics):
+    """仅解析本项目两个 Micrometer 计数器，拒绝缺标签、重复及非整数样本。"""
+    rank = "recsys_rank_total"
+    empty = "recsys_recommend_empty_total"
+    seen = set()
+    fallback = Counter()
+    served = misses = 0
+    for line in metrics.splitlines():
+        name = line.split("{", 1)[0].split(" ", 1)[0]
+        if name not in (rank, empty):
+            continue
+        match = re.fullmatch(r'\w+\{([a-z_]+="[a-zA-Z0-9_.-]+"(?:,[a-z_]+="[a-zA-Z0-9_.-]+")*,?)\}\s+'
+                             r'(\d+(?:\.\d+)?(?:[eE][+-]?\d{1,3})?)', line)
+        if not match:
+            raise ValueError()
+        pairs = re.findall(r'([a-z_]+)="([^"]+)"', match[1])
+        tags = dict(pairs)
+        key = (name, tuple(sorted(pairs)))
+        count = Decimal(match[2])
+        required = {"requested", "served", "reason"} if name == rank else {"stage"}
+        if (len(tags) != len(pairs) or not required <= tags.keys() or key in seen
+                or count != count.to_integral_value()):
+            raise ValueError()
+        seen.add(key)
+        if name == empty:
+            if tags["stage"] == "recall":
+                misses += int(count)
+        elif tags["requested"] == "onnx":
+            if tags["served"] == "onnx" and tags["reason"] == "ok":
+                served += int(count)
+            else:
+                fallback[tags["reason"]] += int(count)
+    failed = sum(fallback.values())
+    total = served + failed
+    status = "未核实" if not total else "缺口" if failed else "通过"
+    rows = [(status, f"进程累计 ONNX 请求 {total}，实际服务 {served}，回退或异常 {failed}")]
+    rows.extend(("线索", f"{reason} {value}") for reason, value in sorted(fallback.items()) if value)
+    rows.append(("缺口" if misses else "线索", f"进程累计空召回 {misses}" if misses else "累计快照中未见正值空召回计数"))
+    return rows
+
+
+def audit(runtime=False):
     rows = []
 
     def check(label, fn):
@@ -87,6 +132,12 @@ def audit():
         obj = check(name + " 运行及归属", lambda: inspect_service(name, "recsys", service))
         if obj:
             apps[service] = service_spec(obj)
+            if runtime and service == "rec-engine":
+                try:
+                    rows.extend(runtime_rows(docker("exec", obj["Id"], "curl", "-fsS", "--max-time", "5",
+                                                    "http://127.0.0.1:8081/actuator/prometheus")))
+                except Exception:
+                    rows.append(("未核实", "引擎排序及空召回计数"))
             baseline = check(name + " 本地版本标签与当前镜像一致", lambda: rollback_image(obj, name))
             if baseline:
                 rows.append(("依据", name + " " + baseline))
@@ -158,9 +209,12 @@ def audit():
     return rows
 
 
-def main():
+def main(argv=()):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--runtime", action="store_true", help="读取当前引擎进程累计计数")
+    args = parser.parse_args(argv)
     try:
-        rows = audit()
+        rows = audit(args.runtime)
     except Exception:
         print("未核实  Docker 元数据无法安全解析")
         return 2
@@ -171,4 +225,4 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

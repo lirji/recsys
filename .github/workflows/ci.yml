@@ -40,6 +40,7 @@ jobs:
             --ci-fixture --build-start "$RUNNER_TEMP/engine-build-start"
           python3 scripts/test_serving_release.py
           python3 -B scripts/test_runtime_config.py
+          python3 -B scripts/test_rank_readiness.py
           python3 -B -m unittest discover -s scripts -p 'test_batch2*.py'
 
       # ONNX 必须是单文件自包含,否则在线从 classpath 加载缺权重而崩。
