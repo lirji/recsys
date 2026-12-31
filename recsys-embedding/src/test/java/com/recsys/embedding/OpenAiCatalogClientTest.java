@@ -67,6 +67,23 @@ class OpenAiCatalogClientTest {
         assertTrue(client.indexSpace().isBlank());
     }
 
+    @Test void catalogDecodesLittleEndianAndRejectsDamagedBytes() {
+        var bytes = java.nio.ByteBuffer.allocate(768 * 4).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        bytes.putFloat(3).putFloat(-4);
+        var client = new OpenAiCatalogClient(TEST_KEY, request -> {
+            assertEquals("base64", body(request).get("encoding_format").asText());
+            return embeddings(List.of(Map.of("index", 0, "embedding", bytes.array())));
+        });
+        var values = client.embedCatalog(List.of("Film")).getFirst();
+        assertEquals(.6f, values[0], 1e-6f);
+        assertEquals(-.8f, values[1], 1e-6f);
+        bytes.putFloat(Float.NaN);
+        assertThrows(PublicErrorException.class, () -> client.embedCatalog(List.of("Film")));
+        var shortBody = new OpenAiCatalogClient(TEST_KEY, request ->
+                embeddings(List.of(Map.of("index", 0, "embedding", "AAAA"))));
+        assertThrows(PublicErrorException.class, () -> shortBody.embedCatalog(List.of("Film")));
+    }
+
     @Test void rejectsMalformedVectorsAndDuplicateIndices() {
         var valid = new float[768];
         valid[0] = 1;

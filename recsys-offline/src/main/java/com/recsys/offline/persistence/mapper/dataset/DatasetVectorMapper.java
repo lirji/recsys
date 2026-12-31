@@ -8,6 +8,9 @@ public interface DatasetVectorMapper {
     record Release(String version, String datasetId, String scope, long cutoff) {}
     record Counts(int movies, int items, int eligible, int users, boolean published) {}
 
+    /** 独占当前库的计费作业，连接释放即解锁。 */
+    boolean lockCatalog();
+
     /** 同一物理索引只接受相同版本续写。 */
     int start(Release release);
     /** 已经完成的物品不重新推理。 */

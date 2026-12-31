@@ -19,8 +19,8 @@ import java.util.concurrent.TimeUnit;
 /** 手工目录评估。只在本地按公开 MovieLens 批次生成相似物品，不接收用户查询或任意文本。 */
 public final class CatalogOpenAiJob implements OfflineJob {
     static final String NAME = "catalog-openai";
-    private static final String DATA = "30475b0983e793953d9cc179b3d1898509f5d43bea59a42acb01e19963810bf8";
-    private static final long CUTOFF = 1537799250L;
+    private static final String DATA = com.recsys.common.embedding.VectorRevision.PUBLIC_MOVIES;
+    private static final long CUTOFF = com.recsys.common.embedding.VectorRevision.PUBLIC_CUTOFF;
     private static final int SHORTLIST = 20;
     private final Environment env;
 

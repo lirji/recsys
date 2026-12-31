@@ -76,6 +76,11 @@ public final class DatasetVectorsJob implements OfflineJob {
             }
             budget -= page.size();
         }
+        finish(mapper, tx, version);
+    }
+
+    /** 两种编码空间均在本地按同一正反馈规则构建用户画像并校验完整性。 */
+    static void finish(DatasetVectorMapper mapper, TransactionTemplate tx, String version) {
         var result = tx.execute(status -> {
             var counts = mapper.counts(version);
             if (counts.published() || counts.items() < counts.movies()) return counts;

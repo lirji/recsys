@@ -25,7 +25,7 @@ import java.util.concurrent.TimeUnit;
 
 /** 仅供显式启用的公开目录离线任务使用。不注册 Spring Bean，不接入个人查询或本地索引空间。 */
 public final class OpenAiCatalogClient implements EmbeddingClient {
-    private static final String EMBEDDING = "text-embedding-3-large";
+    private static final String EMBEDDING = com.recsys.common.embedding.VectorRevision.CATALOG_MODEL;
     private static final String RERANK = "gpt-5.4";
     private static final String API = "https://api.openai.com/v1/";
     private static final int DIMENSION = 768;
@@ -72,9 +72,18 @@ public final class OpenAiCatalogClient implements EmbeddingClient {
 
     /** 响应可乱序，只有索引完整且每个向量有限、非零，才按输入顺序返回。 */
     public List<float[]> embedBatch(List<String> texts) {
-        checkTexts(texts, 64);
+        return embeddings(texts, false);
+    }
+
+    /** 完整目录按 256 行一批传输 float32，单批编码后约 1 MiB，仍受响应上限约束。 */
+    public List<float[]> embedCatalog(List<String> texts) {
+        return embeddings(texts, true);
+    }
+
+    private List<float[]> embeddings(List<String> texts, boolean binary) {
+        checkTexts(texts, binary ? 256 : 64);
         var response = post("embeddings", Map.of("model", EMBEDDING, "dimensions", DIMENSION,
-                "encoding_format", "float", "input", texts));
+                "encoding_format", binary ? "base64" : "float", "input", texts));
         var data = response.path("data");
         embedding(EMBEDDING.equals(response.path("model").asText()) && data.isArray() && data.size() == texts.size());
         float[][] ordered = new float[texts.size()][];
@@ -82,15 +91,29 @@ public final class OpenAiCatalogClient implements EmbeddingClient {
             var index = row.path("index");
             var vector = row.path("embedding");
             int i = index.intValue();
-            embedding(index.isInt() && i >= 0 && i < ordered.length && ordered[i] == null
-                    && vector.isArray() && vector.size() == DIMENSION);
+            embedding(index.isInt() && i >= 0 && i < ordered.length && ordered[i] == null);
             float[] values = new float[DIMENSION];
+            if (binary) {
+                embedding(vector.isTextual() && vector.textValue().length() == DIMENSION * 4 / 3 * 4);
+                try {
+                    byte[] bytes = java.util.Base64.getDecoder().decode(vector.textValue());
+                    embedding(bytes.length == DIMENSION * Float.BYTES);
+                    ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN).asFloatBuffer().get(values);
+                } catch (IllegalArgumentException invalid) {
+                    throw new PublicErrorException(ErrorCode.JOB_EXECUTION_FAILED);
+                }
+            } else {
+                embedding(vector.isArray() && vector.size() == DIMENSION);
+                for (int j = 0; j < DIMENSION; j++) {
+                    var value = vector.get(j);
+                    embedding(value.isNumber());
+                    values[j] = value.floatValue();
+                }
+            }
             boolean nonzero = false;
-            for (int j = 0; j < DIMENSION; j++) {
-                var value = vector.get(j);
-                embedding(value.isNumber() && Float.isFinite(value.floatValue()));
-                values[j] = value.floatValue();
-                nonzero |= values[j] != 0;
+            for (float value : values) {
+                embedding(Float.isFinite(value));
+                nonzero |= value != 0;
             }
             embedding(nonzero);
             ordered[i] = VectorMath.l2Normalize(values);

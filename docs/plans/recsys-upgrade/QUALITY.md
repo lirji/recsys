@@ -494,6 +494,14 @@ mvn -pl recsys-offline -am test -Dsurefire.failIfNoSpecifiedTests=false \
 
 <a id="catalog-openai"></a>
 
+<a id="catalog-openai-vectors"></a>
+
+**OpenAI 公开目录向量回填**　独立运行 `java -jar "$OFFLINE_JAR" --job=catalog-openai-vectors --scope=local48 --item-budget=256`。先在独立派生库导入已校验的 MovieLens small 数据，按顺序应用 dataset 的 V001、V002，联合召回和状态查询还需 V003、V004。使用 `DATASET_JDBC_URL`、`DATASET_DB_USER`、`DATASET_DB_PASSWORD` 连接派生库。仅离线进程读取环境中的 `OPENAI_API_KEY`，`MOVIELENS_PATH` 指向原始公开文件。此命令产生 API 费用，不自动调度。
+
+- 物品预算必填，取值 1 至 9,742。版本绑定文件摘要、范围、截点、模型、768 维和归一化规则。V002 每个库只保留一个版本，已有其他版本时改用独立库，不覆盖旧表。
+- 作业独占数据库会话锁，按缺失的影片号取每批最多 256 条，逐条匹配校验过的原文件。仅将公开片名与类别发往 OpenAI Embeddings，不发用户信息、评分和搜索词，不调用重排模型。按响应序号还原顺序，校验长度、有限值和非零范数后整批提交。中断后检查已提交条数，重发同一版本会跳过已提交影片。请求已计费但未落库时，该批重跑可能再次计费。
+- 物品齐备后，以截点 1537799250 及之前的四至五星评分为依据，在本地对同版物品向量求均值并归一化。无合格评分的用户保留冷启动。完整性核对、画像写入与版本发布同事务执行。发布成功后才可[接入本地 Docker](../../../docker/README.md#openai-catalog)。
+
 **OpenAI 公开目录评估**　单独运行 `java -jar "$OFFLINE_JAR" --job=catalog-openai --item-id=1`。通过进程环境提供 `OPENAI_API_KEY` 和 `MOVIELENS_PATH`。仅接受项目已固定摘要的 MovieLens small 文件和截点 1537799250。运行会产生 API 用量，不加入自动调度。更换输入文件、任意文本、多作业或额外参数都会在外呼前被拒绝。
 
 本地计算所选物品的 SWING 候选，最多 50 个。将参考电影和候选的公开片名、类别一次性提交给 [OpenAI Embeddings](https://developers.openai.com/api/docs/guides/embeddings)，用 `text-embedding-3-large` 生成 768 维单位向量。取余弦相似度前 20 名，调用 GPT-5.4 的 [Responses 结构化输出](https://developers.openai.com/api/docs/guides/structured-outputs)，设置 `store=false`，返回候选位置的完整排列。缺项、重复、越界、拒答或模型不符则终止。日志记录本地物品号、排序及两阶段耗时。每次执行重新计算，不覆盖已有 BGE 或线上重排配置。未接收个人查询，不外发评分、用户编号或向量数据库内容。该入口用于核对离线链路，不能据此推断线上收益或时延达标。
