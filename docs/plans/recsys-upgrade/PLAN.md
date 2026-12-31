@@ -23,6 +23,12 @@
 - **召回时限**　`1e76dda0` 的 RecallCohortIT 在宽松对照前先执行默认时限，再按人比对四路来源和候选。单路及总时限均为 150 ms，预取 40 ms。两轮串行均完整返回 67 人的 29,465 对候选，零超时、零漂移。首轮 P95/P99 为 70.384/99.325 ms，追加 `-Dprobe.requireFull=true` 复测为 52.644/64.464 ms。MIND 1 次、LightGCN 16 次空集均与对照一致。尚缺并发、真实网关及最终曝光验收。
 - **广告主隔离**　`1bccf545` 通过 `python3 -B scripts/check_local_authz.py --suite console`。12 次 MockMvc 请求经签名过滤器、远程授权服务与隔离 SpiceDB 核验主体、范围、账户归属和资金动作。撤权及授权服务中断时均未调用账本替身。未修改权限策略，真实 Casdoor 会话与账本仍需另验。
 
+**2026-12-31 双执行器调度与待验特征封存**
+
+- **32**　`197d4adc` [独立 XXL-JOB 3.4.2 双执行器复验](QUALITY.md#dataset-pipeline)。两台独立 JVM 同秒领取 MovieLens 排序管线，调度中心记录一条成功和一条 JOB_ALREADY_RUNNING。由另一进程重放成功，移除临时特征首片后再触发返回 JOB_INPUT_INVALID。四次投递仅两条子计划尝试和两份输出，样本 176 个检查点。调度与运行账相关测试 19 项通过。
+- **47**　`8528262f` [独立封存及只读对照](BUSINESS.md#stage-features)。使用 DatasetFeaturesPostgresTest 和 `-Ddataset.stage.path="$PROJECT/recsys-offline/data/ml-latest-small"`，隔离 PostgreSQL 与 Redis 按截点 1537799250 封存并核对 100,836 条评分、610 名用户、9,724 部有评分电影、6,298 个热榜条目。对照原始文件确认目录另有 18 部无评分电影。首次封存不创建活动指针，旧版本存在时不替换，删除新代分片后核验拒绝。第二组 10 项通过，含重复回归。
+- **下一步**　将第 47 项的特征定义、删除水位及来源位点绑定到运行账和待验版本，再验证第 33 项质量与审批门禁。临时环境已退出，未切换共享特征或发布模型。
+
 **2026-12-31 冻结管线调度**
 
 - **32**　`03022c96` 接入[四套管线、独立 CLI 和 XXL-JOB 处理器](QUALITY.md#dataset-pipeline)。各子计划共用持久运行账。独立 PostgreSQL 验证完整模板、召回、排序和质量模板的依赖、重复触发、缺片、失败停止及受控登记。完整和召回模板在本轮使用小数据与替身编码器验证编排。
