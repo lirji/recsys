@@ -15,6 +15,12 @@ public interface PublishedRecallMapper {
     /** 返回配套 R9 版本。未发布、范围或训练集不符返回空。 */
     String version(@Param("bundle") String bundle, @Param("scope") String scope, @Param("dataset") String dataset);
 
+    /** 只取当前发布中靠前的少量物品，不读用户画像。 */
+    List<String> sampleVectors(@Param("bundle") String bundle, @Param("kind") String kind);
+
+    /** 取少量实际路径做语义码逆查。 */
+    List<SemanticCode> sampleCodes(@Param("bundle") String bundle);
+
     /** 近邻只允许 tower、mind、graph 三种物品向量。 */
     List<VectorMatch> nearest(@Param("bundle") String bundle, @Param("kind") String kind,
                               @Param("q") PGvector vector, @Param("limit") int limit);

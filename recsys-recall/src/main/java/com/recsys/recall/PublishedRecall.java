@@ -50,6 +50,33 @@ public final class PublishedRecall implements EmbeddingMapper, SemanticCodeMappe
         }
     }
 
+    /** 可选的启动预热。串行使用已发布物品，丢弃查询结果，不生成请求、画像或曝光。 */
+    @org.springframework.beans.factory.annotation.Autowired
+    void warmIndexes(@Value("${recsys.recall-bundle.warmup:false}") boolean enabled) {
+        if (!enabled) return;
+        var log = org.slf4j.LoggerFactory.getLogger(PublishedRecall.class);
+        long start = System.nanoTime();
+        try {
+            for (String kind : List.of("tower", "graph", "mind")) {
+                var samples = new java.util.ArrayList<PGvector>();
+                for (String raw : index.sampleVectors(bundle, kind)) samples.add(new PGvector(raw));
+                if (samples.isEmpty()) throw new IllegalStateException("物品向量缺失");
+                var rows = "mind".equals(kind) ? index.nearestMindBatch(bundle, samples, 50)
+                        : index.nearest(bundle, kind, samples.getFirst(), 200);
+                if (rows.isEmpty()) throw new IllegalStateException("近邻不可读");
+            }
+            var codes = index.sampleCodes(bundle);
+            var matches = tigerPrefixes(codes.stream().map(SemanticCode::codes).toList());
+            if (matches.isEmpty() || matches.stream().anyMatch(List::isEmpty)) {
+                throw new IllegalStateException("语义码不可读");
+            }
+            log.info("召回索引预热完成 elapsedMs={}", (System.nanoTime() - start) / 1_000_000);
+        } catch (Exception failure) {
+            // 预热不参与准入，瞬时故障沿用各路独立降级，避免把一路异常扩大为启动失败。
+            log.warn("召回索引预热未完成 cause={}", failure.getClass().getSimpleName());
+        }
+    }
+
     public RecallArtifacts artifacts() { return artifacts; }
     public String model() { return model; }
 

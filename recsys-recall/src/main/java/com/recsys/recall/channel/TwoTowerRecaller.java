@@ -46,6 +46,7 @@ import java.util.Map;
 @Component
 public class TwoTowerRecaller implements ChannelRecaller, TowerScorer {
 
+    private static final Logger timing = LoggerFactory.getLogger("recsys.recall.timing");
     private static final Logger log = LoggerFactory.getLogger(TwoTowerRecaller.class);
 
     private final EmbeddingMapper mapper;
@@ -108,7 +109,10 @@ public class TwoTowerRecaller implements ChannelRecaller, TowerScorer {
             return List.of();
         }
         try {
+            long inferenceStart = timing.isDebugEnabled() ? System.nanoTime() : 0;
             float[] userVec = userVector(ctx.userId());
+            if (inferenceStart != 0) timing.debug("RECALL_MODEL channel=TWO_TOWER inferenceUs={}",
+                    (System.nanoTime() - inferenceStart) / 1000);
             if (userVec == null) {
                 return List.of();
             }

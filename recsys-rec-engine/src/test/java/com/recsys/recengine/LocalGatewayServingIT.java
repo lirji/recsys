@@ -51,6 +51,8 @@ class LocalGatewayServingIT {
     @Container static final GenericContainer<?> CACHE = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
     @TempDir static Path directory;
     @LocalServerPort int port;
+    private final RecallQueryProbe queries = new RecallQueryProbe();
+    @Autowired java.util.Map<String, org.apache.ibatis.session.SqlSessionFactory> factories;
     @Autowired JdbcTemplate jdbc;
     @Autowired com.recsys.recall.PublishedRecall published;
     @Autowired com.recsys.recengine.filter.SeenItemsSource source;
@@ -109,6 +111,7 @@ class LocalGatewayServingIT {
         r.add("recsys.rank.onnx-bundle-dir", () -> System.getenv("PROBE_BUNDLE"));
         r.add("recsys.rank.onnx-bundle-sha256", () -> System.getenv("PROBE_MANIFEST"));
         r.add("recsys.feature.release", version::id);
+        r.add("recsys.recall-bundle.warmup", () -> Boolean.getBoolean("probe.warmup"));
         r.add("recsys.recall-bundle.enabled", () -> true);
         r.add("recsys.recall-bundle.directory", () -> System.getenv("PROBE_RECALL_DIR"));
         r.add("recsys.recall-bundle.sha256", () -> RecallCohortIT.PIN);
@@ -138,6 +141,8 @@ class LocalGatewayServingIT {
     }
 
     @Test void verifyDelivery() throws Exception {
+        queries.install(factories.get("sqlSessionFactory"));
+        queries.install(factories.get("derivedSqlSessionFactory"));
         var users = jdbc.queryForList("""
                 SELECT user_id FROM user_behavior WHERE action='RATING' AND value>=4
                 GROUP BY user_id HAVING count(*)>=5 ORDER BY user_id
@@ -180,6 +185,8 @@ class LocalGatewayServingIT {
                     var clicked = previous.items().getFirst();
                     var history = kafka ? source.seenItems(user) : java.util.Set.<Long>of();
                     assertFalse(history.contains(clicked.itemId()));
+                    // 浏览器直接请求刷新页，延迟消费模式要等两次 HTTP 观察完毕再计入。
+                    if (!delayed) queries.nextPage();
                     page = host.clickAndRefresh(target, previous, json, kafka ? () -> {
                         if (delayed) {
                             // 点击 HTTP 已受理。首个请求不等消息发布，第二个请求有明确的 Kafka 积压证据。
@@ -208,6 +215,7 @@ class LocalGatewayServingIT {
                                     TimeUnit.NANOSECONDS.toMillis(visible - resume));
                             verifyPage(user, immediate, traces, ids);
                             verifyPage(user, queued, traces, ids);
+                            queries.nextPage();
                         }
                         live.confirm(user, clicked.itemId(), clicked.exposureId(), history.size());
                         assertTrue(source.seenItems(user).contains(clicked.itemId()));
@@ -230,6 +238,7 @@ class LocalGatewayServingIT {
             }
         });
         }
+        assertEquals(requests, queries.report(), "召回探针页数");
         // 只有实际返回候选才视为模型参与；单凭装载成功或落入实验桶不足以证明执行。
         for (String channel : List.of("TWO_TOWER", "MULTI_INTEREST", "TIGER", "GRAPH")) {
             var outcomes = new java.util.TreeMap<String, Long>();
@@ -251,6 +260,7 @@ class LocalGatewayServingIT {
     }
 
     private RecommendResponse recommend(HttpClient client, int target, long user) throws Exception {
+        queries.nextPage();
         var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:"+target+
                 "/api/recommend?userId="+user+"&size=3")).timeout(Duration.ofSeconds(15)).GET().build();
         var http = client.send(request, HttpResponse.BodyHandlers.ofByteArray());

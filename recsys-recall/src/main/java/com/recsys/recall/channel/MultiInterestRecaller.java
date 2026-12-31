@@ -38,6 +38,7 @@ import java.util.function.Consumer;
 @Component
 public class MultiInterestRecaller implements ChannelRecaller {
 
+    private static final Logger timing = LoggerFactory.getLogger("recsys.recall.timing");
     private static final Logger log = LoggerFactory.getLogger(MultiInterestRecaller.class);
 
     private final EmbeddingMapper mapper;
@@ -132,7 +133,10 @@ public class MultiInterestRecaller implements ChannelRecaller {
             if (allPad(history[0])) {
                 return List.of();
             }
+            long inferenceStart = timing.isDebugEnabled() ? System.nanoTime() : 0;
             float[][] interests = predict(history);
+            if (inferenceStart != 0) timing.debug("RECALL_MODEL channel=MULTI_INTEREST inferenceUs={}",
+                    (System.nanoTime() - inferenceStart) / 1000);
             Map<Long, Double> best = new LinkedHashMap<>();
             int perInterest = Math.max(1, props.getMultiInterest().getPerInterestLimit());
             List<PGvector> vectors = new ArrayList<>(interests.length);

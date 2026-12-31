@@ -100,6 +100,11 @@ class R9RecallPostgresTest {
                 """);
         var index = new SqlSessionTemplate(SpringSqlSessions.create(jdbc.getDataSource(),
                 "classpath*:mapper/recall/derived/**/*.xml")).getMapper(PublishedRecallMapper.class);
+        // 启动探针也必须受发布状态和样本上限约束。
+        assertEquals(8, index.sampleCodes("active").size());
+        assertTrue(index.sampleCodes("pending").isEmpty());
+        assertEquals(3, index.sampleVectors("active", "mind").size());
+        assertTrue(index.sampleVectors("pending", "mind").isEmpty());
         var paths = List.of(new Prefix(1,2,29), new Prefix(1,2,-1), new Prefix(2,0,0),
                 new Prefix(1,-1,-1), new Prefix(1,2,29));
         var expected = new java.util.ArrayList<BeamMatch>();

@@ -8,15 +8,26 @@
     <sql id="active">
         bundle=#{bundle} AND EXISTS (SELECT 1 FROM training_v1.recall_release WHERE bundle=#{bundle} AND published_at IS NOT NULL)
     </sql>
-    <select id="nearest" resultMap="com.recsys.recall.persistence.mapper.derived.EmbeddingMapper.match">
-        SELECT item_id, 1 - (embedding &lt;=&gt; #{q,jdbcType=OTHER}) AS sim
-        FROM
+    <sql id="vectorTable">
         <choose>
             <when test="kind == 'tower'">training_v1.recall_tower</when>
             <when test="kind == 'mind'">training_v1.recall_mind</when>
             <when test="kind == 'graph'">training_v1.recall_graph_item</when>
             <otherwise>(SELECT item_id, embedding, bundle FROM training_v1.recall_tower WHERE false) AS invalid</otherwise>
         </choose>
+    </sql>
+    <select id="sampleVectors" resultType="string">
+        SELECT embedding::text FROM <include refid="vectorTable"/>
+        WHERE <include refid="active"/> ORDER BY item_id LIMIT 4
+    </select>
+    <select id="sampleCodes" resultMap="com.recsys.recall.persistence.mapper.derived.SemanticCodeMapper.code">
+        SELECT item_id,c0,c1,c2 FROM training_v1.recall_code
+        WHERE <include refid="active"/> ORDER BY item_id LIMIT 8
+    </select>
+    <select id="nearest" resultMap="com.recsys.recall.persistence.mapper.derived.EmbeddingMapper.match">
+        SELECT item_id, 1 - (embedding &lt;=&gt; #{q,jdbcType=OTHER}) AS sim
+        FROM
+        <include refid="vectorTable"/>
         WHERE <include refid="active"/>
         <!-- 本批 64 维小表精确排序。长尾相同向量会挤满近似队列，且不同 ef_search 可能漏掉兴趣峰。 -->
         ORDER BY sim DESC, item_id LIMIT #{limit}

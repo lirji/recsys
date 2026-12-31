@@ -44,6 +44,7 @@ import java.util.Map;
 @Component
 public class TigerRecaller implements ChannelRecaller {
 
+    private static final Logger timing = LoggerFactory.getLogger("recsys.recall.timing");
     private static final Logger log = LoggerFactory.getLogger(TigerRecaller.class);
 
     private final RecallInputMapper inputMapper;
@@ -135,7 +136,10 @@ public class TigerRecaller implements ChannelRecaller {
             double[] scores = {0.0};
 
             for (int lvl = 0; lvl < levels; lvl++) {
+                long inferenceStart = timing.isDebugEnabled() ? System.nanoTime() : 0;
                 float[][] last = runLastLogits(beams);                      // [numBeams, vocab]
+                if (inferenceStart != 0) timing.debug("RECALL_MODEL channel=TIGER level={} inferenceUs={}",
+                        lvl, (System.nanoTime() - inferenceStart) / 1000);
                 int lo = codeToken(lvl, 0), hi = lo + codes;
                 List<Double> childScore = new ArrayList<>();
                 for (int b = 0; b < beams.size(); b++) {

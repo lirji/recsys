@@ -135,7 +135,7 @@ def verify(project, temp):
     print('仅隔离核验通过', dataset, flush=True)
 
 
-def verify_gateway(project, temp, feedback=False, kafka=False, delayed=False):
+def verify_gateway(project, temp, feedback=False, kafka=False, delayed=False, warmup=False):
     """只在本次容器中导入评分，运行实际网关 JAR 和引擎应用上下文。"""
     from check_local_recall import export
     rank = temp / 'rank'
@@ -158,6 +158,8 @@ def verify_gateway(project, temp, feedback=False, kafka=False, delayed=False):
     command = ['mvn', '-B', '-pl', 'recsys-rec-engine', '-am', 'test', '-Dtest=LocalGatewayServingIT',
                '-Dsurefire.failIfNoSpecifiedTests=false',
                '-Dprobe.gateway=' + str(gateway)]
+    if warmup:
+        command.append('-Dprobe.warmup=true')
     if delayed:
         command.append('-Dprobe.delayed=true')
     if kafka:
@@ -170,6 +172,8 @@ def verify_gateway(project, temp, feedback=False, kafka=False, delayed=False):
     else:
         subprocess.run(command, check=True, env=env, cwd=ROOT)
     suite = require_fresh_report(report, old)
+    if warmup and '召回索引预热完成 elapsedMs=' not in ''.join(suite.itertext()):
+        raise RuntimeError('未确认发布版召回索引预热完成')
     if feedback and 'GATEWAY_CLICK clickMs=' not in ''.join(suite.itertext()):
         raise RuntimeError('本轮测试没有执行登录点击流程')
     if kafka and 'GATEWAY_LIVE offset=1' not in ''.join(suite.itertext()):
@@ -189,10 +193,13 @@ if __name__ == '__main__':
     mode.add_argument('--feedback', action='store_true', help='经独立 Casdoor 登录后验证 HTTP 点击、幂等和下一页过滤')
     mode.add_argument('--gateway', action='store_true', help='用网关和引擎核对实际排序、交付及曝光归因')
     mode.add_argument('--export', type=Path, help='在新目录导出仅供隔离核验的模型与独立参考分')
+    parser.add_argument('--warmup', action='store_true', help='网关测试启动时只读预热已发布的四路索引')
     parser.add_argument('--feature-release')
     parser.add_argument('--feature-manifest', type=Path)
     parser.add_argument('--vector-version', default='none')
     args = parser.parse_args()
+    if args.warmup and not (args.gateway or args.feedback or args.kafka_feedback or args.delayed_feedback):
+        parser.error('--warmup 只用于网关或反馈验证')
     if args.export is not None:
         if not args.feature_manifest or not args.feature_release:
             parser.error('导出时必须提供 --feature-release 和 --feature-manifest')
@@ -204,6 +211,6 @@ if __name__ == '__main__':
         with tempfile.TemporaryDirectory() as directory:
             kafka = args.kafka_feedback or args.delayed_feedback
             if args.gateway or args.feedback or kafka:
-                verify_gateway(args.project.resolve(), Path(directory), args.feedback or kafka, kafka, args.delayed_feedback)
+                verify_gateway(args.project.resolve(), Path(directory), args.feedback or kafka, kafka, args.delayed_feedback, args.warmup)
             else:
                 verify(args.project.resolve(), Path(directory))
