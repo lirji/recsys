@@ -255,6 +255,20 @@ class DeploymentTest(unittest.TestCase):
             with self.assertRaisesRegex(Rejected, "召回预热"):
                 check(self.services)
 
+    def test_hot_read_settings_require_bounded_parallel_refresh(self):
+        env = self.services["rec-engine"]["environment"]
+        prefix = "RECSYS_RECALL_CACHEBUDGET_"
+        defaults = guard["hot_read_settings"]({})
+        env.update({prefix + "SHAREHOT": "true", prefix + "TIMEDREFRESH": "true",
+                    prefix + "REFRESHAHEADMS": "600", prefix + "REJECTUNAVAILABLEFEED": "true"})
+        check(self.services)
+        self.assertNotEqual(defaults, guard["hot_read_settings"](env))
+        for key, value in (("RECSYS_RECALL_PARALLEL_ENABLED", "false"), (prefix + "SHAREHOT", "false"),
+                           (prefix + "REFRESHAHEADMS", "0"), (prefix + "REFRESHAHEADMS", "1000"),
+                           (prefix + "SNAPSHOTTTLMS", "1001"), (prefix + "TIMEDREFRESH", "yes")):
+            with patch.dict(env, {key: value}), self.assertRaisesRegex(Rejected, "热门召回"):
+                check(self.services)
+
     def test_optional_environment(self):
         self.assertEqual(
             guard["container_env"](["UNSET", "EMPTY=", "JAVA_OPTS=-Xmx1g -Da=b"]),

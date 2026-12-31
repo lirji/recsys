@@ -225,6 +225,27 @@ def check_rank_bundle(service, recall):
     return probe
 
 
+def hot_read_settings(env):
+    """预检与运行比对共用应用默认值，撤销覆盖文件后也要能发现旧容器仍启用了刷新。"""
+    prefix = "RECSYS_RECALL_CACHEBUDGET_"
+    defaults = {"SHAREHOT": "false", "SNAPSHOTTTLMS": "1000", "REFRESHAHEADMS": "0",
+                "TIMEDREFRESH": "false", "REJECTUNAVAILABLEFEED": "false"}
+    values = {key: env.get(prefix + key, default) for key, default in defaults.items()}
+    values["PARALLEL"] = env.get("RECSYS_RECALL_PARALLEL_ENABLED", "true")
+    for key in ("SHAREHOT", "TIMEDREFRESH", "REJECTUNAVAILABLEFEED", "PARALLEL"):
+        require(values[key] in ("true", "false"), "热门召回开关必须是 true 或 false")
+    ttl, lead = values["SNAPSHOTTTLMS"], values["REFRESHAHEADMS"]
+    require(all(isinstance(v, str) and re.fullmatch("[0-9]{1,4}", v) for v in (ttl, lead))
+            and 0 <= int(lead) < int(ttl) <= 1000, "热门召回刷新窗口无效")
+    if values["SHAREHOT"] == "true":
+        require(values["PARALLEL"] == "true", "热门召回共享读取依赖并行执行")
+    if int(lead):
+        require(values["SHAREHOT"] == "true", "热门召回提前刷新依赖共享读取")
+    if values["TIMEDREFRESH"] == "true":
+        require(int(lead) > 0, "热门召回定时刷新缺少提前量")
+    return values
+
+
 def switches(services):
     args = services["console"]["build"]["args"]
     keys = set(
@@ -299,6 +320,7 @@ def switches(services):
             and engine.get("RECSYS_EXPERIMENT_VERSIONS_BOOTSTRAP") != "true",
             "实验写入依赖不完整",
         )
+    hot_read_settings(engine)
     recall = check_recall_bundle(services["rec-engine"])
     probe = check_rank_bundle(services["rec-engine"], recall)
     mode = engine.get("AD_SERVING_MODE", "grpc")
@@ -562,6 +584,7 @@ def inspect_stack(app, infra, stage):
                             "运行中的精排目录未只读挂载")
                     actual = docker("exec", cname, "sha256sum", target + "/manifest.json")
                     require(actual.split()[0] == wanted[RANK_SHA], "运行中的精排清单漂移")
+                require(hot_read_settings(env) == hot_read_settings(wanted), "热门召回配置漂移")
                 key = "RECSYS_RECALL_BUNDLE_ENABLED"
                 require(env.get(key, "false") == wanted.get(key, "false"), "召回发布开关漂移")
                 if wanted.get(key) == "true":

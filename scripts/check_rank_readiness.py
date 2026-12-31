@@ -2,7 +2,7 @@
 """只读检查本机 Docker 的 ONNX 实验准入缺口。运行 python3 scripts/check_rank_readiness.py。
 
 退出码 1 表示发现配置缺口，2 表示部分资源无法核验。默认仅检查静态条件。
---runtime 另查引擎进程累计计数，历史回退或空召回返回 1，无 ONNX 样本返回 2。
+--runtime 另查引擎进程累计计数，历史回退、空召回或兜底不可用返回 1，无 ONNX 样本返回 2。
 不切换指针、不调用实验接口、不创建授权或回退配置，不代表成员已经实际接流。
 """
 import argparse
@@ -71,15 +71,22 @@ def check_origin(engine):
 
 
 def runtime_rows(metrics):
-    """仅解析本项目两个 Micrometer 计数器，拒绝缺标签、重复及非整数样本。"""
+    """仅解析指定的 Micrometer 计数器，拒绝缺标签、重复及非整数样本。"""
     rank = "recsys_rank_total"
     empty = "recsys_recommend_empty_total"
+    hot = "recsys_recall_hot_failure_total"
+    requests = "recsys_recall_requests_total"
+    execution = "recsys_recall_execution_total"
+    labels = {rank: {"requested", "served", "reason"}, empty: {"stage"}, hot: {"source", "reason"},
+              requests: {"outcome"}, execution: {"outcome"}}
     seen = set()
     fallback = Counter()
-    served = misses = 0
+    sources = Counter()
+    outcomes = Counter()
+    served = misses = unavailable = 0
     for line in metrics.splitlines():
         name = line.split("{", 1)[0].split(" ", 1)[0]
-        if name not in (rank, empty):
+        if name not in labels:
             continue
         match = re.fullmatch(r'\w+\{([a-z_]+="[a-zA-Z0-9_.-]+"(?:,[a-z_]+="[a-zA-Z0-9_.-]+")*,?)\}\s+'
                              r'(\d+(?:\.\d+)?(?:[eE][+-]?\d{1,3})?)', line)
@@ -89,14 +96,20 @@ def runtime_rows(metrics):
         tags = dict(pairs)
         key = (name, tuple(sorted(pairs)))
         count = Decimal(match[2])
-        required = {"requested", "served", "reason"} if name == rank else {"stage"}
-        if (len(tags) != len(pairs) or not required <= tags.keys() or key in seen
+        if (len(tags) != len(pairs) or not labels[name] <= tags.keys() or key in seen
                 or count != count.to_integral_value()):
             raise ValueError()
         seen.add(key)
         if name == empty:
             if tags["stage"] == "recall":
                 misses += int(count)
+        elif name == hot:
+            sources[tags["source"], tags["reason"]] += int(count)
+        elif name == requests:
+            outcomes[tags["outcome"]] += int(count)
+        elif name == execution:
+            if tags["outcome"] == "feed_fallback_unavailable":
+                unavailable += int(count)
         elif tags["requested"] == "onnx":
             if tags["served"] == "onnx" and tags["reason"] == "ok":
                 served += int(count)
@@ -108,6 +121,11 @@ def runtime_rows(metrics):
     rows = [(status, f"进程累计 ONNX 请求 {total}，实际服务 {served}，回退或异常 {failed}")]
     rows.extend(("线索", f"{reason} {value}") for reason, value in sorted(fallback.items()) if value)
     rows.append(("缺口" if misses else "线索", f"进程累计空召回 {misses}" if misses else "累计快照中未见正值空召回计数"))
+    # 读取超时可能由另一路补齐。各计数口径不同，不能相加或直接归到某一次空页。
+    if unavailable:
+        rows.append(("缺口", f"进程累计普通 feed 双路兜底不可用 {unavailable}"))
+    rows.extend(("线索", f"召回请求 {outcome} {n}") for outcome, n in sorted(outcomes.items()) if n)
+    rows.extend(("线索", f"热门读取 {source} {reason} {n}") for (source, reason), n in sorted(sources.items()) if n)
     return rows
 
 

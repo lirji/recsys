@@ -81,6 +81,20 @@ class RankReadinessTest(unittest.TestCase):
         self.assertIn("not_ready 2", text)
         self.assertEqual(0, self.run_audit()[0])
 
+    def test_timeout_is_a_hint_but_dual_failure_cannot_pass_as_no_empty_pages(self):
+        self.metrics = ('recsys_rank_total{requested="onnx",reason="ok",served="onnx"} 5\n'
+                        'recsys_recall_hot_failure_total{reason="wait_timeout",source="redis",} 4.0\n'
+                        'recsys_recall_requests_total{outcome="results"} 5.0\n'
+                        'recsys_recall_execution_total{outcome="timeout",} 7.0')
+        code, text = self.run_audit(runtime=True)
+        self.assertEqual(0, code)
+        self.assertIn("热门读取 redis wait_timeout 4", text)
+        self.assertIn("召回请求 results 5", text)
+        self.metrics += '\nrecsys_recall_execution_total{outcome="feed_fallback_unavailable"} 2'
+        code, text = self.run_audit(runtime=True)
+        self.assertEqual(1, code)
+        self.assertIn("双路兜底不可用 2", text)
+
     def test_runtime_without_reliable_samples_is_unverified(self):
         good = 'recsys_rank_total{reason="ok",requested="onnx",served="onnx"} '
         for invalid in ("", good + "0", good + "NaN", good + "0.5", good + "1\n" + good + "1",
