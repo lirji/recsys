@@ -45,6 +45,22 @@ class ContractTest(unittest.TestCase):
     def load(self):
         return fc.load_samples(self.csv, self.pin, {self.kind}, ["split"])
 
+    def test_frozen_ratings_are_only_admitted_as_proxies(self):
+        for kind in (fc.RATING, fc.INTERACTION):
+            self.setup_kind(kind)
+            self.meta["source"] = "training_v1.published_rating"
+            self.publish()
+            self.assertEqual(self.load()[0]["kind"], kind)
+            self.meta["observationsSha"] = "b" * 64
+            self.publish()
+            with self.assertRaises(ValueError):
+                self.load()
+            del self.meta["observationsSha"]
+            self.meta["source"] = "other.published_rating"
+            self.publish()
+            with self.assertRaises(ValueError):
+                self.load()
+
     def test_identity_and_snapshot(self):
         _, data = self.load()
         self.csv.write_bytes(b"replaced")

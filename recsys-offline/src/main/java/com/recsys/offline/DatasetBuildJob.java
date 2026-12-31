@@ -38,7 +38,7 @@ public final class DatasetBuildJob implements OfflineJob {
     @Override public void run(ApplicationArguments args) throws Exception {
         require(args.getNonOptionArgs().isEmpty() && OPTIONS.containsAll(args.getOptionNames()));
         String action = JobArguments.text(args, "action", "VALIDATE");
-        require(Set.of("VALIDATE", "REGISTER", "RUN", "RESUME", "CANCEL").contains(action));
+        require(Set.of("VALIDATE", "REGISTER", "RUN", "RESUME", "CANCEL", "EXPORT").contains(action));
         boolean control = action.equals("RESUME") || action.equals("CANCEL");
         require(control == args.containsOption("expected-version") && control == args.containsOption("run-id"));
         long version = JobArguments.longInteger(args, "expected-version", 0);
@@ -47,18 +47,24 @@ public final class DatasetBuildJob implements OfflineJob {
         var directory = Path.of(env.getProperty("JOBS_PLAN_DIR", ""));
         require(directory.normalize().equals(directory));
         var plan = DatasetBuildPlan.read(directory, id, env.getProperty("JOBS_SCOPE", ""));
+        require(!action.equals("EXPORT") || plan.samples());
         var log = LoggerFactory.getLogger(DatasetBuildJob.class);
-        if (action.equals("VALIDATE")) {
+        if (action.equals("VALIDATE") && !plan.quality()) {
             JobRunService.validate(work(plan, id, null).steps());
             log.info("冻结数据核验计划预检通过 plan={}", id);
             return;
         }
         var db = JobDatabase.connect(env.getProperty("JOBS_JDBC_URL"), env.getProperty("JOBS_DB_USER"),
                 env.getProperty("JOBS_DB_PASSWORD"));
+        if (action.equals("VALIDATE")) {
+            JobRunService.validate(work(plan, id, db).steps());
+            log.info("质量计划预检通过 plan={}", id);
+            return;
+        }
         var service = new JobRunService(db, 180);
         var output = db.sql.getMapper(DatasetBuildMapper.class);
         if (action.equals("REGISTER")) {
-            var prepared = work(plan, id, null);
+            var prepared = work(plan, id, db);
             JobRunService.validate(prepared.steps());
             service.register(prepared.plan());
             log.info("冻结数据核验计划已登记 plan={}", id);
@@ -70,6 +76,16 @@ public final class DatasetBuildJob implements OfflineJob {
                 && registered.pipeline().equals(plan.pipeline()) && registered.datasetId().equals(plan.datasetId())
                 && registered.businessWindow() == plan.businessWindow() && registered.revision() == plan.revision());
         if (!plan.indexes()) require(plan.key(id).equals(registered));
+        if (action.equals("EXPORT")) {
+            var receipt = output.receipt(id, plan.pipeline());
+            require(receipt != null);
+            var parts = db.sql.getMapper(JobRunMapper.class).checkpoints(receipt.runId());
+            var result = DatasetSampleExport.write(Path.of(env.getProperty("JOBS_SAMPLE_DIR", "")),
+                    plan, id, receipt.manifestSha(), parts);
+            log.info("训练样本导出完成 plan={} manifest={} single={} multi={}", id, receipt.manifestSha(),
+                    result.single(), result.multi());
+            return;
+        }
         if (control) {
             var runId = output.runId(id);
             require(runId != null && runId.toString().equals(JobArguments.text(args, "run-id", "")));
@@ -78,14 +94,15 @@ public final class DatasetBuildJob implements OfflineJob {
         if (action.equals("CANCEL")) {
             result = service.cancel(id, version);
         } else {
-            result = service.execute(work(plan, id, output),
+            result = service.execute(work(plan, id, db),
                     action.equals("RESUME"), version, "cli");
         }
         log.info("冻结数据核验 plan={} run={} state={} version={}", id, result.runId(), result.state(), result.version());
     }
 
     /** 训练连接与运行账独立，强制 JDBC 只读，并限定单次查询的网络等待时间。 */
-    private DatasetBuildWork work(DatasetBuildPlan plan, String id, DatasetBuildMapper output) throws Exception {
+    private DatasetBuildWork work(DatasetBuildPlan plan, String id, JobDatabase db) throws Exception {
+        var output = db == null ? null : db.sql.getMapper(DatasetBuildMapper.class);
         String url = env.getProperty("DATASET_JDBC_URL", "");
         String user = env.getProperty("DATASET_DB_USER", "");
         String password = env.getProperty("DATASET_DB_PASSWORD", "");
@@ -118,6 +135,12 @@ public final class DatasetBuildJob implements OfflineJob {
             dictionary = idf.pin();
             artifact = new DatasetIndexBuild(new DatasetSwingParts(snapshot, plan.cutoff()),
                     new DatasetHotParts(snapshot, plan.cutoff()), idf, store);
+        } else if (plan.quality()) {
+            artifact = new DatasetQualityCheck(plan, snapshot, db, env);
+        } else if (plan.samples()) {
+            var timeline = new DatasetTimeline(snapshot, plan.cutoff(), plan.dimensions());
+            artifact = new DatasetSampleBuild(Path.of(env.getProperty("JOBS_SAMPLE_DIR", "")), id,
+                    timeline, plan.dimensions());
         }
         return new DatasetBuildWork(plan.key(id, dictionary), source, output, artifact);
     }

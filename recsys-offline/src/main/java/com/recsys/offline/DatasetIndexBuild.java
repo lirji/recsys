@@ -10,7 +10,7 @@ import java.util.List;
 /** 每次领取独享归并状态。IDF_DOC 只统计文档，全部片完成后才生成一份全局权重表。 */
 record DatasetIndexBuild(DatasetSwingParts swing, DatasetHotParts hot, DatasetIdfParts idf,
                          IndexPartStore store) implements DatasetArtifact {
-    private record Evidence(int schema, String partSha, int rows) {}
+    record Evidence(int schema, String partSha, int rows) {}
 
     @Override public List<Step> steps() {
         return List.of(swing.steps().getFirst(), new Step("HOT", hot.count()),

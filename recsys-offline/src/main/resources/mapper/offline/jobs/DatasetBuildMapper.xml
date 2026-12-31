@@ -4,10 +4,14 @@
     <select id="runId" resultType="java.util.UUID">
         SELECT run_id FROM jobs_v1.job_run WHERE plan_id=#{planId} AND state!='SUCCEEDED'
     </select>
+    <select id="receipt" resultType="com.recsys.offline.persistence.mapper.jobs.DatasetBuildMapper$Receipt">
+        SELECT run_id,manifest_sha FROM jobs_api_v1.build_outputs
+        WHERE plan_id=#{planId} AND target=#{target}
+    </select>
     <insert id="publish">
         INSERT INTO jobs_v1.build_output(run_id,scope,target,manifest_sha,part_count,rows_count)
         SELECT r.run_id,p.scope,p.pipeline,#{digest},#{parts},#{rows}
         FROM jobs_v1.job_run r JOIN jobs_v1.plan p USING(plan_id)
-        WHERE r.run_id=#{runId} AND r.state='RUNNING' AND p.pipeline IN ('DATASET_CHECK','VECTOR_BUILD','CF_BUILD','INDEX_BUILD')
+        WHERE r.run_id=#{runId} AND r.state='RUNNING' AND p.pipeline IN ('DATASET_CHECK','VECTOR_BUILD','CF_BUILD','INDEX_BUILD','SAMPLE_BUILD','QUALITY_CHECK')
     </insert>
 </mapper>

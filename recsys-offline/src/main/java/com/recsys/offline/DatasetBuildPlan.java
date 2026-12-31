@@ -11,7 +11,10 @@ import static com.recsys.offline.ReleaseAuditPlan.require;
 
 /** 来源核验、向量、协同过滤与其他索引分别登记。保留旧计划文件和运行身份。 */
 record DatasetBuildPlan(int schemaVersion, String pipeline, String scope, long businessWindow,
-                        long cutoff, String datasetId, int revision, String vectorVersion) {
+                        long cutoff, String datasetId, int revision, String vectorVersion, int dimensions,
+                        String vectorPlan, String indexPlan) {
+    boolean quality() { return schemaVersion == 6; }
+    boolean samples() { return schemaVersion == 5; }
     boolean indexes() { return schemaVersion == 4; }
     boolean cf() { return schemaVersion == 3; }
     boolean vectors() { return schemaVersion == 2; }
@@ -25,8 +28,21 @@ record DatasetBuildPlan(int schemaVersion, String pipeline, String scope, long b
                 require(!raw.has("vectorVersion"));
                 raw.put("vectorVersion", "none");
             }
+            if (raw.path("schemaVersion").asInt() != 5) {
+                require(!raw.has("dimensions"));
+                raw.put("dimensions", 0);
+            }
+            if (raw.path("schemaVersion").asInt() != 6) {
+                require(!raw.has("vectorPlan") && !raw.has("indexPlan"));
+                raw.put("vectorPlan", "none").put("indexPlan", "none");
+            }
             var plan = json.treeToValue(raw, DatasetBuildPlan.class);
             require(((plan.schemaVersion == 1 && "DATASET_CHECK".equals(plan.pipeline))
+                    || (plan.quality() && "QUALITY_CHECK".equals(plan.pipeline)
+                    && plan.vectorPlan.matches("[0-9a-f]{64}") && plan.indexPlan.matches("[0-9a-f]{64}")
+                    && !plan.vectorPlan.equals(plan.indexPlan))
+                    || (plan.samples() && "SAMPLE_BUILD".equals(plan.pipeline)
+                    && (plan.dimensions == 5 || plan.dimensions == 8))
                     || (plan.indexes() && "INDEX_BUILD".equals(plan.pipeline))
                     || (plan.cf() && "CF_BUILD".equals(plan.pipeline))
                     || (plan.vectors() && "VECTOR_BUILD".equals(plan.pipeline)
@@ -52,6 +68,11 @@ record DatasetBuildPlan(int schemaVersion, String pipeline, String scope, long b
                 "cf-v1-positive4-recent500-pop1000-top50-block128");
         if (indexes()) identity = String.join("|", "v4", pipeline, scope, datasetId, Long.toString(cutoff),
                 "swing-recent500-overlap200-top50-block128", "hot-v2-full-block128", "idf-pg-english-df1-doc512", dictionary);
+        if (samples()) identity = String.join("|", "v5", pipeline, scope, datasetId, Long.toString(cutoff),
+                Integer.toString(dimensions), FeedbackSampleManifest.POLICY_SHA,
+                "time-row-block2048-split80-strict-second-seed42-neg2-seq20");
+        if (quality()) identity = String.join("|", "v6", pipeline, scope, datasetId, Long.toString(cutoff),
+                vectorPlan, indexPlan, "coverage-v1-items-users-hot");
         return new Plan(id, scope, pipeline, businessWindow, datasetId,
                 JobRunService.hash(identity.getBytes(StandardCharsets.UTF_8)), revision);
     }

@@ -49,6 +49,7 @@ class DatasetBuildPostgresTest {
     private Path vectors;
     private Path cf;
     private Path indexes;
+    private Path samples;
 
     private static DriverManagerDataSource database(String url) {
         return new DriverManagerDataSource(url, PG.getUsername(), PG.getPassword());
@@ -72,7 +73,9 @@ class DatasetBuildPostgresTest {
                 new ClassPathResource("db/jobs/V004__build_output.sql"),
                 new ClassPathResource("db/jobs/V005__vector_build.sql"),
                 new ClassPathResource("db/jobs/V006__cf_build.sql"),
-                new ClassPathResource("db/jobs/V007__index_build.sql")).execute(jobs);
+                new ClassPathResource("db/jobs/V007__index_build.sql"),
+                new ClassPathResource("db/jobs/V008__sample_build.sql"),
+                new ClassPathResource("db/jobs/V009__quality_check.sql")).execute(jobs);
     }
 
     /** 外部目录仅供读取，测试计划与小样本始终在临时目录中生成。 */
@@ -100,7 +103,9 @@ class DatasetBuildPostgresTest {
         vectors = Files.createDirectory(directory.resolve("vectors")).toRealPath();
         cf = Files.createDirectory(directory.resolve("cf")).toRealPath();
         indexes = Files.createDirectory(directory.resolve("indexes")).toRealPath();
+        samples = Files.createDirectory(directory.resolve("samples")).toRealPath();
         job = new DatasetBuildJob(new MockEnvironment()
+                .withProperty("JOBS_SAMPLE_DIR", samples.toString())
                 .withProperty("JOBS_INDEX_DIR", indexes.toString())
                 .withProperty("JOBS_CF_DIR", cf.toString())
                 .withProperty("JOBS_VECTOR_DIR", vectors.toString())
@@ -178,6 +183,7 @@ class DatasetBuildPostgresTest {
         env.put("JOBS_SCOPE", scope);
         env.put("JOBS_CF_DIR", cf.toString());
         env.put("JOBS_INDEX_DIR", indexes.toString());
+        env.put("JOBS_SAMPLE_DIR", samples.toString());
         if (local) {
             env.put("EMBEDDING_PROVIDER", "local");
             env.put("JOBS_VECTOR_DIR", vectors.toString());
@@ -380,6 +386,10 @@ class DatasetBuildPostgresTest {
     @Test
     @EnabledIfSystemProperty(named = "dataset.vector.real", matches = "true")
     void realLocalBgeBuildsFrozenMovieLens() throws Exception {
+        buildFrozenBge();
+    }
+
+    private void buildFrozenBge() throws Exception {
         String external = System.getProperty("dataset.check.path");
         assertNotNull(external, "请指定完整 MovieLens 目录");
         var data = load("local48", external, "local48");
@@ -642,5 +652,367 @@ class DatasetBuildPostgresTest {
         assertEquals(26 + Math.ceilDiv(items.size(), 128) + hashes.size() + docs + 1, parts);
         System.out.printf("INDEX_BUILD items=%d swingEdges=%d hot=%d docs=%d lexemes=%d terms=%d parts=%d rows=%d%n",
                 items.size(), edges, hot.size(), idf.totalDocuments(), idf.lexemes().size(), idf.rawTerms().size(), parts, rows);
+    }
+
+    private DatasetPreflightJob.Summary prepareSamples(String external, int dimensions) throws Exception {
+        var data = load("local", external);
+        var json = ReleaseAuditPlan.JSON.readValue(Files.readAllBytes(directory.resolve(plan + ".json")), ObjectNode.class);
+        writePlan(json.put("schemaVersion", 5).put("pipeline", "SAMPLE_BUILD").put("dimensions", dimensions));
+        return data;
+    }
+
+    private Path exportSamples() throws Exception {
+        String sha = ledger.queryForObject(
+                "SELECT manifest_sha FROM jobs_api_v1.build_outputs WHERE target='SAMPLE_BUILD'", String.class);
+        invoke("EXPORT");
+        return samples.resolve(plan + "-" + sha);
+    }
+
+    /** 让第二种样本的检查点提交失败，已完成的特征片与单目标片必须可接管。 */
+    @Test void resumeSamplesAndExportOneImmutableManifest() throws Exception {
+        prepareSamples(null, 5);
+        invoke("REGISTER");
+        ledger.execute("ALTER TABLE jobs_v1.job_checkpoint ADD CONSTRAINT stop_mt CHECK (step <> 'SAMPLES_MT')");
+        assertThrows(PublicErrorException.class, () -> invoke("RUN"));
+        assertThrows(PublicErrorException.class, () -> invoke("EXPORT"));
+        assertEquals(4, number("SELECT count(*) FROM jobs_v1.job_checkpoint WHERE fence=1"));
+        ledger.execute("ALTER TABLE jobs_v1.job_checkpoint DROP CONSTRAINT stop_mt");
+        var id = ledger.queryForObject("SELECT run_id FROM jobs_v1.job_run WHERE state='FAILED'", UUID.class);
+        invoke("RESUME", "--run-id=" + id, "--expected-version=2");
+        invoke("RUN");
+        assertEquals(2, number("SELECT count(*) FROM jobs_v1.job_attempt"));
+        assertEquals(4, number("SELECT count(*) FROM jobs_v1.job_checkpoint WHERE fence=1"));
+        assertEquals(1, number("SELECT count(*) FROM jobs_v1.job_checkpoint WHERE step='SAMPLES_MT' AND fence=2"));
+        assertEquals(List.of("CATALOG_CHECK", "BEHAVIOR_CHECK", "FEATURES", "SAMPLES", "SAMPLES_MT"),
+                ledger.queryForList("SELECT step FROM jobs_v1.job_step WHERE state='SUCCEEDED' ORDER BY ordinal", String.class));
+        // 两个物品、三次评分。用户 2 已看过另一个物品，最后一次高分无法配对负例。
+        assertEquals(14, number("SELECT rows_count FROM jobs_v1.build_output WHERE part_count=5"));
+        var root = exportSamples();
+        var single = root.resolve("single/samples.csv");
+        var multi = root.resolve("multi/samples_mt.csv");
+        assertEquals(2, Files.readAllLines(single).size());
+        assertEquals(6, Files.readAllLines(multi).size());
+        var manifest = ReleaseAuditPlan.JSON.readTree(Files.readAllBytes(root.resolve("single/samples.manifest.json")));
+        assertEquals("training_v1.published_rating", manifest.path("source").asText());
+        assertEquals(5, manifest.path("denseOrder").size());
+        assertEquals(2, manifest.at("/counts/valid/shortfall").asInt());
+        assertEquals(2, manifest.at("/counts/train/excluded").asInt());
+        var bytes = Files.readAllBytes(single);
+        assertEquals(root, exportSamples());
+        assertArrayEquals(bytes, Files.readAllBytes(single));
+        Files.writeString(single, "damaged");
+        assertThrows(PublicErrorException.class, () -> invoke("EXPORT"));
+        assertEquals("damaged", Files.readString(single));
+    }
+
+    @Test void missingFeaturesBlockResume() throws Exception {
+        prepareSamples(null, 8);
+        rejectDamagedPart("FEATURES", true, samples, ".features", 5);
+    }
+
+    @Test void alteredSampleCsvBlocksResume() throws Exception {
+        prepareSamples(null, 5);
+        rejectDamagedPart("SAMPLES_MT", false, samples, ".csv", 5);
+    }
+
+    @Test void rejectsUnknownSampleWidthBeforeRegistration() throws Exception {
+        prepareSamples(null, 6);
+        assertThrows(PublicErrorException.class, () -> invoke("REGISTER"));
+        assertEquals(0, number("SELECT count(*) FROM jobs_v1.plan"));
+    }
+
+    private record SampleEvent(long user, long item, boolean liked, long seconds) {}
+
+    /** 由训练库独立重建时间线，按每个事件核对分片、合并文件、标签和历史。 */
+    @Test
+    @EnabledIfSystemProperty(named = "dataset.sample.real", matches = "true")
+    void realSamplesBuildFrozenMovieLens() throws Exception {
+        String external = System.getProperty("dataset.check.path");
+        assertNotNull(external, "请指定完整 MovieLens 目录");
+        var data = prepareSamples(external, 8);
+        registerCli("local", Path.of(external).toRealPath(), false);
+        invoke("RUN");
+        var root = exportSamples();
+        var events = source.query("""
+                SELECT user_id,item_id,rating>=4 AS liked,event_seconds
+                FROM training_v1.published_rating ORDER BY event_seconds,row_no
+                """, (rs, n) -> new SampleEvent(rs.getLong(1), rs.getLong(2), rs.getBoolean(3), rs.getLong(4)));
+        assertEquals(100836, events.size());
+        long split = events.get(events.size() * 4 / 5).seconds();
+        assertEquals(1458635171L, split);
+        assertEquals(80668, events.stream().filter(e -> e.seconds() < split).count());
+        var categories = new java.util.HashMap<Long, String>();
+        source.query("SELECT item_id,genres FROM training_v1.published_movie", rs -> {
+            String value = rs.getString(2).split("\\|", 2)[0].strip();
+            categories.put(rs.getLong(1), value.equals("(no genres listed)") ? "Unknown" : value);
+        });
+        int single = verifySampleCsv(root.resolve("single/samples.csv"), events, categories, false, split);
+        int multi = verifySampleCsv(root.resolve("multi/samples_mt.csv"), events, categories, true, split);
+        assertEquals(48580 * 3, single);
+        assertEquals(100836 * 3, multi);
+        int parts = number("SELECT part_count FROM jobs_v1.build_output");
+        int rows = number("SELECT rows_count FROM jobs_v1.build_output");
+        assertEquals(26 + 3 * Math.ceilDiv(events.size(), 2048), parts);
+        assertEquals(data.movies() + 2 * data.ratings() + single + multi, rows);
+        String contract = System.getProperty("dataset.sample.contract");
+        if (contract != null) checkTrainingReader(Path.of(contract), root);
+        System.out.printf("SAMPLE_BUILD features=%d split=%d single=%d multi=%d parts=%d rows=%d python=%b%n",
+                events.size(), split, single, multi, parts, rows, contract != null);
+    }
+
+    /** 两路全量数据均有足够未看物品，每个有效事件恰有两条不同的负例。 */
+    private int verifySampleCsv(Path merged, List<SampleEvent> events, Map<Long, String> categories,
+                                boolean multi, long split) throws Exception {
+        String step = multi ? "SAMPLES_MT" : "SAMPLES";
+        var payloads = ledger.queryForList(
+                "SELECT payload FROM jobs_v1.job_checkpoint WHERE step=? ORDER BY part", String.class, step);
+        assertEquals(Math.ceilDiv(events.size(), 2048), payloads.size());
+        var seen = new java.util.HashMap<Long, java.util.Set<Long>>();
+        var history = new java.util.HashMap<Long, java.util.Deque<Long>>();
+        int through = 0, total = 0;
+        try (var exported = Files.newBufferedReader(merged)) {
+            String header = exported.readLine();
+            assertEquals(multi ? 18 : 13, header.split(",").length);
+            for (int part = 0; part < payloads.size(); part++) {
+                var proof = ReleaseAuditPlan.JSON.readTree(payloads.get(part));
+                assertEquals(split, proof.path("split").asLong());
+                String sha = proof.path("partSha").asText();
+                var file = samples.resolve(plan + "-" + step + "-" + part + "-" + sha + ".csv");
+                assertEquals(sha, JobRunService.hash(Files.readAllBytes(file)));
+                int train = 0, positives = 0, excluded = 0;
+                try (var csv = Files.newBufferedReader(file)) {
+                    assertEquals(header, csv.readLine());
+                    for (int i = part * 2048; i < Math.min((part + 1) * 2048, events.size()); i++) {
+                        var event = events.get(i);
+                        if (i == through) {
+                            // 进入下一秒才写入上一秒的全部兴趣，同秒候选均从负例集合中排除。
+                            int prior = i - 1;
+                            while (prior >= 0 && events.get(prior).seconds() == events.get(i - 1).seconds()) prior--;
+                            for (int j = prior + 1; j < i; j++) {
+                                var e = events.get(j);
+                                if (!e.liked()) continue;
+                                var queue = history.computeIfAbsent(e.user(), k -> new java.util.ArrayDeque<>());
+                                queue.addLast(e.item());
+                                if (queue.size() > 20) queue.removeFirst();
+                            }
+                            while (through < events.size() && events.get(through).seconds() == event.seconds()) {
+                                var e = events.get(through++);
+                                seen.computeIfAbsent(e.user(), k -> new java.util.HashSet<>()).add(e.item());
+                            }
+                        }
+                        if (!multi && !event.liked()) { excluded++; continue; }
+                        positives++;
+                        boolean training = event.seconds() < split;
+                        if (training) train += 3;
+                        var queue = history.get(event.user());
+                        List<Long> ids = multi && queue != null ? List.copyOf(queue) : List.of();
+                        String seq = ids.stream().map(String::valueOf).collect(java.util.stream.Collectors.joining("|"));
+                        String cats = ids.stream().map(categories::get).collect(java.util.stream.Collectors.joining("|"));
+                        long firstNegative = 0;
+                        for (int k = 0; k < 3; k++) {
+                            var row = csv.readLine();
+                            assertNotNull(row);
+                            assertEquals(row, exported.readLine());
+                            var fields = row.split(",", -1);
+                            assertEquals(multi ? 18 : 13, fields.length);
+                            assertEquals(k == 0 ? "1" : "0", fields[0]);
+                            int user = multi ? 2 : 1;
+                            assertEquals(event.user(), Long.parseLong(fields[user]));
+                            long item = Long.parseLong(fields[user + 1]);
+                            if (k == 0) assertEquals(event.item(), item);
+                            else {
+                                assertFalse(seen.get(event.user()).contains(item));
+                                assertNotEquals(firstNegative, item);
+                                firstNegative = item;
+                            }
+                            assertEquals(categories.get(item), fields[user + 2]);
+                            assertEquals(training ? "train" : "valid", fields[fields.length - 1]);
+                            if (multi) {
+                                assertEquals(k == 0 && event.liked() ? "1" : "0", fields[1]);
+                                assertEquals(seq, fields[13]);
+                                assertEquals(cats, fields[14]);
+                                assertEquals(Integer.toString(ids.size()), fields[15]);
+                                assertEquals("0", fields[16]);
+                            }
+                        }
+                    }
+                    assertNull(csv.readLine());
+                }
+                assertEquals(positives * 3, proof.path("rows").asInt());
+                assertEquals(train, proof.path("train").asInt());
+                assertEquals(positives, proof.path("positive").asInt());
+                assertEquals(excluded, proof.path("excluded").asInt());
+                assertEquals(0, proof.path("shortfall").asInt(-1));
+                total += positives * 3;
+            }
+            assertNull(exported.readLine());
+        }
+        return total;
+    }
+
+    /** 使用项目训练入口对两路 CSV 及各自清单做跨语言验收，不安装依赖或写入字节码。 */
+    private void checkTrainingReader(Path contract, Path root) throws Exception {
+        assertTrue(contract.isAbsolute());
+        // 子进程不能直接写入 Surefire 的协议流，输出只保存在测试临时目录。
+        var report = directory.resolve("training-reader.log");
+        var proc = new ProcessBuilder("python3", "-B", "-c", """
+                from pathlib import Path
+                import sys
+                import feedback_contract as c
+                for folder, kind in [('single', c.RATING), ('multi', c.INTERACTION)]:
+                    path = Path(sys.argv[1]) / folder / c.FILES[kind]
+                    pin = c.sha(path.with_name(c.MANIFEST).read_bytes())
+                    m, _ = c.load_samples(path, pin, {kind}, c.columns(kind, c.EXTENDED))
+                    c.require(m['source'] == 'training_v1.published_rating' and m['seed'] == 42)
+                    c.require(m['splitAtMs'] == 1458635171000)
+                    if sys.argv[2] == 'true':
+                        import os
+                        os.environ.update(RECSYS_SAMPLE_DIR=str(path.parent), RECSYS_SAMPLE_MANIFEST_SHA256=pin)
+                        frame = c.read_frame(path, kind, extended=True)
+                        c.require(len(frame) == (145740 if kind == c.RATING else 302508))
+                        c.require(len(c.training_rows(frame)) == (117762 if kind == c.RATING else 242004))
+                        print('SAMPLE_FRAME', kind, len(frame), len(c.training_rows(frame)), flush=True)
+                        del frame
+                """, root.toString(), System.getProperty("dataset.sample.pandas", "false")).directory(contract.toFile())
+                .redirectErrorStream(true).redirectOutput(report.toFile()).start();
+        try {
+            assertTrue(proc.waitFor(240, java.util.concurrent.TimeUnit.SECONDS));
+            assertEquals(0, proc.exitValue(), () -> "训练入口校验失败，见测试输出 " + report.getFileName());
+            if (Boolean.getBoolean("dataset.sample.pandas")) {
+                var output = Files.readAllLines(report);
+                assertTrue(output.contains("SAMPLE_FRAME RATING_PROXY 145740 117762"));
+                assertTrue(output.contains("SAMPLE_FRAME INTERACTION_PROXY 302508 242004"));
+            }
+        } finally {
+            if (proc.isAlive()) proc.destroyForcibly();
+        }
+    }
+
+    /** 沿用已成功的向量计划及同一训练库快照，不再次导入或清空数据。 */
+    private void prepareQuality(boolean finishIndex) throws Exception {
+        String vector = plan;
+        var json = ReleaseAuditPlan.JSON.readValue(Files.readAllBytes(directory.resolve(vector + ".json")), ObjectNode.class);
+        json.remove("vectorVersion");
+        writePlan(json.put("schemaVersion", 4).put("pipeline", "INDEX_BUILD"));
+        invoke("REGISTER");
+        if (finishIndex) invoke("RUN");
+        String index = plan;
+        writePlan(json.put("schemaVersion", 6).put("pipeline", "QUALITY_CHECK")
+                .put("vectorPlan", vector).put("indexPlan", index));
+    }
+
+    private LocalBgeEmbeddingClient smallQuality(boolean finishIndex) throws Exception {
+        var client = smallVectorPlan();
+        invoke("REGISTER");
+        invoke("RUN");
+        prepareQuality(finishIndex);
+        return client;
+    }
+
+    /** 质量片只能回指上游的成功清单，不能携带原始样本或本地路径。 */
+    private void verifyMetrics(int movies, int profiles, int users, int hot, int parts, int rows) throws Exception {
+        var receipt = ledger.queryForMap("SELECT * FROM jobs_api_v1.build_outputs WHERE target='QUALITY_CHECK'");
+        assertEquals(plan, receipt.get("plan_id"));
+        assertEquals(parts, receipt.get("part_count"));
+        assertEquals(rows, ((Number) receipt.get("rows_count")).intValue());
+        assertEquals(List.of("CATALOG_CHECK", "BEHAVIOR_CHECK", "QUALITY"), ledger.queryForList(
+                "SELECT step FROM jobs_v1.job_step WHERE run_id=? AND state='SUCCEEDED' ORDER BY ordinal",
+                String.class, receipt.get("run_id")));
+        var metrics = ledger.queryForList(
+                "SELECT payload FROM jobs_v1.job_checkpoint WHERE run_id=? AND step='QUALITY' ORDER BY part",
+                String.class, receipt.get("run_id"));
+        assertEquals(3, metrics.size());
+        var names = List.of("ITEM_VECTOR", "USER_VECTOR", "HOT");
+        var numerators = List.of(movies, profiles, hot);
+        var denominators = List.of(movies, users, hot);
+        for (int i = 0; i < metrics.size(); i++) {
+            var metric = ReleaseAuditPlan.JSON.readTree(metrics.get(i));
+            String sourceSha = ledger.queryForObject(
+                    "SELECT manifest_sha FROM jobs_api_v1.build_outputs WHERE target=?", String.class,
+                    i == 2 ? "INDEX_BUILD" : "VECTOR_BUILD");
+            assertEquals(names.get(i), metric.path("metric").asText());
+            assertEquals(numerators.get(i).intValue(), metric.path("numerator").asInt());
+            assertEquals(denominators.get(i).intValue(), metric.path("denominator").asInt());
+            assertEquals(sourceSha, metric.path("sourceSha").asText());
+            assertEquals(1, metric.path("rows").asInt());
+            assertFalse(metrics.get(i).contains("PrivateTitle") || metrics.get(i).contains(directory.toString()));
+        }
+    }
+
+    @Test void qualityReplaysReadOnlyMetrics() throws Exception {
+        var client = smallQuality(true);
+        var upstream = ledger.queryForList("SELECT * FROM jobs_api_v1.build_outputs ORDER BY target");
+        invoke("REGISTER");
+        invoke("RUN");
+        invoke("RUN");
+        verifyMetrics(2, 1, 2, 1, 5, 8);
+        assertEquals(3, number("SELECT count(*) FROM jobs_v1.job_attempt"));
+        assertEquals(upstream, ledger.queryForList(
+                "SELECT * FROM jobs_api_v1.build_outputs WHERE target <> 'QUALITY_CHECK' ORDER BY target"));
+        verify(client, times(2)).embedText(anyString());
+    }
+
+    @Test void unfinishedIndexCannotRegisterQuality() throws Exception {
+        smallQuality(false);
+        assertThrows(PublicErrorException.class, () -> invoke("REGISTER"));
+        assertEquals(0, number("SELECT count(*) FROM jobs_v1.plan WHERE pipeline='QUALITY_CHECK'"));
+    }
+
+    private Path upstreamFile(String step, Path root, String suffix) {
+        var row = ledger.queryForMap("""
+                SELECT r.plan_id,c.payload::jsonb->>'partSha' AS sha FROM jobs_v1.job_checkpoint c
+                JOIN jobs_v1.job_run r USING(run_id) WHERE c.step=? AND c.part=0
+                """, step);
+        return root.resolve(row.get("plan_id") + "-" + step + "-0-" + row.get("sha") + suffix);
+    }
+
+    @Test void swappedSuccessfulPlansCannotRegisterQuality() throws Exception {
+        smallQuality(true);
+        var json = ReleaseAuditPlan.JSON.readValue(Files.readAllBytes(directory.resolve(plan + ".json")), ObjectNode.class);
+        String vector = json.get("vectorPlan").asText();
+        String index = json.get("indexPlan").asText();
+        writePlan(json.put("vectorPlan", index).put("indexPlan", vector));
+        assertThrows(PublicErrorException.class, () -> invoke("REGISTER"));
+        assertEquals(0, number("SELECT count(*) FROM jobs_v1.plan WHERE pipeline='QUALITY_CHECK'"));
+    }
+
+    @Test void changedInputScopeCannotSupplyCoverageEvidence() throws Exception {
+        smallQuality(true);
+        assertEquals(1, ledger.update("UPDATE jobs_v1.plan SET scope='other' WHERE pipeline='INDEX_BUILD'"));
+        assertThrows(PublicErrorException.class, () -> invoke("REGISTER"));
+        assertEquals(0, number("SELECT count(*) FROM jobs_v1.plan WHERE pipeline='QUALITY_CHECK'"));
+    }
+
+    @Test void missingVectorBlocksQuality() throws Exception {
+        smallQuality(true);
+        invoke("REGISTER");
+        Files.delete(upstreamFile("ITEM_VECTOR", vectors, ".vec"));
+        assertThrows(PublicErrorException.class, () -> invoke("RUN"));
+        assertEquals(0, number("SELECT count(*) FROM jobs_api_v1.build_outputs WHERE target='QUALITY_CHECK'"));
+    }
+
+    /** 强制在终态事务回滚，已提交指标在接管时仍须复核实际热榜文件。 */
+    @Test void alteredHotBlocksQualityResume() throws Exception {
+        smallQuality(true);
+        invoke("REGISTER");
+        ledger.execute("ALTER TABLE jobs_v1.build_output ADD CONSTRAINT stop_quality CHECK (target <> 'QUALITY_CHECK')");
+        assertThrows(PublicErrorException.class, () -> invoke("RUN"));
+        assertEquals(3, number("SELECT count(*) FROM jobs_v1.job_checkpoint WHERE step='QUALITY'"));
+        ledger.execute("ALTER TABLE jobs_v1.build_output DROP CONSTRAINT stop_quality");
+        var id = ledger.queryForObject("SELECT run_id FROM jobs_v1.job_run WHERE state='FAILED'", UUID.class);
+        Files.write(upstreamFile("HOT", indexes, ".idx"), new byte[]{0}, java.nio.file.StandardOpenOption.APPEND);
+        assertThrows(PublicErrorException.class, () -> invoke("RESUME", "--run-id=" + id, "--expected-version=2"));
+        assertEquals(0, number("SELECT count(*) FROM jobs_api_v1.build_outputs WHERE target='QUALITY_CHECK'"));
+    }
+
+    @Test
+    @EnabledIfSystemProperty(named = "dataset.quality.real", matches = "true")
+    void realQualityChecksFrozenMovieLens() throws Exception {
+        buildFrozenBge();
+        prepareQuality(true);
+        invoke("REGISTER");
+        invoke("RUN");
+        verifyMetrics(9742, 609, 610, 6298, 29, 110581);
+        System.out.println("QUALITY_CHECK items=9742/9742 users=609/610 hot=6298/6298 parts=29 rows=110581");
     }
 }

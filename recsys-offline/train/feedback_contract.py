@@ -80,7 +80,7 @@ def load_samples(path, manifest_sha, allowed_kinds, required_columns):
     if kind == VISIBLE:
         require(token(m["observationsSha"]) and m["source"] in ("SANDBOX", "VERIFIED_VISIBLE") and dense == BASIC)
     else:
-        require(m["source"] in ("user_behavior", "behavior_log") and "observationsSha" not in m)
+        require(m["source"] in ("user_behavior", "behavior_log", "training_v1.published_rating") and "observationsSha" not in m)
     require(dense in (BASIC, EXTENDED) and m["sequenceOrder"] == (SEQ if kind == INTERACTION else []))
     expected = columns(kind, dense)
     require(m["columns"] == expected and set(required_columns) <= set(expected))

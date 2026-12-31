@@ -33,6 +33,22 @@ class DatasetBuildPlanTest {
         assertThrows(PublicErrorException.class, () -> read(plan.put("schemaVersion", 3).put("pipeline", "DATASET_CHECK")));
     }
 
+    @Test void sampleAndQualityInputsAreStrictlySeparated() throws Exception {
+        var raw = ReleaseAuditPlan.JSON.createObjectNode().put("schemaVersion", 5).put("pipeline", "SAMPLE_BUILD")
+                .put("scope", "local").put("businessWindow", 100).put("cutoff", 90)
+                .put("datasetId", "a".repeat(64)).put("revision", 1);
+        assertThrows(PublicErrorException.class, () -> read(raw));
+        var basic = read(raw.put("dimensions", 5));
+        var extended = read(raw.put("dimensions", 8));
+        assertNotEquals(basic.key("id").inputDigest(), extended.key("id").inputDigest());
+        raw.put("schemaVersion", 6).put("pipeline", "QUALITY_CHECK").put("vectorPlan", "b".repeat(64))
+                .put("indexPlan", "c".repeat(64));
+        assertThrows(PublicErrorException.class, () -> read(raw));
+        raw.remove("dimensions");
+        assertTrue(read(raw).quality());
+        assertThrows(PublicErrorException.class, () -> read(raw.put("indexPlan", "b".repeat(64))));
+    }
+
     @Test void oldIdentityAndStrictVectorVersion() throws Exception {
         var dataset = "a".repeat(64);
         var plan = ReleaseAuditPlan.JSON.createObjectNode().put("schemaVersion", 1).put("pipeline", "DATASET_CHECK")

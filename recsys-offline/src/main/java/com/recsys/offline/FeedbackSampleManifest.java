@@ -65,6 +65,24 @@ final class FeedbackSampleManifest {
         writer.newLine();
     }
 
+    /** 拼接已经复算核验的样本片，按原事件时间独立统计训练集和验证集。 */
+    void append(DatasetSampleCsv.Page page, List<DatasetTimeline.Event> events, boolean multi) throws IOException {
+        String text = new String(page.bytes(), java.nio.charset.StandardCharsets.UTF_8);
+        writer.write(text.substring(text.indexOf('\n') + 1));
+        for (var event : events) {
+            Counts c = counts(event.seconds() * 1000L);
+            if (!multi && !event.liked()) {
+                c.excluded++;
+                continue;
+            }
+            int n = (multi ? event.multiNegatives() : event.singleNegatives()).size();
+            c.rows += 1 + n;
+            c.positive++;
+            c.negative += n;
+            c.shortfall += DatasetTimeline.NEGATIVES - n;
+        }
+    }
+
     interface Export { void write() throws IOException; }
 
     void publish(String source, String kind, List<String> columns, String observations, Export export) throws IOException {
@@ -103,7 +121,7 @@ final class FeedbackSampleManifest {
         m.put("denseOrder", dense);
         m.put("sequenceOrder", mt ? List.of("seq_items","seq_cats","seq_len") : List.of());
         m.put("seed", seed);
-        m.put("counts", counts);
+        m.put("counts", new TreeMap<>(counts));
         m.put("csvSha", digest(csv));
         if (observations != null) m.put("observationsSha", observations);
         Path tmp = directory.resolve(".manifest.tmp");
@@ -112,7 +130,7 @@ final class FeedbackSampleManifest {
         Files.move(tmp, directory.resolve("samples.manifest.json"), StandardCopyOption.ATOMIC_MOVE);
     }
 
-    private static String digest(Path file) throws IOException {
+    static String digest(Path file) throws IOException {
         try {
             var hash = MessageDigest.getInstance("SHA-256");
             try (var in = new DigestInputStream(Files.newInputStream(file), hash)) {

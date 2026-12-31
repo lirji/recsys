@@ -20,7 +20,9 @@ final class BuildPartFiles {
     enum Kind {
         VECTOR(".vec", Set.of("ITEM_VECTOR", "USER_VECTOR")),
         CF(".cf", Set.of("ITEM_CF", "USER_CF")),
-        INDEX(".idx", Set.of("SWING", "HOT", "IDF_DOC", "IDF"));
+        INDEX(".idx", Set.of("SWING", "HOT", "IDF_DOC", "IDF")),
+        FEATURES(".features", Set.of("FEATURES")),
+        SAMPLES(".csv", Set.of("SAMPLES", "SAMPLES_MT"));
 
         private final String suffix;
         private final Set<String> steps;

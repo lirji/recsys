@@ -232,7 +232,7 @@ final class JobRunService {
         }
     }
 
-    private static Part signed(Plan plan, String step, int part, String payload) {
+    static Part signed(Plan plan, String step, int part, String payload) {
         String content = plan.planId() + "|" + step + "|" + part + "|" + payload;
         return new Part(step, part, payload, hash(content.getBytes(StandardCharsets.UTF_8)));
     }

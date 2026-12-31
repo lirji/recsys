@@ -17,7 +17,7 @@ final class DatasetVectorBuild implements DatasetArtifact {
     private final VectorPartStore store;
     private final String version;
     private final Map<Long, float[]> items = new HashMap<>();
-    private record Evidence(int schema, String vectorVersion, String partSha, int rows) {}
+    record Evidence(int schema, String vectorVersion, String partSha, int rows) {}
 
     DatasetVectorBuild(DatasetVectorParts parts, LocalBgeEmbeddingClient encoder, VectorPartStore store, String version) {
         this.parts = parts;

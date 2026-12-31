@@ -47,25 +47,33 @@ record DatasetBuildWork(Plan plan, DatasetCheckSource source, DatasetBuildMapper
         }
     }
 
+    /** 导出前与已提交清单使用完全相同的有序摘要。 */
+    static String manifest(List<Part> parts) {
+        var manifest = new StringBuilder();
+        for (var part : parts) {
+            manifest.append(part.step()).append('|').append(part.part()).append('|').append(part.digest()).append('\n');
+        }
+        return JobRunService.hash(manifest.toString().getBytes(StandardCharsets.UTF_8));
+    }
+
     /** 此处仅汇总已签名的分片，复用运行账核验租约、提交尝试和完成运行的同一事务。 */
     @Override public void publish(UUID runId, List<Part> parts, long now) {
-        var manifest = new StringBuilder();
         long rows = 0;
         for (Part part : parts) {
             try {
                 var count = ReleaseAuditPlan.JSON.readTree(part.payload()).path("rows");
-                if (!count.isInt() || count.intValue() <= 0) throw new PublicErrorException(ErrorCode.JOB_INPUT_INVALID);
+                boolean emptyAllowed = artifact instanceof DatasetSampleBuild && part.step().equals("SAMPLES");
+                if (!count.isInt() || count.intValue() < (emptyAllowed ? 0 : 1)) throw new PublicErrorException(ErrorCode.JOB_INPUT_INVALID);
                 rows += count.intValue();
             } catch (com.fasterxml.jackson.core.JsonProcessingException badPart) {
                 throw new PublicErrorException(ErrorCode.JOB_INPUT_INVALID, badPart);
             }
-            manifest.append(part.step()).append('|').append(part.part()).append('|').append(part.digest()).append('\n');
         }
         long expectedRows = source.rows() + (artifact == null ? 0 : artifact.rows());
         if (rows != expectedRows || parts.size() != steps().stream().mapToInt(Step::parts).sum()) {
             throw new PublicErrorException(ErrorCode.JOB_INPUT_INVALID);
         }
-        String digest = JobRunService.hash(manifest.toString().getBytes(StandardCharsets.UTF_8));
+        String digest = manifest(parts);
         if (output.publish(runId, digest, parts.size(), rows) != 1) {
             throw new PublicErrorException(ErrorCode.JOB_EXECUTION_FAILED);
         }
