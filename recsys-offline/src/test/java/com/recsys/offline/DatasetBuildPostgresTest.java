@@ -187,6 +187,18 @@ class DatasetBuildPostgresTest {
                 "-XX:ActiveProcessorCount=2", "-cp", System.getProperty("surefire.test.class.path",
                 System.getProperty("java.class.path")), OfflineApplication.class.getName(),
                 "--job=dataset-build", "--action=" + action, "--plan-sha256=" + plan);
+        configure(cli, scope, input, local);
+        var process = cli.directory(directory.toFile()).redirectErrorStream(true)
+                .redirectOutput(directory.resolve("cli.log").toFile()).start();
+        try {
+            assertTrue(process.waitFor(180, java.util.concurrent.TimeUnit.SECONDS));
+            assertEquals(0, process.exitValue());
+        } finally {
+            if (process.isAlive()) process.destroyForcibly();
+        }
+    }
+
+    private void configure(ProcessBuilder cli, String scope, Path input, boolean local) {
         var env = cli.environment();
         env.clear();
         env.put("JOBS_SCOPE", scope);
@@ -205,13 +217,66 @@ class DatasetBuildPostgresTest {
             env.put(name + "_DB_PASSWORD", PG.getPassword());
         }
         env.put("MOVIELENS_PATH", input.toString());
-        var process = cli.directory(directory.toFile()).redirectErrorStream(true)
-                .redirectOutput(directory.resolve("cli.log").toFile()).start();
-        try {
-            assertTrue(process.waitFor(180, java.util.concurrent.TimeUnit.SECONDS));
-            assertEquals(0, process.exitValue());
-        } finally {
-            if (process.isAlive()) process.destroyForcibly();
+    }
+
+    /** 使用真实调度、两台独立 JVM 与同一份计划。暂缓首个检查点提交，确保两个请求确实相遇。 */
+    @Test
+    @EnabledIfSystemProperty(named = "dataset.pipeline.admin", matches = ".+")
+    void pipelineCallbacksAcrossTwoWorkers() throws Exception {
+        var input = Path.of(System.getProperty("dataset.pipeline.path")).toRealPath();
+        load("local", input.toString());
+        String check = plan;
+        invoke("REGISTER");
+        writePlan(document(check).put("schemaVersion", 5).put("pipeline", "SAMPLE_BUILD").put("dimensions", 8));
+        invoke("REGISTER");
+        pipeline("ranking", check, plan);
+        try (var admin = new PipelineAdminFixture(directory)) {
+            admin.start(Path.of(System.getProperty("dataset.pipeline.admin")).toRealPath());
+            for (int id : List.of(81, 82)) {
+                var worker = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                        "-XX:ActiveProcessorCount=2", "-Xmx768m", "-cp", System.getProperty("surefire.test.class.path",
+                        System.getProperty("java.class.path")), OfflineApplication.class.getName(), "--job=release-worker");
+                configure(worker, "local", input, false);
+                admin.worker(worker, plan, id);
+            }
+            try (var gate = ledger.getDataSource().getConnection(); var statement = gate.createStatement()) {
+                gate.setAutoCommit(false);
+                statement.execute("LOCK TABLE jobs_v1.job_checkpoint IN SHARE MODE");
+                admin.schedule(plan);
+                // 不持锁等待失败回调。先提交的一方可能已在保存分片时锁住运行行。
+                admin.await("SELECT COUNT(*) FROM xxl_job_log WHERE trigger_code=200", "2", 40);
+                long end = System.nanoTime() + java.time.Duration.ofSeconds(15).toNanos();
+                while (number("SELECT count(*) FROM jobs_v1.job_attempt") == 0 && System.nanoTime() < end) {
+                    Thread.sleep(100);
+                }
+                assertEquals(1, number("SELECT count(*) FROM jobs_v1.job_attempt"));
+                assertEquals(0, number("SELECT count(*) FROM jobs_v1.build_output"));
+                gate.rollback();
+            }
+            admin.await("SELECT COUNT(*) FROM xxl_job_log WHERE trigger_code=200 AND handle_code=500 "
+                    + "AND handle_msg LIKE '%JOB_ALREADY_RUNNING%'", "1", 60);
+            admin.await("SELECT COUNT(*) FROM xxl_job_log WHERE trigger_code=200 AND handle_code=200 "
+                    + "AND handle_msg LIKE '%" + plan + "%'", "1", 180);
+            String trigger = admin.sql("SELECT CONCAT('xxl/',job_id,'/',id) FROM xxl_job_log WHERE handle_code=200");
+            assertEquals(List.of(trigger, trigger), ledger.queryForList(
+                    "SELECT trigger_ref FROM jobs_v1.job_attempt WHERE state='SUCCEEDED'", String.class));
+            assertEquals(2, number("SELECT count(*) FROM jobs_v1.build_output"));
+            assertEquals(176, number("SELECT part_count FROM jobs_v1.build_output WHERE target='SAMPLE_BUILD'"));
+            assertEquals("2", admin.sql("SELECT COUNT(DISTINCT executor_address) FROM xxl_job_log"));
+            // 由竞争失败的一方重放，必须复核共享文件且不能产生新尝试。
+            String retry = admin.sql("SELECT job_id FROM xxl_job_log WHERE handle_code=500");
+            assertTrue(retry.matches("[0-9]+"));
+            String again = "UPDATE xxl_job_info SET trigger_next_time=UNIX_TIMESTAMP()*1000+7000 WHERE id=" + retry;
+            admin.sql(again);
+            admin.await("SELECT COUNT(*) FROM xxl_job_log WHERE job_id=" + retry
+                    + " AND trigger_code=200 AND handle_code=200 AND handle_msg LIKE '%" + plan + "%'", "1", 90);
+            // 仅移除临时目录中的首片，验证历史成功不会掩盖文件丢失。
+            Files.delete(upstreamFile("FEATURES", samples, ".features"));
+            admin.sql(again);
+            admin.await("SELECT COUNT(*) FROM xxl_job_log WHERE job_id=" + retry
+                    + " AND trigger_code=200 AND handle_code=500 AND handle_msg LIKE '%JOB_INPUT_INVALID%'", "1", 90);
+            assertEquals(2, number("SELECT count(*) FROM jobs_v1.job_attempt"));
+            assertEquals(2, number("SELECT count(*) FROM jobs_v1.build_output"));
         }
     }
 

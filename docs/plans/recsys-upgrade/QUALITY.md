@@ -476,6 +476,18 @@ java -jar "$OFFLINE_JAR" --job=dataset-build --action=PIPELINE_REGISTER_RUN --pl
 
 **XXL-JOB**　独立 `release-worker` 默认不加载此处理器。配置 `JOBS_PIPELINE_SHA256` 为该实例允许的唯一管线摘要，挂载对应文件并配置上述数据源与模型。先通过单项 REGISTER 登记全部子计划，质量计划登记前须有两份上游成功回执。调度中心使用 `recsysDatasetPipeline`，传入相同摘要，单分片。处理器无登记或接管入口，重复触发复核已完成节点，全部通过才回报成功。运行尝试记录 `xxl/<jobId>/<logId>`。停用时先停触发并排空在途任务，再移除该环境变量并重启独立 worker。
 
+**双执行器复验**　使用 [XXL-JOB 3.4.2 源码](https://github.com/xuxueli/xxl-job/tree/c2bbb46c9a3af8e2a69246728a452c606240b80e)，将 `XXL_SOURCE` 设为该目录的绝对路径。先在源码目录构建管理端，再从本项目根目录运行以下命令。测试启动临时 MySQL 8.4、PostgreSQL 16、调度中心和两个独立 worker，需可用 Docker 和本地端口。调度中心监听回环地址，执行器使用临时端口及独立随机令牌，在隔离网络中运行。
+
+```sh
+(cd "$XXL_SOURCE" && mvn -pl xxl-job-admin -am package -DskipTests)
+mvn -pl recsys-offline -am test -Dsurefire.failIfNoSpecifiedTests=false \
+  -Dtest=DatasetBuildPostgresTest#pipelineCallbacksAcrossTwoWorkers \
+  -Ddataset.pipeline.admin="$XXL_SOURCE" \
+  -Ddataset.pipeline.path="$PWD/recsys-offline/data/ml-latest-small"
+```
+
+两个调度任务分别投递给不同的执行器。测试暂缓第一个检查点写入，检查两次触发均送达、一方因已有有效租约返回 `JOB_ALREADY_RUNNING`，另一方完成两份清单。用调度任务号与日志号对照两条运行尝试。再由竞争失败的进程重放一次，移除临时特征首片后再重放，分别要求成功和 `JOB_INPUT_INVALID`。整个过程仅允许两次子计划尝试和两份输出。测试不接入现有管理端。
+
 <a id="catalog-openai"></a>
 
 **OpenAI 公开目录评估**　单独运行 `java -jar "$OFFLINE_JAR" --job=catalog-openai --item-id=1`。通过进程环境提供 `OPENAI_API_KEY` 和 `MOVIELENS_PATH`。仅接受项目已固定摘要的 MovieLens small 文件和截点 1537799250。运行会产生 API 用量，不加入自动调度。更换输入文件、任意文本、多作业或额外参数都会在外呼前被拒绝。
