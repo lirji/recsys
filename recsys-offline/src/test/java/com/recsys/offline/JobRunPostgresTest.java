@@ -110,6 +110,9 @@ class JobRunPostgresTest {
         jdbc.update("UPDATE jobs_api_v1.job_command SET lease_until=now()-interval '1 second'");
         assertEquals("SUCCEEDED",queue.drain(false));
         assertEquals(result.runId(),jdbc.queryForObject("SELECT result_run FROM jobs_api_v1.job_command",UUID.class));
+        // 该运行只写入测试输出，没有质量报告，重领后仍须明确提示数据不完整。
+        assertEquals(ErrorCode.JOB_DATA_QUALITY_INCOMPLETE.code(),
+                jdbc.queryForObject("SELECT reason_code FROM jobs_api_v1.job_command",String.class));
         assertEquals(0,mapper.finish(claim,"REJECTED",null,"JOB_INTERRUPTED"));
         jdbc.update("INSERT INTO jobs_api_v1.job_command(scope,command_id,actor,action,plan_id,requested_run,expected_version,fingerprint) "+
                 "VALUES ('local',?,'op','CANCEL',?,?,1,?)",UUID.randomUUID(),PLAN.planId(),UUID.randomUUID(),PLAN.inputDigest());

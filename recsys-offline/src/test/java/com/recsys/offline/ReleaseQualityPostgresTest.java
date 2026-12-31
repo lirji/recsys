@@ -1,6 +1,8 @@
 package com.recsys.offline;
 
+import com.recsys.common.error.ErrorCode;
 import com.recsys.common.error.PublicErrorException;
+import com.recsys.offline.persistence.mapper.jobs.JobCommandMapper;
 import com.recsys.offline.ReleaseQuality.Count;
 import com.recsys.offline.ReleaseQuality.Evidence;
 import com.recsys.offline.persistence.mapper.jobs.JobRunMapper.*;
@@ -33,21 +35,32 @@ class ReleaseQualityPostgresTest {
     @BeforeEach void prepare() throws Exception {
         var source=new DriverManagerDataSource(PG.getJdbcUrl(),PG.getUsername(),PG.getPassword());
         jdbc=new JdbcTemplate(source);
-        jdbc.execute("DROP SCHEMA IF EXISTS jobs_v1 CASCADE");
+        jdbc.execute("DROP SCHEMA IF EXISTS jobs_api_v1,jobs_v1 CASCADE");
         new ResourceDatabasePopulator(new ClassPathResource("db/jobs/V001__job_run.sql"),
-                new ClassPathResource("db/jobs/V002__quality.sql")).execute(source);
+                new ClassPathResource("db/jobs/V002__quality.sql"),
+                new ClassPathResource("db/jobs/V003__console_contract.sql")).execute(source);
         db=new JobDatabase(source);
         quality=db.sql.getMapper(ReleaseQualityMapper.class);
         now=Instant.now().getEpochSecond()-20;
     }
 
     UUID publish(int revision,long window,Map<String,Count> overrides,Set<String> unknown) {
+        return publish(revision,window,overrides,unknown,null);
+    }
+
+    UUID publish(int revision,long window,Map<String,Count> overrides,Set<String> unknown,UUID command) {
         String pin=JobRunService.hash((revision+"/"+window).getBytes(java.nio.charset.StandardCharsets.UTF_8));
         var plan=new ReleaseAuditPlan(1,"RELEASE_AUDIT","local","catalog",window,revision,ReleaseAuditPlan.POLICY,
                 SHA,1,"local:00000000-0000-0000-0000-000000000001",SHA,"none",SHA,SHA,SHA,SHA);
         var release=new ReleaseAuditWork(pin,plan,db,null);
         var service=new JobRunService(db,60);
         service.register(release.plan());
+        if (command!=null) {
+            jdbc.update("INSERT INTO jobs_api_v1.job_command(scope,command_id,actor,action,plan_id,expected_version,fingerprint) "+
+                    "VALUES ('local',?,'op','RUN',?,0,?)",command,pin,SHA);
+            var claim=db.sql.getMapper(JobCommandMapper.class).claim("local",UUID.randomUUID(),false);
+            assertEquals(command,claim.commandId());
+        }
         return service.execute(new JobRunService.Work() {
             public Plan plan() { return release.plan(); }
             public List<Step> steps() { return release.steps(); }
@@ -59,9 +72,27 @@ class ReleaseQualityPostgresTest {
                 return ReleaseAuditPlan.JSON.writeValueAsString(new Evidence(source,now,now+900,!unknown.contains(source),counts));
             }
             public void publish(UUID id,List<Part> parts,long time) { release.publish(id,parts,time); }
-        },false,0,"cli").runId();
+        },false,0,command==null?"cli":"command/"+command).runId();
     }
     List<String> alerts() {return jdbc.queryForList("SELECT event FROM jobs_v1.quality_alert ORDER BY event_id",String.class);}
+
+    /** 业务先提交，命令回执尚未写入时掉电。接管按原运行核验，不把策略受限升级为全局阻断。 */
+    @Test void lostReceiptRechecksOriginalQualityWithoutReexecuting() {
+        var service=org.mockito.Mockito.mock(ReleaseAuditJob.class);
+        var queue=new JobCommandQueue(db,"local",service);
+        var first=publish(1,now,Map.of(),Set.of(),UUID.randomUUID());
+        var second=publish(2,now,Map.of("MEMBER_MATCH/ONNX",new Count(1,2)),Set.of(),UUID.randomUUID());
+        jdbc.update("UPDATE jobs_v1.quality_metric SET valid_until=1 WHERE run_id=? AND metric='USER_NONDEFAULT'",first);
+        jdbc.update("UPDATE jobs_api_v1.job_command SET lease_until=now()-interval '1 second'");
+        assertEquals("SUCCEEDED",queue.drain(false));
+        assertEquals("SUCCEEDED",queue.drain(false));
+        assertEquals("EMPTY",queue.drain(false));
+        String reason="SELECT reason_code FROM jobs_api_v1.job_command WHERE result_run=?";
+        assertEquals(ErrorCode.JOB_DATA_QUALITY_INCOMPLETE.code(),jdbc.queryForObject(reason,String.class,first));
+        assertNull(jdbc.queryForObject(reason,String.class,second));
+        assertEquals(List.of("ONNX"),quality.blocked(second));
+        org.mockito.Mockito.verifyNoInteractions(service);
+    }
 
     @Test void optionalMismatchOnlyBlocksItsStrategyAndLateSuccessCannotRecover() {
         var failure=Map.of("MEMBER_MATCH/ONNX",new Count(1,2));

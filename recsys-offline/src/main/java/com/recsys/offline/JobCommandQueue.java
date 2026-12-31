@@ -3,6 +3,7 @@ package com.recsys.offline;
 import com.recsys.common.error.ErrorCode;
 import com.recsys.common.error.PublicErrorException;
 import com.recsys.offline.persistence.mapper.jobs.JobCommandMapper;
+import com.recsys.offline.persistence.mapper.jobs.ReleaseQualityMapper;
 import com.recsys.offline.persistence.mapper.jobs.JobCommandMapper.Command;
 import com.recsys.offline.persistence.mapper.jobs.JobCommandMapper.Observation;
 
@@ -44,12 +45,21 @@ final class JobCommandQueue {
             boolean invalid=safe.errorCode()==ErrorCode.JOB_INVALID_ARGUMENT || safe.errorCode()==ErrorCode.JOB_ALREADY_RUNNING;
             return finish(c,invalid ? "REJECTED":"PAUSED",current==null?null:current.runId(),safe.errorCode());
         }
-        return finish(c,"SUCCEEDED",receipt.runId(),
-                Boolean.FALSE.equals(receipt.baseReady())?ErrorCode.JOB_DATA_QUALITY_INCOMPLETE:null);
+        return completed(c,receipt.runId(),receipt.baseReady());
+    }
+
+    /** 命令成功只表示处理完成。预检和取消没有质量结论，巡检未达标须保留原因。 */
+    private String completed(Command command,UUID runId,Boolean baseReady) {
+        return finish(command,"SUCCEEDED",runId,
+                Boolean.FALSE.equals(baseReady)?ErrorCode.JOB_DATA_QUALITY_INCOMPLETE:null);
     }
 
     private String reconcile(Command command,Observation status,ErrorCode code) {
-        if ("SUCCEEDED".equals(status.state())) return finish(command,"SUCCEEDED",status.runId(),null);
+        if ("SUCCEEDED".equals(status.state())) {
+            // 回执丢失期间证据可能已过期。按原运行重新核验基础项，不重算，也不借用其他版本。
+            boolean ready=db.sql.getMapper(ReleaseQualityMapper.class).baseReady(status.runId());
+            return completed(command,status.runId(),ready);
+        }
         if ("CANCELLED".equals(status.state())) return finish(command,"REJECTED",status.runId(),ErrorCode.JOB_INTERRUPTED);
         // 当前仍有持有者时不猜终态，保留命令进入下一次到期对账。
         if (status.active()) throw new PublicErrorException(ErrorCode.JOB_ALREADY_RUNNING);
