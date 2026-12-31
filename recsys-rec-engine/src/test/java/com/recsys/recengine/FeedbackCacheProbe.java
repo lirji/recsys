@@ -109,30 +109,23 @@ final class FeedbackCacheProbe {
             assertEquals(1,count.get());
             // 切到一个没有缓存的代，两个 JVM 各发八个同用户请求，各自最多回源一次。
             CandidateMultiInstanceIT.waitFor(dir.resolve("turn39"));
-            if(old) {
-                CandidateMultiInstanceIT.advance(dir,redis,user,consumer?2L:22L);
-                Files.createFile(dir.resolve("fresh"));
+            if(consumer) {
+                var previous=source.generation(user).orElseThrow();
+                if(old) Files.createFile(dir.resolve("requested-2"));
+                CandidateMultiInstanceIT.waitFor(dir.resolve("pending"));
+                // 消费前只能看到旧代，严格校验也无法过滤还没进入副本的点击。
+                concurrentPages(orchestrator,req,dir,old,"pending",List.of(2L,3L,4L),issued);
+                assertEquals(1,count.get());
+                assertEquals(previous,source.generation(user).orElseThrow());
+                Files.createFile(dir.resolve(old?"pendingDoneA":"pendingDoneB"));
+                CandidateMultiInstanceIT.waitFor(dir.resolve("projected-2"));
+                assertEquals(previous.generation()+1,source.generation(user).orElseThrow().generation());
+            } else if(old) {
+                CandidateMultiInstanceIT.advance(dir,redis,user,22L);
             }
+            if(old) Files.createFile(dir.resolve("fresh"));
             CandidateMultiInstanceIT.waitFor(dir.resolve("fresh"));
-            try(var pool=Executors.newVirtualThreadPerTaskExecutor()) {
-                var ready=new CountDownLatch(8);
-                var start=new CountDownLatch(1);
-                var requests=new ArrayList<Future<RecommendResponse>>();
-                for(int i=0;i<8;i++) requests.add(pool.submit(()->{
-                    ready.countDown();
-                    assertTrue(start.await(10,TimeUnit.SECONDS));
-                    return orchestrator.recommend(req);
-                }));
-                assertTrue(ready.await(5,TimeUnit.SECONDS));
-                Files.createFile(dir.resolve(old?"readyA":"readyB"));
-                CandidateMultiInstanceIT.waitFor(dir.resolve(old?"readyB":"readyA"));
-                start.countDown();
-                for(var request:requests) {
-                    var page=request.get(10,TimeUnit.SECONDS);
-                    assertEquals(consumer?List.of(3L,4L,5L):List.of(2L,3L,4L),ids(page));
-                    for(var item:page.items()) issued.add(Objects.requireNonNull(item.exposureId()));
-                }
-            }
+            concurrentPages(orchestrator,req,dir,old,"fresh",consumer?List.of(3L,4L,5L):List.of(2L,3L,4L),issued);
             assertTrue(count.get()<=2);
             Files.createFile(dir.resolve(old?"doneA":"doneB"));
             CandidateMultiInstanceIT.waitFor(dir.resolve(old?"doneB":"doneA"));
@@ -181,6 +174,30 @@ final class FeedbackCacheProbe {
         assertEquals(3,orchestrator.recommend(req).items().size());
         System.out.println("FEEDBACK_CACHE concurrent=8 exposures=24 computations=1 changed_us="+(replaced-applied)/1000);
     }
+    /** 每轮各 JVM 先准备八个请求，再同步放行，逐页核对物品顺序及交付编号。 */
+    private static void concurrentPages(RecommendOrchestrator orchestrator,RecommendRequest req,Path dir,
+                                        boolean old,String phase,List<Long> expected,List<String> issued) throws Exception {
+        try(var pool=Executors.newVirtualThreadPerTaskExecutor()) {
+            var ready=new CountDownLatch(8);
+            var start=new CountDownLatch(1);
+            var requests=new ArrayList<Future<RecommendResponse>>();
+            for(int i=0;i<8;i++) requests.add(pool.submit(()->{
+                ready.countDown();
+                assertTrue(start.await(10,TimeUnit.SECONDS));
+                return orchestrator.recommend(req);
+            }));
+            assertTrue(ready.await(5,TimeUnit.SECONDS));
+            Files.createFile(dir.resolve(phase+(old?"ReadyA":"ReadyB")));
+            CandidateMultiInstanceIT.waitFor(dir.resolve(phase+(old?"ReadyB":"ReadyA")));
+            start.countDown();
+            for(var request:requests) {
+                var page=request.get(10,TimeUnit.SECONDS);
+                assertEquals(expected,ids(page));
+                for(var item:page.items()) issued.add(Objects.requireNonNull(item.exposureId()));
+            }
+        }
+    }
+
     private static List<Long> ids(RecommendResponse page) {
         return page.items().stream().map(RecommendItem::itemId).toList();
     }

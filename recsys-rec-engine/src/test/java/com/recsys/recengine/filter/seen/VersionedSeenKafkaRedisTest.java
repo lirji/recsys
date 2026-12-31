@@ -67,7 +67,22 @@ class VersionedSeenKafkaRedisTest {
                 var previous=SeenRedis.generation(live.redis,user);
                 long offset=committed(stream,0);
                 var click=wire(stream,user,item,ActionType.CLICK,Long.toString(offset+1));
+                // 第五条消息由真实生产者确认，暂停监听直到两个进程都完成消费前的观察。
+                if(item==2L) live.listener.stop();
                 publish(stream,0,user,click);
+                if(item==2L) {
+                    assertFalse(live.listener.isRunning());
+                    var partition=new org.apache.kafka.common.TopicPartition(topics.get(stream),0);
+                    try(var client=admin(KAFKA.bootstrap())) {
+                        var end=client.listOffsets(Map.of(partition,org.apache.kafka.clients.admin.OffsetSpec.latest()));
+                        assertEquals(offset+1,end.partitionResult(partition).get(5,java.util.concurrent.TimeUnit.SECONDS).offset());
+                    }
+                    CandidateMultiInstanceIT.observeLag(dir);
+                    assertEquals(offset,committed(stream,0));
+                    assertNull(f.at(stream,0,offset));
+                    assertEquals(previous,SeenRedis.generation(live.redis,user));
+                    live.listener.start();
+                }
                 offset++;
                 waitOffset(stream,0,offset);
                 var current=SeenRedis.generation(live.redis,user).orElseThrow();
@@ -90,7 +105,7 @@ class VersionedSeenKafkaRedisTest {
             assertEquals(4,f.repo.statusCount(stream.name(),"APPLIED"));
             assertEquals(1,f.repo.statusCount(stream.name(),"NO_EFFECT"));
             assertEquals(Set.of("1","2","21"),live.redis.opsForSet().members("seen:"+user));
-            System.out.println("FEEDBACK_LIVE engines=2 committed=5 applied=4 no_effect=1 generations=3 exposures=168");
+            System.out.println("FEEDBACK_LIVE engines=2 committed=5 applied=4 no_effect=1 generations=3 pending_pages=16 fresh_pages=16 exposures=216");
         }
     }
 
