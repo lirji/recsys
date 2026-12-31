@@ -23,6 +23,11 @@
 - **召回时限**　`1e76dda0` 的 RecallCohortIT 在宽松对照前先执行默认时限，再按人比对四路来源和候选。单路及总时限均为 150 ms，预取 40 ms。两轮串行均完整返回 67 人的 29,465 对候选，零超时、零漂移。首轮 P95/P99 为 70.384/99.325 ms，追加 `-Dprobe.requireFull=true` 复测为 52.644/64.464 ms。MIND 1 次、LightGCN 16 次空集均与对照一致。尚缺并发、真实网关及最终曝光验收。
 - **广告主隔离**　`1bccf545` 通过 `python3 -B scripts/check_local_authz.py --suite console`。12 次 MockMvc 请求经签名过滤器、远程授权服务与隔离 SpiceDB 核验主体、范围、账户归属和资金动作。撤权及授权服务中断时均未调用账本替身。未修改权限策略，真实 Casdoor 会话与账本仍需另验。
 
+**2026-12-31 冻结管线调度**
+
+- **32**　`03022c96` 接入[四套管线、独立 CLI 和 XXL-JOB 处理器](QUALITY.md#dataset-pipeline)。各子计划共用持久运行账。独立 PostgreSQL 验证完整模板、召回、排序和质量模板的依赖、重复触发、缺片、失败停止及受控登记。完整和召回模板在本轮使用小数据与替身编码器验证编排。
+- **32、25**　`DatasetBuildPostgresTest#pipelineRankingCli` 设置 `-Ddataset.pipeline.path="$PROJECT/recsys-offline/data/ml-latest-small"`，独立 JVM 处理 9,742 部电影与 100,836 条评分。样本计划 176 个检查点，重复触发仍仅两次子计划尝试。Spring 上下文验证处理器默认关闭、固定摘要、单分片和禁止调度方登记。未连接共享调度中心、启用定时任务或更新线上指针。下一步在隔离调度中心验证真实回调及双执行器竞争，继续第 47 项待验特征版本与第 33 项放行规则。
+
 **2026-12-31 时间点样本与冻结产物质量核验**
 
 - **32、25**　`39d0e18c` 接入[FEATURES、SAMPLES、SAMPLES_MT 和 QUALITY](QUALITY.md#sample-build)，累计 13/13 个预置节点已在隔离环境验证。使用 DatasetBuildPostgresTest，启用 `-Ddataset.sample.real=true -Ddataset.sample.pandas=true -Ddataset.check.path="$PROJECT/recsys-offline/data/ml-latest-small" -Ddataset.sample.contract="$PROJECT/recsys-offline/train"`。100,836 次评分生成 176 个检查点，按 1458635171 秒全局切分。pandas 读取单目标 145,740 行，其中训练 117,762 行，多目标 302,508 行，其中训练 242,004 行。两者均为评分代理标签。

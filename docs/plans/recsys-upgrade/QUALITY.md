@@ -409,7 +409,7 @@ RELEASE_AUDIT 的 schemaVersion=1 兼容原文件和运行键。版本 2 追加 
 
 <a id="dataset-check"></a>
 
-**已实现的范围**　`dataset-build` 的第 1 版计划 `DATASET_CHECK` 依次执行目录和评分核验。第 2 版计划 `VECTOR_BUILD` 先执行同样的核验，再运行 `ITEM_VECTOR` 和 `USER_VECTOR`。第 3 版计划 `CF_BUILD` 在来源核验后运行 `ITEM_CF` 和 `USER_CF`。第 4 版计划 `INDEX_BUILD` 在来源核验后构建 SWING、HOT 和 IDF。第 5 版计划 `SAMPLE_BUILD` 构建时间点特征、单目标与多目标样本。第 6 版计划 `QUALITY_CHECK` 复核已成功的向量与热榜。六版都要求已导入的 MovieLens small 版本，不清空训练数据，不更新线上指针。下文四套完整构建模板仍待接入。
+**已实现的范围**　`dataset-build` 的第 1 版计划 `DATASET_CHECK` 依次执行目录和评分核验。第 2 版计划 `VECTOR_BUILD` 先执行同样的核验，再运行 `ITEM_VECTOR` 和 `USER_VECTOR`。第 3 版计划 `CF_BUILD` 在来源核验后运行 `ITEM_CF` 和 `USER_CF`。第 4 版计划 `INDEX_BUILD` 在来源核验后构建 SWING、HOT 和 IDF。第 5 版计划 `SAMPLE_BUILD` 构建时间点特征、单目标与多目标样本。第 6 版计划 `QUALITY_CHECK` 复核已成功的向量与热榜。六版都要求已导入的 MovieLens small 版本，不清空训练数据，不更新线上指针。四套预置管线复用同一批计划和成功回执，见[冻结管线调度](#dataset-pipeline)。
 
 **隔离执行**　训练库已有 `training_v1` 发布版本。设置只读 `DATASET_JDBC_URL`、`DATASET_DB_USER`、`DATASET_DB_PASSWORD` 与已挂载的原始文件目录 `MOVIELENS_PATH`。独立运行库按顺序应用 `db/jobs/V001` 至 `V009__quality_check.sql`，设置 `JOBS_JDBC_URL`、`JOBS_DB_USER`、`JOBS_DB_PASSWORD`。继续使用原有 `JOBS_SCOPE`、`JOBS_PLAN_DIR` 与受控文件签入方式。只从绝对目录读取 `<pin>.json`，pin 是已核准的完整文件 SHA-256。计划必须恰好包含以下字段。
 
@@ -455,6 +455,26 @@ java -jar "$OFFLINE_JAR" --job=dataset-build --action=RUN --plan-sha256="$pin"
 成功后单独执行 `java -jar "$OFFLINE_JAR" --job=dataset-build --action=EXPORT --plan-sha256="$pin"`。仅需受控计划、运行库和原样本目录。先核对已提交清单及分片摘要，再按特征事件逐片重算校验 CSV，合并时只保留一个表头。两路同时交接到 `$JOBS_SAMPLE_DIR/<pin>-<manifest_sha>`，重复调用只接受逐字节相同的文件。输出目录为 `single/samples.csv` 和 `multi/samples_mt.csv`，各带一份 v2 `samples.manifest.json`。时间戳以秒输入，导出用毫秒，截止时刻按原截点加 1 毫秒转为右开区间。给训练入口设置对应绝对目录 `RECSYS_SAMPLE_DIR` 和该路导出回执中的 `RECSYS_SAMPLE_MANIFEST_SHA256`。不得复用另一路的摘要。
 
 **第 6 版冻结产物核验**　保留上游计划文件、运行账及 `JOBS_VECTOR_DIR`、`JOBS_INDEX_DIR`。登记和领取时核对两份上游回执、检查点摘要、作用域、数据集和截点，上游业务窗口不能晚于本计划。三个 QUALITY 检查点分别统计目录物品向量覆盖、全体评分用户的画像覆盖和预期热榜覆盖。逐片检查向量归属、维度和范数，复算热榜顺序与分值。只记录汇总数及来源摘要，接管和最终提交前复核。缺片或损坏时阻止提交，不补写上游。完成仅表示核验执行成功。广告校准、分布漂移及第 33 项放行规则仍由原专项独立判定。
+
+<a id="dataset-pipeline"></a>
+
+**冻结管线调度**　将清单和各子计划放在同一受控目录，分别按完整文件摘要命名。清单只含三个字段，`schemaVersion` 为整数 1，`preset` 为下表名称，`plans` 为对应顺序的子计划 SHA-256 字符串数组。子计划须同范围、同数据集、同截点、同业务窗口。质量计划引用的向量和索引摘要必须与本清单完全一致。
+
+| preset | plans 对应的计划类型，按执行顺序排列 |
+|---|---|
+| ranking | DATASET_CHECK → SAMPLE_BUILD |
+| recall | DATASET_CHECK → VECTOR_BUILD → CF_BUILD → INDEX_BUILD |
+| quality | DATASET_CHECK → VECTOR_BUILD → INDEX_BUILD → QUALITY_CHECK |
+| full | DATASET_CHECK → VECTOR_BUILD → CF_BUILD → INDEX_BUILD → SAMPLE_BUILD → QUALITY_CHECK |
+
+```sh
+java -jar "$OFFLINE_JAR" --job=dataset-build --action=PIPELINE_CHECK --plan-sha256="$pipeline_pin"
+java -jar "$OFFLINE_JAR" --job=dataset-build --action=PIPELINE_REGISTER_RUN --plan-sha256="$pipeline_pin"
+```
+
+第一条只检查清单结构、文件摘要及依赖关系，不连接数据库。第二条由有登记权的操作者使用，逐项检查运行条件、登记并执行。质量模板也会构建缺失的上游。若只想核验已有产物，单独使用第 6 版计划。每项提交后回读成功清单，按序核对全部检查点和实际文件，再启动下游。子计划各自持久化，无单独的管线级事务。失败时保留此前完成的节点。按失败子计划的运行号和版本显式 RESUME，取消后须新修订，随后重发管线。导出、发布和线上指针切换仍须单独执行。
+
+**XXL-JOB**　独立 `release-worker` 默认不加载此处理器。配置 `JOBS_PIPELINE_SHA256` 为该实例允许的唯一管线摘要，挂载对应文件并配置上述数据源与模型。先通过单项 REGISTER 登记全部子计划，质量计划登记前须有两份上游成功回执。调度中心使用 `recsysDatasetPipeline`，传入相同摘要，单分片。处理器无登记或接管入口，重复触发复核已完成节点，全部通过才回报成功。运行尝试记录 `xxl/<jobId>/<logId>`。停用时先停触发并排空在途任务，再移除该环境变量并重启独立 worker。
 
 <a id="catalog-openai"></a>
 
