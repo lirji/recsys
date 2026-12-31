@@ -19,7 +19,8 @@ public class OfflineApplication {
         if (requested != null) requested.forEach(PipelineCatalog::group);
         if (requested != null && requested.contains(DatasetBuildJob.NAME)) {
             ReleaseAuditPlan.require(requested.size() == 1);
-            var application = new SpringApplication(DatasetBuildJob.class, JobRunner.class);
+            var application = new SpringApplication(DatasetBuildJob.class, JobRunner.class,
+                    com.recsys.embedding.LocalBgeEmbeddingClient.class);
             application.setWebApplicationType(WebApplicationType.NONE);
             application.run(args).close();
             return;

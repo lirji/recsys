@@ -1,0 +1,44 @@
+package com.recsys.offline;
+
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.recsys.common.error.PublicErrorException;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/** 固定旧运行身份，防止向量计划降级后绕过版本检查。 */
+class DatasetBuildPlanTest {
+    @TempDir Path directory;
+
+    private DatasetBuildPlan read(ObjectNode node) throws Exception {
+        byte[] bytes = ReleaseAuditPlan.JSON.writeValueAsBytes(node);
+        String id = JobRunService.hash(bytes);
+        Files.write(directory.resolve(id + ".json"), bytes);
+        return DatasetBuildPlan.read(directory, id, "local");
+    }
+
+    @Test void oldIdentityAndStrictVectorVersion() throws Exception {
+        var dataset = "a".repeat(64);
+        var plan = ReleaseAuditPlan.JSON.createObjectNode().put("schemaVersion", 1).put("pipeline", "DATASET_CHECK")
+                .put("scope", "local").put("businessWindow", 100).put("cutoff", 90)
+                .put("datasetId", dataset).put("revision", 1);
+        var old = read(plan);
+        var id = "b".repeat(64);
+        String identity = "v1|DATASET_CHECK|local|" + dataset + "|90";
+        assertEquals(JobRunService.hash(identity.getBytes(StandardCharsets.UTF_8)), old.key(id).inputDigest());
+        assertThrows(PublicErrorException.class, () -> read(plan.put("vectorVersion", "none")));
+        plan.remove("vectorVersion");
+        plan.put("schemaVersion", 2).put("pipeline", "VECTOR_BUILD");
+        assertThrows(PublicErrorException.class, () -> read(plan));
+        assertThrows(PublicErrorException.class, () -> read(plan.put("vectorVersion", "C".repeat(64))));
+        var first = read(plan.put("vectorVersion", "c".repeat(64)));
+        var second = read(plan.put("vectorVersion", "d".repeat(64)));
+        assertNotEquals(first.key(id).inputDigest(), second.key(id).inputDigest());
+        assertThrows(PublicErrorException.class, () -> read(plan.put("outputPath", "/tmp")));
+    }
+}

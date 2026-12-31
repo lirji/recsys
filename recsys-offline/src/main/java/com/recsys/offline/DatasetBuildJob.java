@@ -1,5 +1,8 @@
 package com.recsys.offline;
 
+import com.recsys.common.embedding.VectorRevision;
+import com.recsys.embedding.EmbeddingProperties;
+import com.recsys.embedding.LocalBgeEmbeddingClient;
 import com.recsys.common.error.ErrorCode;
 import com.recsys.common.error.PublicErrorException;
 import com.recsys.offline.persistence.mapper.jobs.DatasetBuildMapper;
@@ -15,10 +18,18 @@ import java.util.Set;
 import static com.recsys.offline.ReleaseAuditPlan.require;
 
 /** 专用 CLI。只接受固定目录里的计划，不允许经旧 DAG 或控制台触发构建。 */
+@org.springframework.boot.context.properties.EnableConfigurationProperties(EmbeddingProperties.class)
 public final class DatasetBuildJob implements OfflineJob {
     static final String NAME = "dataset-build";
     private static final Set<String> OPTIONS = Set.of("job", "action", "plan-sha256", "expected-version", "run-id");
     private final Environment env;
+    private LocalBgeEmbeddingClient encoder;
+
+    /** 只接入本地会话，核验旧计划和取消命令不依赖模型可用。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void bindLocal(LocalBgeEmbeddingClient client, EmbeddingProperties properties) {
+        if (properties.getLocal().getQueryInstruction().isEmpty()) encoder = client;
+    }
 
     public DatasetBuildJob(Environment env) { this.env = env; }
     @Override public String name() { return NAME; }
@@ -38,7 +49,7 @@ public final class DatasetBuildJob implements OfflineJob {
         var plan = DatasetBuildPlan.read(directory, id, env.getProperty("JOBS_SCOPE", ""));
         var log = LoggerFactory.getLogger(DatasetBuildJob.class);
         if (action.equals("VALIDATE")) {
-            JobRunService.validate(source(plan).steps());
+            JobRunService.validate(work(plan, id, null).steps());
             log.info("冻结数据核验计划预检通过 plan={}", id);
             return;
         }
@@ -48,7 +59,7 @@ public final class DatasetBuildJob implements OfflineJob {
         var output = db.sql.getMapper(DatasetBuildMapper.class);
         var key = plan.key(id);
         if (action.equals("REGISTER")) {
-            JobRunService.validate(source(plan).steps());
+            JobRunService.validate(work(plan, id, null).steps());
             service.register(key);
             log.info("冻结数据核验计划已登记 plan={}", id);
             return;
@@ -62,15 +73,14 @@ public final class DatasetBuildJob implements OfflineJob {
         if (action.equals("CANCEL")) {
             result = service.cancel(id, version);
         } else {
-            var source = source(plan);
-            result = service.execute(new DatasetBuildWork(key, source, output, source.rows()),
+            result = service.execute(work(plan, id, output),
                     action.equals("RESUME"), version, "cli");
         }
         log.info("冻结数据核验 plan={} run={} state={} version={}", id, result.runId(), result.state(), result.version());
     }
 
     /** 训练连接与运行账独立，强制 JDBC 只读，并限定单次查询的网络等待时间。 */
-    private DatasetCheckSource source(DatasetBuildPlan plan) throws Exception {
+    private DatasetBuildWork work(DatasetBuildPlan plan, String id, DatasetBuildMapper output) throws Exception {
         String url = env.getProperty("DATASET_JDBC_URL", "");
         String user = env.getProperty("DATASET_DB_USER", "");
         String password = env.getProperty("DATASET_DB_PASSWORD", "");
@@ -84,6 +94,16 @@ public final class DatasetBuildJob implements OfflineJob {
         var files = new DatasetPreflightJob(env.getProperty("recsys.offline.movielens-path", "./data/ml-latest-small"));
         var snapshot = files.snapshot(plan.cutoff());
         if (!plan.datasetId().equals(snapshot.summary().digest())) throw new PublicErrorException(ErrorCode.JOB_INPUT_INVALID);
-        return new DatasetCheckSource(data, snapshot, plan.cutoff());
+        var source = new DatasetCheckSource(data, snapshot, plan.cutoff());
+        DatasetVectorBuild vectors = null;
+        if (plan.vectors()) {
+            require(encoder != null && encoder.isReady() && encoder.localOnly() && encoder.dimension() == 768
+                    && encoder.indexSpace() != null && !encoder.indexSpace().isBlank());
+            var revision = VectorRevision.of(plan.scope(), plan.datasetId(), plan.cutoff(), encoder);
+            require(revision.version().equals(plan.vectorVersion()));
+            var store = new VectorPartStore(Path.of(env.getProperty("JOBS_VECTOR_DIR", "")), id);
+            vectors = new DatasetVectorBuild(new DatasetVectorParts(snapshot, plan.cutoff()), encoder, store, revision.version());
+        }
+        return new DatasetBuildWork(plan.key(id), source, output, vectors);
     }
 }

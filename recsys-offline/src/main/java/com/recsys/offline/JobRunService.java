@@ -37,6 +37,8 @@ final class JobRunService {
     /** 需要复核源数据的任务在接管时逐片只读校验，沿用旧巡检的恢复语义。 */
     interface VerifiedWork extends Work {
         void verifySaved(Part part) throws Exception;
+        /** 事务外复核不可变文件。纯数据库检查点已在最终事务内逐项比对。 */
+        default void verifyOutput(List<Part> parts) throws Exception {}
     }
 
     record Result(UUID runId, String state, long version) {}
@@ -169,6 +171,8 @@ final class JobRunService {
                 results.add(result);
             }
         }
+        checkInterrupted();
+        if (work instanceof VerifiedWork verified) verified.verifyOutput(List.copyOf(results));
         checkInterrupted();
         db.tx.executeWithoutResult(s -> {
             owned(mapper.renew(lease));
