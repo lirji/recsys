@@ -300,7 +300,7 @@ public class RecommendOrchestrator {
             }
             // 同一投影代内的新点击必须隔离缓存及并发回源，旧请求迟写只能回填旧键。
             if (scope != null && !clicks.isEmpty()) {
-                scope = scope.freeze("recent-click/v1/" + scope.feedback(), clicks);
+                scope = scope.freeze("recent-click/v2/" + scope.feedback(), clicks);
             }
             if (scope == null) {
                 cacheEvent("bypass");
@@ -435,13 +435,15 @@ public class RecommendOrchestrator {
                 recallScore.merge(r.itemId(), r.recallScore(), Math::max);
                 mergeChannels(recallChannel, r);
             }
-            // 极端情况:用户几乎看遍召回池,过滤后空了 —— 放弃过滤回落原始召回,
-            // 宁可推少量重复也不返回空(已看过滤是质量优化,不该把可用结果清零)。
+            // 普通推荐全已看时先放宽历史过滤。能用其余物品凑满一页时仍排除刚点击的物品。
+            // 以去重后的物品数判断，避免把多路命中算作多件；候选不足时保留原有兜底。
             if (recallScore.isEmpty()) {
                 meterRegistry.counter("recsys.recommend.seen_cleared").increment();
-                log.debug("用户 {} 召回结果被已看过滤清空(recalled={}, seen={}),本次跳过过滤",
-                        req.userId(), recalled.size(), seen.size());
+                boolean skipRecent = !clicks.isEmpty() && recalled.stream().map(RecallItem::itemId)
+                        .filter(id -> !clicks.contains(id)).distinct().limit(req.size()).count() == req.size();
+                if (skipRecent) cacheEvent("recent_click_preserved");
                 for (RecallItem r : recalled) {
+                    if (skipRecent && clicks.contains(r.itemId())) continue;
                     recallScore.merge(r.itemId(), r.recallScore(), Math::max);
                     mergeChannels(recallChannel, r);
                 }

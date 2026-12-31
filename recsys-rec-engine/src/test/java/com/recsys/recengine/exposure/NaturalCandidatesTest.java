@@ -65,6 +65,25 @@ class NaturalCandidatesTest {
         verifyNoInteractions(cache,exposures,shadow);
     }
 
+    /** 投影落后且其余候选全已看时，能补齐一页就不重新推荐刚点击的物品。 */
+    @Test void fallbackPrefersOlderSeenItemsWithoutCountingDuplicateChannelsTwice() {
+        when(seen.recentClicksEnabled()).thenReturn(true);
+        when(seen.recentClicks(1)).thenReturn(Optional.of(Set.of(1L)));
+        when(seen.seenItems(1)).thenReturn(Set.of(2L, 3L, 4L));
+        when(experiments.assign(1,"feed")).thenReturn(new ExperimentDecision());
+        var pool = List.of(new RecallItem(1,9,RecallChannel.HOT), new RecallItem(2,2,RecallChannel.HOT),
+                new RecallItem(2,3,RecallChannel.TAG), new RecallItem(3,2,RecallChannel.HOT),
+                new RecallItem(4,1,RecallChannel.HOT));
+        when(recall.recall(any())).thenReturn(pool, pool.subList(0,4), pool.subList(0,1));
+        var inputs = new ArrayList<Set<Long>>();
+        when(pre.preRank(eq(1L),anyList(),anyMap(),eq("feed"))).thenAnswer(call -> {
+            inputs.add(Set.copyOf(call.<List<Long>>getArgument(1)));
+            return List.of();
+        });
+        for (int i=0; i<3; i++) orchestrator.recommend(request);
+        assertEquals(List.of(Set.of(2L,3L,4L), Set.of(1L,2L,3L), Set.of(1L)), inputs);
+    }
+
     /** 点击在缓存读取期间到达，旧页不得签发，更不能记作曝光。 */
     @Test void clickDuringCacheReadRejectsStaleDelivery() {
         when(seen.recentClicksEnabled()).thenReturn(true);
