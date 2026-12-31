@@ -45,15 +45,20 @@ final class DatasetTimeline {
     private int groupEnd;
     private int nextPart;
 
+    /** 训练样本和冻结截点对照须使用相同的主类目。 */
+    static String primaryCategory(String raw) {
+        var genres = raw.trim();
+        return genres.isEmpty() || genres.equals("(no genres listed)")
+                ? "Unknown" : genres.split("\\|", 2)[0].trim();
+    }
+
     /** 目录采用冻结库首类目规则。时间切分按全局事件数定位，同一秒整体归入同一侧。 */
     DatasetTimeline(DatasetPreflightJob.Snapshot snapshot, long cutoff, int dimensions) {
         if (cutoff <= 0 || (dimensions != 5 && dimensions != 8)) throw invalid();
         order = dimensions == 5 ? FeatureAssembler.FEATURE_ORDER : FeatureAssembler.EXTENDED_ORDER;
         for (var movie : snapshot.movies()) {
             checkInterrupted();
-            var genres = movie.genres().trim();
-            String category = genres.isEmpty() || genres.equals("(no genres listed)")
-                    ? "Unknown" : genres.split("\\|", 2)[0].trim();
+            String category = primaryCategory(movie.genres());
             check(movie.itemId() > 0 && !category.isBlank()
                     && category.chars().noneMatch(c -> ",|\"\r\n".indexOf(c) >= 0)
                     && categories.putIfAbsent(movie.itemId(), category) == null);

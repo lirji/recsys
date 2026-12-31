@@ -51,6 +51,17 @@ final class DatasetCheckSource {
     /** 词典查询复用同一训练库的只读配置，不从运行库解析词干。 */
     DatasetMapper dictionary() { return dataset; }
 
+    /** 从已核验电影快照提取主类目，避免对照时读取其他版本的目录。 */
+    java.util.Map<Long,String> categories() {
+        var categories = new java.util.HashMap<Long,String>();
+        for (var part : movies) {
+            for (var movie : part.expected()) {
+                categories.put(movie.itemId(), DatasetTimeline.primaryCategory(movie.genres()));
+            }
+        }
+        return categories;
+    }
+
     /** 投影仅在所有来源分片通过核对后调用。复用冻结行，避免再次读取整批训练库评分。 */
     void verifiedRatings(java.util.function.Consumer<Rating> visitor) throws InterruptedException {
         for (var part : ratings) {

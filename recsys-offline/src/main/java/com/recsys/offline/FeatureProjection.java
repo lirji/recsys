@@ -67,6 +67,7 @@ final class FeatureProjection {
         var password = env.getProperty("DATASET_REDIS_PASSWORD", "");
         if (!password.isEmpty()) config.setPassword(password);
         final int expected = cursor;
+        var audit = new RatingParity.Input(work.source(), revisions.copy(), expected);
         var prepared = reader.execute(() -> prepare(config, plan, work.source(), revisions, expected, base));
         // 只有调度线程可领取和提交。即使超时的 Redis 写入继续，旧线程也不能补记成功。
         var candidate = UUID.randomUUID();
@@ -78,7 +79,8 @@ final class FeatureProjection {
         });
         require(entry != null);
         var release = new FeatureRelease(spec.scope(), entry.generation());
-        var sealed = reader.execute(() -> materialize(config, release, plan, prepared, revisions, candidate.equals(entry.generation())));
+        var sealed = reader.execute(() -> materialize(config, release, plan, prepared, revisions,
+                audit, candidate.equals(entry.generation())));
         if (sealed == null) {
             // 未封存前不得接管同一代。超时仅放弃原代，重新领取必须使用新 UUID。
             if ("BUILDING".equals(entry.state())) {
@@ -158,7 +160,8 @@ final class FeatureProjection {
 
     /** 独占连接的生命周期跟随计算线程，超时返回不能提前释放仍在使用的资源。 */
     private static Sealed materialize(RedisStandaloneConfiguration config, FeatureRelease release,
-                                      DatasetBuildPlan plan, Prepared prepared, FeatureRevisions revisions, boolean fresh) throws Exception {
+                                      DatasetBuildPlan plan, Prepared prepared, FeatureRevisions revisions,
+                                      RatingParity.Input audit, boolean fresh) throws Exception {
         var factory = new LettuceConnectionFactory(config);
         try {
             factory.afterPropertiesSet();
@@ -175,9 +178,12 @@ final class FeatureProjection {
             if (manifest == null) return null;
             publisher.verify(release, plan.datasetId(), plan.cutoff(), data);
             publisher.verifyAbsences(release, revisions.absentKeys(data));
+            // 全量键值核对通过后，再验证排序路径实际得到的向量。重放同样执行。
+            var digest = hash(manifest);
+            RatingParity.verify(redis, release, digest, plan.dimensions(), audit);
             Long expires = expiry(redis, release, manifest);
             require(expires != null && expires > 0);
-            return new Sealed(hash(manifest), expires);
+            return new Sealed(digest, expires);
         } finally {
             factory.destroy();
         }

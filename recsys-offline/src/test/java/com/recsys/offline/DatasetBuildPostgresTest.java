@@ -1231,15 +1231,32 @@ class DatasetBuildPostgresTest {
 
     /** 来源方只在隔离运行库中显式授权本次冻结批次。 */
     private void projectionPlan(String external) throws Exception {
+        projectionPlan(external, 8);
+    }
+
+    private void projectionPlan(String external, int dimensions) throws Exception {
         load("local", external);
         String check = plan;
         invoke("REGISTER");
-        writePlan(document(check).put("schemaVersion", 5).put("pipeline", "SAMPLE_BUILD").put("dimensions", 8));
+        writePlan(document(check).put("schemaVersion", 5).put("pipeline", "SAMPLE_BUILD").put("dimensions", dimensions));
         String sample = plan;
         invoke("REGISTER");
         pipeline("ranking", check, sample);
         environment.setProperty("JOBS_PIPELINE_SHA256", plan);
         environment.setProperty("JOBS_FEATURE_PLAN_SHA256", sample);
+    }
+
+    @Test void projectionBasicReadsOnlyTheSealedGeneration() throws Exception {
+        projectionPlan(null, 5);
+        authorizeProjection();
+        try (var redis = projectionRedis()) {
+            // 指向无效旧代，旧键空间也填入冲突值。五维对照必须绑定本次新代。
+            redis.execInContainer("redis-cli", "set", "rec:local:active", "unavailable");
+            redis.execInContainer("redis-cli", "hset", RedisKeys.itemFeature(7), "item_avg_rating", "0");
+            invoke("PIPELINE_REGISTER_RUN");
+            assertNotNull(generation(1));
+            assertEquals("unavailable", redis.execInContainer("redis-cli", "get", "rec:local:active").getStdout().trim());
+        }
     }
 
     private GenericContainer<?> projectionRedis() {
