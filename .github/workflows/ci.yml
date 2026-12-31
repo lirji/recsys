@@ -39,6 +39,8 @@ jobs:
           python3 scripts/verify-serving-bundle.py --jar recsys-rec-engine/target/recsys-rec-engine-*.jar \
             --ci-fixture --build-start "$RUNNER_TEMP/engine-build-start"
           python3 scripts/test_serving_release.py
+          python3 -B scripts/test_runtime_config.py
+          python3 -B -m unittest discover -s scripts -p 'test_batch2*.py'
 
       # ONNX 必须是单文件自包含,否则在线从 classpath 加载缺权重而崩。
       - name: ONNX self-contained check
@@ -304,6 +306,10 @@ jobs:
           cache: maven
       - name: Recall, feature and shadow resource budget gate
         run: mvn -B -pl recsys-rec-engine -am test -Dgroups=recall-resilience -Dsurefire.failIfNoSpecifiedTests=false
+      - name: 双实例反馈换代与迟写回归
+        run: |
+          mvn -B -pl recsys-rec-engine -am test -Dtest=CandidateMultiInstanceIT -Dsurefire.failIfNoSpecifiedTests=false
+          test -s recsys-rec-engine/target/surefire-reports/TEST-com.recsys.recengine.CandidateMultiInstanceIT.xml
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -46,6 +46,10 @@ def configs(args):
     app = ["-p", "recsys", "-f", args.app]
     if os.getenv("RECSYS_COMPOSE_OVERRIDE"):
         app.extend(["-f", os.environ["RECSYS_COMPOSE_OVERRIDE"]])
+    enabled = os.getenv("RECSYS_RANK_BUNDLE_ENABLED", "false")
+    require(enabled in ("true", "false"), "精排包开关无效")
+    if enabled == "true":
+        app.extend(["-f", str(Path(args.app).with_name("compose.rank-bundle.yml"))])
     a = json.loads(
         docker(
             "compose",
@@ -112,6 +116,52 @@ def check_recall_bundle(service):
         "mind_item_vocab.csv", "tiger.onnx", "tiger_schema.json", "lightgcn_schema.json",
     ):
         verified(name, data["files"].get(name), 65536 if name.endswith(".json") else 64 << 20)
+    return data
+
+
+RANK_DIR = "RECSYS_RANK_ONNXBUNDLEDIR"
+RANK_SHA = "RECSYS_RANK_ONNXBUNDLESHA256"
+
+
+def check_rank_bundle(service, recall):
+    """核对只读挂载和已批准的内容，模型实际推理另由 verify-serving-bundle.py 验证。"""
+    env = service["environment"]
+    if RANK_DIR not in env and RANK_SHA not in env:
+        return
+    target = env.get(RANK_DIR)
+    binds = [v for v in service.get("volumes", []) if v["target"] == target]
+    require(target and len(binds) == 1 and binds[0]["type"] == "bind"
+            and binds[0].get("read_only"), "精排目录必须只读挂载")
+    root = Path(binds[0]["source"])
+    require(root.is_dir() and not root.is_symlink() and not (root / "model").is_symlink(),
+            "精排目录不可用")
+
+    def verified(name, digest, limit):
+        path = root / name
+        require(not path.is_symlink() and path.is_file() and 0 < path.stat().st_size <= limit,
+                "精排文件不可用 " + name)
+        checksum = hashlib.sha256()
+        with path.open("rb") as stream:
+            for block in iter(lambda: stream.read(1 << 20), b""):
+                checksum.update(block)
+        require(checksum.hexdigest() == digest, "精排文件摘要不符 " + name)
+        return path
+
+    manifest = verified("manifest.json", env.get(RANK_SHA), 65536)
+    data = json.loads(manifest.read_bytes())
+    entries = data.get("strategies", [])
+    require(data.get("schemaVersion") == 1 and data.get("host") == "rec-engine"
+            and len(entries) == 1 and entries[0].get("code") == "onnx"
+            and entries[0].get("required") is True, "精排清单不匹配")
+    if recall is not None:
+        require(all(data.get(k) and data[k] == recall.get(k) for k in ("scope", "datasetId")),
+                "精排与召回的范围或数据集不一致")
+    files = entries[0].get("files", [])
+    hashes = {f["path"]: f["sha256"] for f in files}
+    require(len(files) == 2 and set(hashes) == {"model/model.onnx", "model/feature_order.json"},
+            "精排文件集合不匹配")
+    for name, digest in hashes.items():
+        verified(name, digest, 256 << 20 if name.endswith(".onnx") else 65536)
 
 
 def switches(services):
@@ -188,7 +238,8 @@ def switches(services):
             and engine.get("RECSYS_EXPERIMENT_VERSIONS_BOOTSTRAP") != "true",
             "实验写入依赖不完整",
         )
-    check_recall_bundle(services["rec-engine"])
+    recall = check_recall_bundle(services["rec-engine"])
+    check_rank_bundle(services["rec-engine"], recall)
     mode = engine.get("AD_SERVING_MODE", "grpc")
     require(mode in {"grpc", "in-process"}, "未知广告宿主模式")
     for name in ("rec-engine", "ad-serving"):
@@ -433,6 +484,14 @@ def inspect_stack(app, infra, stage):
             env = container_env(c["Config"]["Env"])
             if name == "rec-engine":
                 wanted = spec["environment"]
+                for field in (RANK_DIR, RANK_SHA):
+                    require(env.get(field) == wanted.get(field), "精排包配置漂移")
+                if wanted.get(RANK_DIR):
+                    target = wanted[RANK_DIR]
+                    require(any(m["Destination"] == target and not m["RW"] for m in c["Mounts"]),
+                            "运行中的精排目录未只读挂载")
+                    actual = docker("exec", cname, "sha256sum", target + "/manifest.json")
+                    require(actual.split()[0] == wanted[RANK_SHA], "运行中的精排清单漂移")
                 key = "RECSYS_RECALL_BUNDLE_ENABLED"
                 require(env.get(key, "false") == wanted.get(key, "false"), "召回发布开关漂移")
                 if wanted.get(key) == "true":

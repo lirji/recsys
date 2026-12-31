@@ -97,6 +97,10 @@ APP_COMPOSE=(-p recsys -f "$COMPOSE_FILE")
 if [ -n "${RECSYS_COMPOSE_OVERRIDE:-}" ]; then
   APP_COMPOSE+=(-f "$RECSYS_COMPOSE_OVERRIDE")
 fi
+# 精排与召回独立挂载，切换精排包时保留既有数据库、召回索引和认证配置。
+if [ "${RECSYS_RANK_BUNDLE_ENABLED:-false}" = true ]; then
+  APP_COMPOSE+=(-f "$REPO/docker/compose.rank-bundle.yml")
+fi
 compose() { docker compose "${APP_COMPOSE[@]}" "$@"; }
 check_runtime() {
   python3 "$SCRIPT_DIR/check-runtime-config.py" "$1" \

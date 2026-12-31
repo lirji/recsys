@@ -96,6 +96,47 @@ class DeploymentTest(unittest.TestCase):
         with self.assertRaisesRegex(Rejected, "摘要"):
             check(self.services)
 
+    def test_rank_bundle_is_independent_and_pinned(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "model").mkdir()
+            files = []
+            for name in ("model/model.onnx", "model/feature_order.json"):
+                (root / name).write_bytes(name.encode())
+                files.append(dict(path=name, sha256=hashlib.sha256(name.encode()).hexdigest()))
+            engine = self.services["rec-engine"]
+            bind = dict(type="bind", source=directory, target="/rank")
+            engine["volumes"] = [dict(type="bind", target="/recall", read_only=True), bind]
+            env = engine["environment"]
+            env["RECSYS_RANK_ONNXBUNDLEDIR"] = "/rank"
+
+            def write_manifest(entries):
+                raw = json.dumps(dict(schemaVersion=1, host="rec-engine", scope="local", datasetId="v1", strategies=[
+                    dict(code="onnx", required=True, files=entries)
+                ])).encode()
+                (root / "manifest.json").write_bytes(raw)
+                env["RECSYS_RANK_ONNXBUNDLESHA256"] = hashlib.sha256(raw).hexdigest()
+
+            write_manifest(files)
+            with self.assertRaisesRegex(Rejected, "只读"):
+                check(self.services)
+            bind["read_only"] = True
+            check(self.services)
+            guard["check_rank_bundle"](engine, {"scope": "local", "datasetId": "v1"})
+            for scope, dataset in (("other", "v1"), ("local", "v2")):
+                with self.assertRaisesRegex(Rejected, "数据集"):
+                    guard["check_rank_bundle"](engine, {"scope": scope, "datasetId": dataset})
+            env["RECSYS_RANK_ONNXBUNDLESHA256"] = "0" * 64
+            with self.assertRaisesRegex(Rejected, "摘要"):
+                check(self.services)
+            write_manifest(files + files[:1])
+            with self.assertRaisesRegex(Rejected, "集合"):
+                check(self.services)
+            write_manifest(files)
+            (root / "model/model.onnx").write_bytes(b"changed")
+            with self.assertRaisesRegex(Rejected, "摘要"):
+                check(self.services)
+
     def test_recall_bundle_requires_immutable_matching_files(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

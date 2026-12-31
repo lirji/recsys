@@ -52,7 +52,6 @@ class LocalServingIT {
         var reader = new RedisFeatureService(redis, new com.recsys.feature.FeatureReadProperties(), metrics);
         try {
             var release = FeatureRelease.parse(redis.opsForValue().get("rec:local:active"));
-            reader.bindRelease(release.id(), "v2");
             var ids = List.of(1L, 2L, 3L, 4L, 5L);
             var items = new HashMap<Long, Item>();
             for (var movie : snapshot.movies()) {
@@ -65,7 +64,10 @@ class LocalServingIT {
             new ApplicationContextRunner().withBean(ContentService.class, () -> content)
                     .withBean(FeatureService.class, () -> reader)
                     .withUserConfiguration(RuleRankService.class, OnnxRankService.class, RankRouter.class)
-                    .withPropertyValues("recsys.rank.onnx-bundle-dir=" + env.get("PROBE_BUNDLE"),
+                    // Spring 创建 Bean 时会再次绑定特征版本，必须通过容器配置指定本轮发布代。
+                    .withPropertyValues("recsys.feature.release=" + release.id(),
+                            "recsys.feedback.policy=v2",
+                            "recsys.rank.onnx-bundle-dir=" + env.get("PROBE_BUNDLE"),
                             "recsys.rank.onnx-bundle-sha256=" + env.get("PROBE_MANIFEST"))
                     .run(context -> {
                         var router = context.getBean(RankRouter.class);
