@@ -140,6 +140,20 @@ public final class RecallExecution {
             this.owner = owner; this.deadline = deadline; this.release = release; this.completed = completed;
         }
         public long completedAt() { return completed.get(); }
+
+        /** 按请求收齐结果时的快照拆分等待和执行。尚未退出时只报告观测下界。 */
+        public void trace(org.slf4j.Logger logger, String channel, String outcome) {
+            if (!logger.isDebugEnabled()) return;
+            long end = completedAt();
+            long start = startedAt;
+            long observed = System.nanoTime();
+            long wait = (start == 0 ? observed : start) - submittedAt;
+            long run = start == 0 ? 0 : (end == 0 ? observed : end) - start;
+            logger.debug("RECALL_TIME channel={} outcome={} budgetUs={} waitUs={} runUs={} state={}",
+                    channel, outcome, TimeUnit.NANOSECONDS.toMicros(deadline - submittedAt),
+                    TimeUnit.NANOSECONDS.toMicros(wait), TimeUnit.NANOSECONDS.toMicros(run),
+                    start == 0 ? "not_started" : end == 0 ? "incomplete" : "finished");
+        }
         @Override public void run() {
             started.set(true);
             try { super.run(); } finally { releaseOnce(); }

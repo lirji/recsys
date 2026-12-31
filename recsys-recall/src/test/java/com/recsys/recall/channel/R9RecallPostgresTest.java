@@ -1,6 +1,10 @@
 package com.recsys.recall.channel;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.pgvector.PGvector;
+import com.recsys.recall.persistence.mapper.derived.PublishedRecallMapper;
+import com.recsys.recall.persistence.model.BeamMatch;
+import com.recsys.recall.persistence.mapper.derived.PublishedRecallMapper.Prefix;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.recsys.common.recall.RecallChannel;
 import com.recsys.common.recall.RecallContext;
@@ -77,6 +81,41 @@ class R9RecallPostgresTest {
         jdbc.execute("CREATE TABLE user_behavior(" +
                 "user_id bigint NOT NULL,item_id bigint NOT NULL,action text NOT NULL," +
                 "value double precision,ts timestamp NOT NULL)");
+    }
+
+    /** 固定并列向量和嵌套前缀，校验独立限额、输入顺序和未发布隔离。 */
+    @Test
+    void publishedBatchesPreserveIndividualLimitsAndPublicationBoundary() throws Exception {
+        jdbc.execute("""
+                CREATE SCHEMA training_v1;
+                CREATE VIEW training_v1.recall_release(bundle,published_at) AS
+                  VALUES ('active',now()),('pending',NULL);
+                CREATE VIEW training_v1.recall_code AS
+                  SELECT bundle, n::bigint AS item_id, 1 AS c0, (n%3) AS c1, n AS c2
+                  FROM training_v1.recall_release CROSS JOIN generate_series(1,30) n;
+                CREATE VIEW training_v1.recall_mind AS
+                  SELECT bundle, n::bigint AS item_id,
+                         CASE WHEN n=3 THEN '[0,1]'::vector ELSE '[1,0]'::vector END AS embedding
+                  FROM training_v1.recall_release CROSS JOIN generate_series(1,3) n;
+                """);
+        var index = new SqlSessionTemplate(SpringSqlSessions.create(jdbc.getDataSource(),
+                "classpath*:mapper/recall/derived/**/*.xml")).getMapper(PublishedRecallMapper.class);
+        var paths = List.of(new Prefix(1,2,29), new Prefix(1,2,-1), new Prefix(2,0,0),
+                new Prefix(1,-1,-1), new Prefix(1,2,29));
+        var expected = new java.util.ArrayList<BeamMatch>();
+        expected.add(new BeamMatch(0, 29));
+        for (long id : index.prefix("active", 1, 2, null)) expected.add(new BeamMatch(1, id));
+        for (long id = 1; id <= 20; id++) expected.add(new BeamMatch(3, id));
+        expected.add(new BeamMatch(4, 29));
+        assertEquals(expected, index.prefixBatch("active", paths));
+        assertTrue(index.prefixBatch("pending", paths).isEmpty());
+
+        var x = new PGvector(new float[]{1,0});
+        var vectors = List.of(x, new PGvector(new float[]{0,1}), x);
+        var separate = vectors.stream().flatMap(v -> index.nearest("active", "mind", v, 2).stream()).toList();
+        assertEquals(6, separate.size());
+        assertEquals(separate, index.nearestMindBatch("active", vectors, 2));
+        assertTrue(index.nearestMindBatch("pending", vectors, 2).isEmpty());
     }
 
     @Test

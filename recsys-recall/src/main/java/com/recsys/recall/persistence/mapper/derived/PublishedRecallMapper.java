@@ -1,6 +1,7 @@
 package com.recsys.recall.persistence.mapper.derived;
 
 import com.pgvector.PGvector;
+import com.recsys.recall.persistence.model.BeamMatch;
 import com.recsys.recall.persistence.model.SemanticCode;
 import com.recsys.recall.persistence.model.VectorMatch;
 import org.apache.ibatis.annotations.Param;
@@ -17,6 +18,11 @@ public interface PublishedRecallMapper {
     /** 近邻只允许 tower、mind、graph 三种物品向量。 */
     List<VectorMatch> nearest(@Param("bundle") String bundle, @Param("kind") String kind,
                               @Param("q") PGvector vector, @Param("limit") int limit);
+
+    /** 每个兴趣独立截断，按兴趣次序返回，保留不同兴趣命中的相同物品。 */
+    List<VectorMatch> nearestMindBatch(@Param("bundle") String bundle, @Param("vectors") List<PGvector> vectors,
+                                       @Param("limit") int limit);
+
     List<VectorMatch> scores(@Param("bundle") String bundle, @Param("q") PGvector vector,
                              @Param("ids") Collection<Long> ids);
     List<String> profile(@Param("bundle") String bundle, @Param("user") long user);
@@ -26,4 +32,10 @@ public interface PublishedRecallMapper {
     /** 允许按三级、两级、一级前缀依次退回，不跨版本。 */
     List<Long> prefix(@Param("bundle") String bundle, @Param("c0") int c0,
                       @Param("c1") Integer c1, @Param("c2") Integer c2);
+
+    /** 显式命名每级码，确保 MyBatis 为每条路径分别绑定参数。 */
+    record Prefix(int c0, int c1, int c2) {}
+
+    /** 每条生成路径只取最长非空前缀的前 20 个物品。 */
+    List<BeamMatch> prefixBatch(@Param("bundle") String bundle, @Param("beams") List<Prefix> beams);
 }

@@ -38,6 +38,7 @@ import java.util.concurrent.TimeoutException;
 @EnableConfigurationProperties(RecallProperties.class)
 public class MultiChannelRecallService implements RecallService {
 
+    private static final Logger timing = LoggerFactory.getLogger("recsys.recall.timing");
     private static final Logger log = LoggerFactory.getLogger(MultiChannelRecallService.class);
 
     /** 消费预取近期正反馈物品的召回路(三路 SQL 完全同口径,可共享一次查询)。 */
@@ -309,10 +310,13 @@ public class MultiChannelRecallService implements RecallService {
             }
             // 先收齐结果再注册指标，避免注册开销挤占其他通道的时限。
             List<List<RecallItem>> out = new ArrayList<>(active.size());
-            for (Attempt attempt : attempts) {
+            for (int i = 0; i < attempts.size(); i++) {
+                Attempt attempt = attempts.get(i);
                 var items = attempt.items;
-                execution.channelOutcome(attempt.channel, items == null ? attempt.failure
-                        : items.isEmpty() ? ChannelOutcome.RETURNED_EMPTY : ChannelOutcome.RESULTS, items == null ? null : items.size());
+                ChannelOutcome outcome = items == null ? attempt.failure
+                        : items.isEmpty() ? ChannelOutcome.RETURNED_EMPTY : ChannelOutcome.RESULTS;
+                execution.channelOutcome(attempt.channel, outcome, items == null ? null : items.size());
+                if (tasks.get(i) != null) tasks.get(i).trace(timing, attempt.channel.name(), outcome.code());
                 out.add(items);
             }
             return out;

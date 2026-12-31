@@ -137,13 +137,10 @@ public class TigerRecaller implements ChannelRecaller {
             for (int lvl = 0; lvl < levels; lvl++) {
                 float[][] last = runLastLogits(beams);                      // [numBeams, vocab]
                 int lo = codeToken(lvl, 0), hi = lo + codes;
-                List<long[]> childSeq = new ArrayList<>();
                 List<Double> childScore = new ArrayList<>();
                 for (int b = 0; b < beams.size(); b++) {
                     double[] logp = logSoftmaxRange(last[b], lo, hi);       // 长度 codes
                     for (int c = 0; c < codes; c++) {
-                        long[] ns = append(beams.get(b), (long) (lo + c));
-                        childSeq.add(ns);
                         childScore.add(scores[b] + logp[c]);
                     }
                 }
@@ -152,7 +149,9 @@ public class TigerRecaller implements ChannelRecaller {
                 List<long[]> nb = new ArrayList<>();
                 double[] nsc = new double[order.length];
                 for (int i = 0; i < order.length; i++) {
-                    nb.add(childSeq.get(order[i]));
+                    // 展开顺序为父路径优先，只复制入选路径的历史序列。
+                    int child = order[i];
+                    nb.add(append(beams.get(child / codes), (long) (lo + child % codes)));
                     nsc[i] = childScore.get(order[i]);
                 }
                 beams = nb;
@@ -160,15 +159,20 @@ public class TigerRecaller implements ChannelRecaller {
             }
 
             // 生成的 (c0,c1,c2) → item(精确,无则前缀兜底);beam 越靠前分越高
-            Map<Long, Double> best = new LinkedHashMap<>();
+            List<int[]> generated = new ArrayList<>(beams.size());
             for (int b = 0; b < beams.size(); b++) {
                 long[] seq = beams.get(b);
                 int[] gen = new int[levels];
                 for (int lvl = 0; lvl < levels; lvl++) {
                     gen[lvl] = (int) (seq[seq.length - levels + lvl] - codeToken(lvl, 0));
                 }
+                generated.add(gen);
+            }
+            var matches = publication == null ? null : publication.tigerPrefixes(generated);
+            Map<Long, Double> best = new LinkedHashMap<>();
+            for (int b = 0; b < generated.size(); b++) {
                 double score = Math.exp(scores[b]);                        // 联合概率,单调
-                for (long itemId : itemsForCodes(gen)) {
+                for (long itemId : matches == null ? itemsForCodes(generated.get(b)) : matches.get(b)) {
                     if (!histSet.contains(itemId)) {
                         best.merge(itemId, score, Math::max);
                     }

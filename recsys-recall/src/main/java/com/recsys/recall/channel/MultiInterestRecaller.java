@@ -10,7 +10,9 @@ import com.pgvector.PGvector;
 import com.recsys.common.recall.RecallChannel;
 import com.recsys.common.recall.RecallContext;
 import com.recsys.common.recall.RecallItem;
+import com.recsys.recall.PublishedRecall;
 import com.recsys.recall.RecallProperties;
+import com.recsys.recall.persistence.model.VectorMatch;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
@@ -30,8 +32,9 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 
-/** MIND 多兴趣召回：时间序列 → ONNX K 个兴趣向量 → 每兴趣 pgvector ANN → item 取最大相似度。 */
+/** MIND 多兴趣召回：时间序列 → ONNX K 个兴趣向量 → 逐兴趣 pgvector 近邻 → item 取最大相似度。 */
 @Component
 public class MultiInterestRecaller implements ChannelRecaller {
 
@@ -60,11 +63,11 @@ public class MultiInterestRecaller implements ChannelRecaller {
         return RecallChannel.MULTI_INTEREST;
     }
 
-    private com.recsys.recall.PublishedRecall publication;
+    private PublishedRecall publication;
 
     /** 固定包模式和原 classpath 模式互斥，缺件不能向旧来源取文件。 */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
-    void bindPublication(com.recsys.recall.PublishedRecall selected) { publication = selected; }
+    void bindPublication(PublishedRecall selected) { publication = selected; }
 
     @PostConstruct
     void load() {
@@ -98,7 +101,8 @@ public class MultiInterestRecaller implements ChannelRecaller {
                 throw new IllegalStateException("MIND ONNX 缺输入 " + inputName);
             }
             if (publication != null) {
-                if (!modelVersion.equals(publication.model()) || maxHistory > 4096 || numInterests > 128) {
+                if (!modelVersion.equals(publication.model()) || maxHistory > 4096
+                        || numInterests > PublishedRecall.MAX_MIND_INTERESTS) {
                     throw new IllegalStateException("多兴趣模型与索引不一致");
                 }
                 for (float[] interest : predict(encode(List.of(itemVocab.keySet().iterator().next())))) {
@@ -131,13 +135,20 @@ public class MultiInterestRecaller implements ChannelRecaller {
             float[][] interests = predict(history);
             Map<Long, Double> best = new LinkedHashMap<>();
             int perInterest = Math.max(1, props.getMultiInterest().getPerInterestLimit());
+            List<PGvector> vectors = new ArrayList<>(interests.length);
             for (float[] interest : interests) {
                 if (interest == null || interest.length != dim || !finite(interest)) {
                     continue;
                 }
-                PGvector vector = new PGvector(interest);
-                mapper.nearestMultiInterestItems(vector, modelVersion, perInterest)
-                        .forEach(row -> best.merge(row.itemId(), row.score(), Math::max));
+                vectors.add(new PGvector(interest));
+            }
+            Consumer<VectorMatch> merge = row -> best.merge(row.itemId(), row.score(), Math::max);
+            if (publication != null) {
+                publication.forEachMindMatch(vectors, modelVersion, perInterest, merge);
+            } else {
+                for (var vector : vectors) {
+                    mapper.nearestMultiInterestItems(vector, modelVersion, perInterest).forEach(merge);
+                }
             }
             return best.entrySet().stream()
                     .sorted(Map.Entry.<Long, Double>comparingByValue().reversed())

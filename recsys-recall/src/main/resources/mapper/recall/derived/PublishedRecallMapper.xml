@@ -21,6 +21,21 @@
         <!-- 本批 64 维小表精确排序。长尾相同向量会挤满近似队列，且不同 ef_search 可能漏掉兴趣峰。 -->
         ORDER BY sim DESC, item_id LIMIT #{limit}
     </select>
+    <select id="nearestMindBatch" resultMap="com.recsys.recall.persistence.mapper.derived.EmbeddingMapper.match">
+        SELECT hits.item_id, hits.sim
+        FROM (VALUES
+            <foreach collection="vectors" item="vec" index="pos" separator=",">
+                (CAST(#{pos} AS integer), CAST(#{vec,jdbcType=OTHER,typeHandler=org.apache.ibatis.type.ObjectTypeHandler} AS vector))
+            </foreach>
+        ) AS interests(ord, q)
+        CROSS JOIN LATERAL (
+            SELECT item_id, 1 - (embedding &lt;=&gt; interests.q) AS sim
+            FROM training_v1.recall_mind WHERE <include refid="active"/>
+            ORDER BY sim DESC, item_id LIMIT #{limit}
+        ) AS hits
+        <!-- 最终同分时按首次命中顺序稳定排序，不能依赖数据库的默认返回顺序。 -->
+        ORDER BY interests.ord, hits.sim DESC, hits.item_id
+    </select>
     <select id="scores" resultMap="com.recsys.recall.persistence.mapper.derived.EmbeddingMapper.match">
         SELECT item_id, 1 - (embedding &lt;=&gt; #{q,jdbcType=OTHER}) AS sim
         FROM training_v1.recall_tower WHERE <include refid="active"/> AND item_id IN
@@ -42,5 +57,24 @@
         <if test="c1 != null">AND c1=#{c1}</if>
         <if test="c2 != null">AND c2=#{c2}</if>
         ORDER BY item_id LIMIT 20
+    </select>
+
+    <!-- 先按深度取前 20 条，再剔除较浅的命中，避免用短前缀补足长前缀的缺额。 -->
+    <select id="prefixBatch" resultType="com.recsys.recall.persistence.model.BeamMatch">
+        SELECT beam, item_id FROM (
+            SELECT input.beam, hits.item_id, hits.depth, max(hits.depth) OVER (PARTITION BY input.beam) AS best
+            FROM (VALUES
+                <foreach collection="beams" item="code" index="beam" separator=",">
+                    (CAST(#{beam} AS integer), CAST(#{code.c0} AS integer),
+                     CAST(#{code.c1} AS integer), CAST(#{code.c2} AS integer))
+                </foreach>
+            ) AS input(beam, x, y, z)
+            CROSS JOIN LATERAL (
+                SELECT item_id, CASE WHEN c1=input.y AND c2=input.z THEN 3
+                                     WHEN c1=input.y THEN 2 ELSE 1 END AS depth
+                FROM training_v1.recall_code WHERE <include refid="active"/> AND c0=input.x
+                ORDER BY depth DESC, item_id LIMIT 20
+            ) AS hits
+        ) chosen WHERE depth=best ORDER BY beam, item_id
     </select>
 </mapper>

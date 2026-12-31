@@ -40,7 +40,7 @@ import static org.junit.jupiter.api.Assertions.*;
 @Testcontainers
 @org.springframework.test.annotation.DirtiesContext
 @SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT, properties={
-        "server.address=127.0.0.1", "management.tracing.enabled=false",
+        "logging.level.recsys.recall.timing=DEBUG", "server.address=127.0.0.1", "management.tracing.enabled=false",
         "spring.cloud.nacos.config.enabled=false", "spring.cloud.nacos.discovery.enabled=false",
         "spring.cloud.nacos.config.import-check.enabled=false", "spring.cloud.service-registry.auto-registration.enabled=false",
         "recsys.feedback.policy=v2", "recsys.rank.evidence-enabled=true", "recsys.rank.evidence-build=local-gateway",
@@ -52,6 +52,7 @@ class LocalGatewayServingIT {
     @TempDir static Path directory;
     @LocalServerPort int port;
     @Autowired JdbcTemplate jdbc;
+    @Autowired com.recsys.recall.PublishedRecall published;
     @Autowired com.recsys.recengine.filter.SeenItemsSource source;
     @Autowired StringRedisTemplate redis;
     @Autowired ExperimentService experiments;
@@ -244,6 +245,9 @@ class LocalGatewayServingIT {
         assertEquals(3 * requests, ids.size());
         assertEquals(3 * requests, jdbc.queryForObject("SELECT count(*) FROM user_behavior WHERE action='IMPRESSION'",Integer.class));
         assertEquals(3 * requests, jdbc.queryForObject("SELECT count(*) FROM rank_delivery_evidence",Integer.class));
+        // 请求结束后再做查询对照，避免提前预热。
+        LocalIndexesIT.assertTigerPrefixes(published);
+        LocalIndexesIT.assertMindBatchMatchesSeparateQueries(published);
     }
 
     private RecommendResponse recommend(HttpClient client, int target, long user) throws Exception {

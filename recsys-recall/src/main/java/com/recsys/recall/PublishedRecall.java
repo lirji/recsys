@@ -18,12 +18,16 @@ import java.nio.file.Path;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.Consumer;
 
 /** 四路召回和预排读取同一不可变发布，语义长短期向量独立选版。 */
 @Component
 @Primary
 @ConditionalOnProperty(name = "recsys.recall-bundle.enabled", havingValue = "true")
 public final class PublishedRecall implements EmbeddingMapper, SemanticCodeMapper {
+    public static final int MAX_MIND_INTERESTS = 128;
+    private static final int MAX_MIND_BATCH_ROWS = 8192;
+
     private final EmbeddingMapper embeddings;
     private final PublishedRecallMapper index;
     private final RecallArtifacts artifacts;
@@ -62,6 +66,20 @@ public final class PublishedRecall implements EmbeddingMapper, SemanticCodeMappe
     @Override public List<VectorMatch> nearestMultiInterestItems(PGvector vector, String version, int limit) {
         return model.equals(version) ? index.nearest(bundle, "mind", vector, limit) : List.of();
     }
+
+    /** 按兴趣输入顺序消费各自的近邻。大配额沿用逐次读取，限制批量结果集占用。 */
+    public void forEachMindMatch(List<PGvector> vectors, String version, int limit, Consumer<VectorMatch> accept) {
+        if (!model.equals(version) || vectors.isEmpty() || limit <= 0) return;
+        if (vectors.size() > 1 && vectors.size() <= MAX_MIND_INTERESTS
+                && (long) vectors.size() * limit <= MAX_MIND_BATCH_ROWS) {
+            index.nearestMindBatch(bundle, vectors, limit).forEach(accept);
+            return;
+        }
+        for (var vector : vectors) {
+            nearestMultiInterestItems(vector, version, limit).forEach(accept);
+        }
+    }
+
     @Override public List<VectorMatch> nearestTowerItems(PGvector vector, int limit) {
         return index.nearest(bundle, "tower", vector, limit);
     }
@@ -75,4 +93,17 @@ public final class PublishedRecall implements EmbeddingMapper, SemanticCodeMappe
     @Override public List<Long> matchingThreeLevels(int c0, int c1, int c2) { return index.prefix(bundle, c0, c1, c2); }
     @Override public List<Long> matchingTwoLevels(int c0, int c1) { return index.prefix(bundle, c0, c1, null); }
     @Override public List<Long> matchingFirstLevel(int c0) { return index.prefix(bundle, c0, null, null); }
+
+    /** 批次分段限制绑定参数数量，未命中的路径保留空位。 */
+    public List<List<Long>> tigerPrefixes(List<int[]> beams) {
+        List<List<Long>> matches = new java.util.ArrayList<>(beams.size());
+        for (int i = 0; i < beams.size(); i++) matches.add(new java.util.ArrayList<>());
+        final int batchSize = 64;
+        for (int i = 0; i < beams.size(); i += batchSize) {
+            var batch = beams.subList(i, Math.min(i + batchSize, beams.size())).stream()
+                    .map(code -> new PublishedRecallMapper.Prefix(code[0], code[1], code[2])).toList();
+            for (var row : index.prefixBatch(bundle, batch)) matches.get(i + row.beam()).add(row.itemId());
+        }
+        return matches;
+    }
 }
