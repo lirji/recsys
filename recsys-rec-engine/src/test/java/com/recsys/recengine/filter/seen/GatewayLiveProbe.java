@@ -24,7 +24,7 @@ public final class GatewayLiveProbe implements AutoCloseable {
     private String receivedId;
 
     /** 在首个 HTTP 请求前登记保留起点，并核对空流位点。 */
-    public GatewayLiveProbe(PostgreSQLContainer<?> pg, GenericContainer<?> cache) throws Exception {
+    public GatewayLiveProbe(PostgreSQLContainer<?> pg, GenericContainer<?> cache, boolean delayed) throws Exception {
         fixture = new SeenRecoveryFixture(pg);
         try {
             broker.start();
@@ -50,7 +50,7 @@ public final class GatewayLiveProbe implements AutoCloseable {
             live.projection.enableGenerations(true);
             live.initialize();
             assertEquals(0L, offset(bootstrap(), group, topic, 0));
-            live.listener.start();
+            if (!delayed) live.listener.start();
         } catch (Exception | AssertionError failure) {
             close();
             throw failure;
@@ -83,15 +83,32 @@ public final class GatewayLiveProbe implements AutoCloseable {
         assertTrue(SeenRedis.intersects(live.redis, user, java.util.List.of(item)).orElseThrow());
     }
 
+    /** 先验证消息已发布且本组还未读取，排除把发件箱等待误当成 Kafka 积压。 */
+    public void verifyBacklog() throws Exception {
+        assertFalse(live.listener.isRunning());
+        verifyOffsets(0L);
+        assertNull(fixture.at(SeenStream.LIVE, 0, 0));
+    }
+
+    /** 两次观察完成后才启动真实消费者，不直接写反馈代或修改位点。 */
+    public void startConsumer() {
+        assertFalse(live.listener.isRunning());
+        live.listener.start();
+    }
+
     /** 同号 HTTP 重试后核对发件箱事件身份、消费位点和分区末端。 */
     public void verifyRetry(String eventId) throws Exception {
         assertEquals(eventId, receivedId);
+        verifyOffsets(1L);
+    }
+
+    private void verifyOffsets(long expected) throws Exception {
         var partition = new org.apache.kafka.common.TopicPartition(topic, 0);
         try (var client = admin(bootstrap())) {
             var end = client.listOffsets(java.util.Map.of(partition,
                     org.apache.kafka.clients.admin.OffsetSpec.latest())).partitionResult(partition);
             assertEquals(1L, end.get(5, TimeUnit.SECONDS).offset());
-            assertEquals(1L, offset(bootstrap(), group, topic, 0));
+            assertEquals(expected, offset(bootstrap(), group, topic, 0));
         }
     }
 

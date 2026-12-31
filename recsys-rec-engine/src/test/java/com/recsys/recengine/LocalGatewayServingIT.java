@@ -24,6 +24,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.utility.DockerImageName;
 
 import java.net.URI;
+import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.file.Files;
@@ -145,6 +146,9 @@ class LocalGatewayServingIT {
         var traces = new HashSet<String>();
         boolean feedback = Boolean.getBoolean("probe.feedback");
         boolean kafka = Boolean.getBoolean("probe.kafka");
+        boolean delayed = Boolean.getBoolean("probe.delayed");
+        if (delayed) assertTrue(kafka);
+        int requests = delayed ? 5 : 3;
         if (kafka) {
             assertTrue(feedback);
             assertInstanceOf(com.recsys.recengine.filter.ReplicaSeenItemsSource.class, source);
@@ -160,7 +164,7 @@ class LocalGatewayServingIT {
                 assertEquals(new HashSet<>(history), source.seenItems(user));
             }
         }
-        try (var live = kafka ? new GatewayLiveProbe(PG, CACHE) : null;
+        try (var live = kafka ? new GatewayLiveProbe(PG, CACHE, delayed) : null;
              var host = feedback ? new GatewayFeedbackHost(directory, live) : null) {
             RecallGatewayProbe.withGateway(Path.of(System.getProperty("probe.gateway")).toRealPath(), directory, port,
                 feedback ? host.settings() : java.util.Map.of(), (edge, client, target, startup) -> {
@@ -173,6 +177,30 @@ class LocalGatewayServingIT {
                     var history = kafka ? source.seenItems(user) : java.util.Set.<Long>of();
                     assertFalse(history.contains(clicked.itemId()));
                     page = host.clickAndRefresh(target, previous, json, kafka ? () -> {
+                        if (delayed) {
+                            // 点击 HTTP 已受理。首个请求不等消息发布，第二个请求有明确的 Kafka 积压证据。
+                            long observed = System.nanoTime();
+                            var immediate = observeRefresh(client, target, user, clicked.itemId(), "accepted");
+                            DeliveryOutboxProbe.verify(jdbc, clicked.exposureId());
+                            live.verifyBacklog();
+                            assertEquals(history, source.seenItems(user));
+                            var queued = observeRefresh(client, target, user, clicked.itemId(), "queued");
+                            live.verifyBacklog();
+                            assertEquals(history, source.seenItems(user));
+                            long resume = System.nanoTime();
+                            live.startConsumer();
+                            // 首次读到点击和 Kafka 提交位点是两个时刻，分别观察。
+                            while (!source.seenItems(user).contains(clicked.itemId())) {
+                                assertTrue(System.nanoTime() - resume < TimeUnit.SECONDS.toNanos(20), "副本未出现点击");
+                                Thread.sleep(10);
+                            }
+                            long visible = System.nanoTime();
+                            System.out.printf("GATEWAY_LAG observedToVisibleMs=%d resumeToVisibleMs=%d%n",
+                                    TimeUnit.NANOSECONDS.toMillis(visible - observed),
+                                    TimeUnit.NANOSECONDS.toMillis(visible - resume));
+                            verifyPage(user, immediate, traces, ids);
+                            verifyPage(user, queued, traces, ids);
+                        }
                         live.confirm(user, clicked.itemId(), clicked.exposureId(), history.size());
                         assertTrue(source.seenItems(user).contains(clicked.itemId()));
                     } : null);
@@ -186,43 +214,10 @@ class LocalGatewayServingIT {
                             """, Integer.class, user, clicked.itemId(), clicked.exposureId(),
                             experiments.assign(user,"feed").bucketTag()));
                 } else {
-                    var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:"+target+
-                            "/api/recommend?userId="+user+"&size=3")).timeout(Duration.ofSeconds(15)).GET().build();
-                    var http = client.send(request, HttpResponse.BodyHandlers.ofByteArray());
-                    assertEquals(200, http.statusCode());
-                    page = json.readValue(http.body(), RecommendResponse.class);
+                    page = recommend(client, target, user);
                 }
                 previous = page;
-                assertEquals(user, page.userId());
-                assertEquals(3, page.items().size());
-                assertNull(page.explain());
-                assertFalse(page.traceId().isBlank());
-                assertTrue(traces.add(page.traceId()));
-                var bucket = experiments.assign(user,"feed").bucketTag();
-                var seen = new HashSet<Long>();
-                for (int i=0; i<3; i++) {
-                    var item = page.items().get(i);
-                    assertTrue(seen.add(item.itemId()));
-                    assertTrue(Double.isFinite(item.score()));
-                    assertFalse(item.recallFrom().isEmpty());
-                    assertTrue(ids.add(item.exposureId()));
-                    assertEquals(0, jdbc.queryForObject("""
-                            SELECT count(*) FROM training_v1.published_rating WHERE user_id=? AND item_id=?
-                            """, Integer.class, user, item.itemId()));
-                    var key = RedisKeys.exposure(item.exposureId());
-                    assertEquals(new ExposureAttribution(user,item.itemId(),bucket).encode(),redis.opsForValue().get(key));
-                    assertTrue(redis.getExpire(key)>0);
-                    // 归因在响应前可用，数据库批量落库异步完成。
-                    long limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(8);
-                    while (jdbc.queryForObject("SELECT count(*) FROM rank_delivery_evidence WHERE exposure_id=?",
-                            Integer.class,item.exposureId()) == 0 && System.nanoTime()<limit) Thread.sleep(50);
-                    assertEquals(1,jdbc.queryForObject("""
-                            SELECT count(*) FROM user_behavior b JOIN rank_delivery_evidence e USING(exposure_id)
-                            WHERE b.exposure_id=? AND user_id=? AND item_id=? AND position=? AND bucket=?
-                            AND action='IMPRESSION' AND scene='feed' AND requested='onnx' AND served='onnx'
-                            AND reason='ok' AND artifact=?
-                            """,Integer.class,item.exposureId(),user,item.itemId(),i+1,bucket,System.getenv("PROBE_MODEL")));
-                }
+                verifyPage(user, page, traces, ids);
             }
         });
         }
@@ -234,12 +229,66 @@ class LocalGatewayServingIT {
                     outcomes.merge(counter.getId().getTag("outcome"), (long) counter.count(), Long::sum);
                 }
             }
-            System.out.printf("GATEWAY channel=%s outcomes=%s requests=3%n", channel, outcomes);
-            assertEquals(3L, outcomes.values().stream().mapToLong(Long::longValue).sum(), channel);
+            System.out.printf("GATEWAY channel=%s outcomes=%s requests=%d%n", channel, outcomes, requests);
+            assertEquals((long) requests, outcomes.values().stream().mapToLong(Long::longValue).sum(), channel);
             assertTrue(outcomes.getOrDefault("results",0L) > 0, channel);
         }
-        assertEquals(9, ids.size());
-        assertEquals(9, jdbc.queryForObject("SELECT count(*) FROM user_behavior WHERE action='IMPRESSION'",Integer.class));
-        assertEquals(9, jdbc.queryForObject("SELECT count(*) FROM rank_delivery_evidence",Integer.class));
+        assertEquals(3 * requests, ids.size());
+        assertEquals(3 * requests, jdbc.queryForObject("SELECT count(*) FROM user_behavior WHERE action='IMPRESSION'",Integer.class));
+        assertEquals(3 * requests, jdbc.queryForObject("SELECT count(*) FROM rank_delivery_evidence",Integer.class));
+    }
+
+    private RecommendResponse recommend(HttpClient client, int target, long user) throws Exception {
+        var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:"+target+
+                "/api/recommend?userId="+user+"&size=3")).timeout(Duration.ofSeconds(15)).GET().build();
+        var http = client.send(request, HttpResponse.BodyHandlers.ofByteArray());
+        assertEquals(200, http.statusCode());
+        return json.readValue(http.body(), RecommendResponse.class);
+    }
+
+    /** 排名可能因通道超时而变化，是否重复单独报告，不把未出现当成投影已完成。 */
+    private RecommendResponse observeRefresh(HttpClient client, int target, long user, long item, String phase)
+            throws Exception {
+        long start = System.nanoTime();
+        var page = recommend(client, target, user);
+        long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+        boolean repeated = page.items().stream().anyMatch(candidate -> candidate.itemId() == item);
+        System.out.printf("GATEWAY_LAG phase=%s repeated=%s requestMs=%d%n", phase, repeated, elapsed);
+        return page;
+    }
+
+    /** 包括消费前请求在内，每页都要核对曝光归因和实际排序交付。 */
+    private void verifyPage(long user, RecommendResponse page, HashSet<String> traces, HashSet<String> ids)
+            throws Exception {
+        assertEquals(user, page.userId());
+        assertEquals(3, page.items().size());
+        assertNull(page.explain());
+        assertFalse(page.traceId().isBlank());
+        assertTrue(traces.add(page.traceId()));
+        var bucket = experiments.assign(user,"feed").bucketTag();
+        var seen = new HashSet<Long>();
+        for (int i=0; i<3; i++) {
+            var item = page.items().get(i);
+            assertTrue(seen.add(item.itemId()));
+            assertTrue(Double.isFinite(item.score()));
+            assertFalse(item.recallFrom().isEmpty());
+            assertTrue(ids.add(item.exposureId()));
+            assertEquals(0, jdbc.queryForObject("""
+                    SELECT count(*) FROM training_v1.published_rating WHERE user_id=? AND item_id=?
+                    """, Integer.class, user, item.itemId()));
+            var key = RedisKeys.exposure(item.exposureId());
+            assertEquals(new ExposureAttribution(user,item.itemId(),bucket).encode(),redis.opsForValue().get(key));
+            assertTrue(redis.getExpire(key)>0);
+            // 归因在响应前可用，数据库批量落库异步完成。
+            long limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(8);
+            while (jdbc.queryForObject("SELECT count(*) FROM rank_delivery_evidence WHERE exposure_id=?",
+                    Integer.class,item.exposureId()) == 0 && System.nanoTime()<limit) Thread.sleep(50);
+            assertEquals(1,jdbc.queryForObject("""
+                    SELECT count(*) FROM user_behavior b JOIN rank_delivery_evidence e USING(exposure_id)
+                    WHERE b.exposure_id=? AND user_id=? AND item_id=? AND position=? AND bucket=?
+                    AND action='IMPRESSION' AND scene='feed' AND requested='onnx' AND served='onnx'
+                    AND reason='ok' AND artifact=?
+                    """,Integer.class,item.exposureId(),user,item.itemId(),i+1,bucket,System.getenv("PROBE_MODEL")));
+        }
     }
 }
