@@ -476,7 +476,7 @@ java -jar "$OFFLINE_JAR" --job=dataset-build --action=PIPELINE_REGISTER_RUN --pl
 
 **XXL-JOB**　独立 `release-worker` 默认不加载此处理器。配置 `JOBS_PIPELINE_SHA256` 为该实例允许的唯一管线摘要，挂载对应文件并配置上述数据源与模型。先通过单项 REGISTER 登记全部子计划，质量计划登记前须有两份上游成功回执。调度中心使用 `recsysDatasetPipeline`，传入相同摘要，单分片。处理器无登记或接管入口，重复触发复核已完成节点，全部通过才回报成功。运行尝试记录 `xxl/<jobId>/<logId>`。停用时先停触发并排空在途任务，再移除该环境变量并重启独立 worker。
 
-启用[全量特征回填](BUSINESS.md#generation-ledger)时，另需 V010、来源确认及独立 Redis。只在本机配置的样本节点完成后写入待验版本。
+启用[全量特征回填](BUSINESS.md#generation-ledger)时，另需 V010、V011、[来源修订与水位确认](BUSINESS.md#feature-revision)及独立 Redis。只在本机配置的样本节点完成后写入待验版本。
 
 **双执行器复验**　使用 [XXL-JOB 3.4.2 源码](https://github.com/xuxueli/xxl-job/tree/c2bbb46c9a3af8e2a69246728a452c606240b80e)，将 `XXL_SOURCE` 设为该目录的绝对路径。先在源码目录构建管理端，再从本项目根目录运行以下命令。测试启动临时 MySQL 8.4、PostgreSQL 16、Redis 7、调度中心和两个独立 worker，需可用 Docker 和本地端口。调度中心监听回环地址，执行器使用临时端口及独立随机令牌，在隔离网络中运行。
 
