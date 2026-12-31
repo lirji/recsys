@@ -13,6 +13,7 @@ import org.springframework.boot.DefaultApplicationArguments;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 import org.testcontainers.containers.GenericContainer;
@@ -54,6 +55,31 @@ class DatasetFeaturesPostgresTest {
         id = check.inspect(201).digest();
         new DatasetImportJob(check, PG.getJdbcUrl(), PG.getUsername(), PG.getPassword()).run(
                 new DefaultApplicationArguments("--dataset-id=" + id, "--cutoff-seconds=201"));
+    }
+
+    @Test void refusesShortLivedDataImmediatelyBeforePointerSwap() {
+        var release = new FeatureRelease("expiry", java.util.UUID.randomUUID());
+        var previous = new FeatureRelease("expiry", java.util.UUID.randomUUID());
+        redis.opsForValue().set(previous.pointer(), previous.id());
+        String key = release.prefix() + RedisKeys.itemFeature(1);
+        // 模拟分区读回成功后、最终原子发布前，早期页被缩短有效期。
+        var interrupted = new StringRedisTemplate(factory) {
+            @Override
+            public <T> T execute(RedisScript<T> script, List<String> keys, Object... args) {
+                if (keys.contains(release.manifest())) {
+                    assertTrue(redis.expire(key, java.time.Duration.ofMinutes(5)));
+                }
+                return super.execute(script, keys, args);
+            }
+        };
+        var stats = new DatasetFeaturesJob.Stats();
+        stats.add(5);
+        var fragment = new DatasetFeaturesJob.Data(1, Map.of(1L, stats), Map.of(1L, stats), Map.of(1L, 5d));
+        assertThrows(PublicErrorException.class, () ->
+                new FeaturePublisher(interrupted).publish(release, previous.id(), id, 201, fragment));
+        assertTrue(redis.getExpire(key) > 0 && redis.getExpire(key) <= 300);
+        assertFalse(redis.hasKey(release.manifest()));
+        assertEquals(previous.id(), redis.opsForValue().get(previous.pointer()));
     }
 
     @AfterEach void stop() { factory.destroy(); }
@@ -132,6 +158,20 @@ class DatasetFeaturesPostgresTest {
                 "--cutoff-seconds=100001", "--indexes=cf-idf", "--observations=" + obs,
                 "--observations-sha256=" + pin, "--verify-release=" + next.id());
         job.run(audit);
+        // 旧代仍可核验，但任何索引比清单先失效都会让实例在有效期内丢失候选。
+        job.run(verify);
+        String indexKey = prefix + RedisKeys.u2u(1);
+        assertTrue(redis.expire(indexKey, java.time.Duration.ofMinutes(5)));
+        assertThrows(PublicErrorException.class, () -> job.run(verify));
+        assertTrue(redis.getExpire(indexKey) <= 300);
+        assertTrue(redis.expire(indexKey, java.time.Duration.ofDays(7)));
+        job.run(verify);
+        assertTrue(redis.persist(active.manifest()));
+        assertThrows(PublicErrorException.class, () -> job.run(verify));
+        assertEquals(-1L, redis.getExpire(active.manifest()));
+        assertTrue(redis.expire(active.manifest(), java.time.Duration.ofHours(1)));
+        job.run(verify);
+        assertEquals(next.id(), redis.opsForValue().get(active.pointer()));
         redis.opsForValue().set(modelKey, "{}", java.time.Duration.ofMinutes(5));
         assertThrows(PublicErrorException.class, () -> job.run(audit));
         assertEquals("{}", redis.opsForValue().get(modelKey));

@@ -27,9 +27,11 @@ final class FeaturePublisher {
             local current = redis.call('GET', KEYS[1]) or 'none'
             if current ~= ARGV[1] or redis.call('EXISTS', KEYS[2]) ~= 0 then return 0 end
             if redis.call('TTL', KEYS[3]) < 86400 then return 0 end
-            for i = 4, #KEYS, 128 do
-                local last = math.min(i + 127, #KEYS)
-                if redis.call('EXISTS', unpack(KEYS, i, last)) ~= last - i + 1 then return 0 end
+            local now = redis.call('TIME')
+            local lifetime = (tonumber(ARGV[4]) - now[1]) * 1000 - math.floor(now[2] / 1000)
+            if lifetime <= 0 then return 0 end
+            for i = 4, #KEYS do
+                if redis.call('PTTL', KEYS[i]) <= lifetime then return 0 end
             end
             redis.call('SET', KEYS[2], ARGV[3], 'EXAT', ARGV[4])
             redis.call('SET', KEYS[1], ARGV[2], 'EXAT', ARGV[4])
@@ -48,8 +50,15 @@ final class FeaturePublisher {
         require(millis != null);
         long expires = millis / 1000 + MANIFEST_TTL;
         String manifest = process(release, dataset, cutoff, data, true);
-        // 仅单机隔离小批次使用。最后一次原子核对精确键集，覆盖早期页回读后被逐出的情况。
+        // 单机小批次发布时，在同一个脚本内拒绝被逐出、永久或早于清单失效的键。
         var keys = new ArrayList<>(List.of(release.pointer(), release.manifest(), claim));
+        keys.addAll(dataKeys(release, data));
+        require(Long.valueOf(1).equals(redis.execute(PUBLISH, keys, expected, release.id(), manifest, Long.toString(expires))));
+    }
+
+    /** 发布与复核共用分区键集合，旧代复核不依赖当前指针。 */
+    private static List<String> dataKeys(FeatureRelease release, DatasetFeaturesJob.Data data) {
+        var keys = new ArrayList<String>();
         String prefix = release.prefix();
         data.items().keySet().forEach(id -> keys.add(prefix + RedisKeys.itemFeature(id)));
         data.users().keySet().forEach(id -> keys.add(prefix + RedisKeys.userFeature(id)));
@@ -62,7 +71,7 @@ final class FeaturePublisher {
             keys.addAll(List.of(prefix + RedisKeys.IDF_TERMS, prefix + RedisKeys.IDF_LEXEMES, prefix + RedisKeys.IDF_DOC_COUNT));
         }
         if (data.bandit() != null) keys.add(prefix + RedisKeys.BANDIT_MODEL);
-        require(Long.valueOf(1).equals(redis.execute(PUBLISH, keys, expected, release.id(), manifest, Long.toString(expires))));
+        return keys;
     }
 
     /** 只读重算和逐字段对照，允许检查仍在服务的旧代，绝不刷新其过期时间。 */
@@ -70,6 +79,21 @@ final class FeaturePublisher {
         String manifest = redis.opsForValue().get(release.manifest());
         require(FeatureRelease.validManifest(manifest));
         require(manifest.equals(process(release, dataset, cutoff, data, false)));
+        // 每页先读清单的剩余毫秒数，后读每个分区。只用只读命令，不续期、不要求脚本写权限。
+        var keys = dataKeys(release, data);
+        for (int start = 0; start < keys.size(); start += PAGE) {
+            var page = keys.subList(start, Math.min(keys.size(), start + PAGE));
+            var ttl = redis.executePipelined((RedisCallback<Object>) connection -> {
+                var commands = connection.keyCommands();
+                commands.pTtl(bytes(release.manifest()));
+                for (String key : page) commands.pTtl(bytes(key));
+                return null;
+            });
+            require(ttl.size() == page.size() + 1 && ttl.getFirst() instanceof Long);
+            long remaining = (Long) ttl.getFirst();
+            require(remaining > 0 && remaining <= MANIFEST_TTL * 1000);
+            for (int i = 1; i < ttl.size(); i++) require(ttl.get(i) instanceof Long ms && ms > remaining);
+        }
         require(manifest.equals(redis.opsForValue().get(release.manifest())));
     }
 

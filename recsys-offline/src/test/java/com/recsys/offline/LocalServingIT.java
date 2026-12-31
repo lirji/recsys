@@ -39,11 +39,12 @@ class LocalServingIT {
         String id = snapshot.summary().digest();
         assertEquals(env.get("PROBE_DATA_ID"), id);
         var args = new DefaultApplicationArguments("--dataset-id=" + id, "--cutoff-seconds=" + cutoff,
-                "--scope=local", "--expected-release=none");
+                "--scope=local", "--expected-release=none", "--indexes=cf-idf");
         new DatasetImportJob(check, PG.getJdbcUrl(), PG.getUsername(), PG.getPassword()).run(args);
         int port = REDIS.getMappedPort(6379);
-        new DatasetFeaturesJob(PG.getJdbcUrl(), PG.getUsername(), PG.getPassword(),
-                REDIS.getHost(), port, "").run(args);
+        var features = new DatasetFeaturesJob(PG.getJdbcUrl(), PG.getUsername(), PG.getPassword(),
+                REDIS.getHost(), port, "");
+        features.run(args);
         var factory = new LettuceConnectionFactory(REDIS.getHost(), port);
         factory.afterPropertiesSet();
         factory.start();
@@ -52,6 +53,15 @@ class LocalServingIT {
         var reader = new RedisFeatureService(redis, new com.recsys.feature.FeatureReadProperties(), metrics);
         try {
             var release = FeatureRelease.parse(redis.opsForValue().get("rec:local:active"));
+            // 用相同截点独立重算全部协同、热榜与词表，再让引擎固定到该代评分。
+            String manifest = redis.opsForValue().get(release.manifest());
+            assertTrue(FeatureRelease.validManifest(manifest));
+            assertTrue(manifest.startsWith("v3|" + id + "|" + cutoff + "|"));
+            features.run(new DefaultApplicationArguments("--dataset-id=" + id, "--cutoff-seconds=" + cutoff,
+                    "--scope=local", "--verify-release=" + release.id(), "--indexes=cf-idf"));
+            assertEquals(release.id(), redis.opsForValue().get(release.pointer()));
+            assertEquals(manifest, redis.opsForValue().get(release.manifest()));
+            System.out.println("已逐键复核特征清单 " + manifest);
             var ids = List.of(1L, 2L, 3L, 4L, 5L);
             var items = new HashMap<Long, Item>();
             for (var movie : snapshot.movies()) {
