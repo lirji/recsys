@@ -236,7 +236,8 @@ public class MultiChannelRecallService implements RecallService {
         var seeds = seedsNeeded ? execution.submit(execution.prefetch, request, end,
                 () -> recentItemsSource.recentPositiveItems(ctx.userId(), limit)) : null;
         var sequence = sequenceNeeded ? execution.submit(execution.prefetch, request, end,
-                () -> behaviorSequenceSource.sequence(ctx.userId(), props.getMultiInterest().getMaxHistory())) : null;
+                () -> behaviorSequenceSource.sequence(ctx.userId(), props.getMultiInterest().getMaxHistory(),
+                        () -> System.nanoTime() >= end)) : null;
         // await 按实际完成时间采纳结果。慢任务未退出前继续占用请求名额。
         var items = await(seeds, null);
         var history = await(sequence, null);

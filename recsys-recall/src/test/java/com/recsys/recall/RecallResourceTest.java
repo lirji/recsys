@@ -8,6 +8,7 @@ import org.junit.jupiter.api.*;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -27,7 +28,7 @@ class RecallResourceTest {
         }
     };
     private static final BehaviorSequenceSource UNUSED_SEQUENCE = new BehaviorSequenceSource(null, null) {
-        @Override public List<Long> sequence(long userId, int limit) {
+        @Override public List<Long> sequence(long userId, int limit, BooleanSupplier expired) {
             throw new AssertionError("不应触发序列预取");
         }
     };
@@ -132,7 +133,7 @@ class RecallResourceTest {
             }
         };
         var sequence = new BehaviorSequenceSource(null, null) {
-            @Override public List<Long> sequence(long user, int limit) {
+            @Override public List<Long> sequence(long user, int limit, BooleanSupplier expired) {
                 if (!slowSeed) slow(null);
                 return List.of(42L);
             }
