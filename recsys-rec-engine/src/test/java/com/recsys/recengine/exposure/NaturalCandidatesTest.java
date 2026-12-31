@@ -40,6 +40,28 @@ class NaturalCandidatesTest {
                 experiments,reranks,exposures,mock(ColdStartDetector.class),seen,mock(QueryUnderstandingService.class),
                 mock(PersonalizationScorer.class),mock(RecScoreCalibrator.class),mock(FtrlScorer.class),mock(BanditScorer.class),mock(DynamicTuningService.class),trace,new SimpleMeterRegistry());
     }
+    /** 真实推荐忽略旧页；下一次请求重读，独立沙箱仍可使用自己的候选缓存。 */
+    @Test void liveVectorIsRequestScopedAndDoesNotEnterSandbox() {
+        var live = mock(com.recsys.recall.RecentVectorSource.class);
+        org.springframework.test.util.ReflectionTestUtils.invokeMethod(orchestrator, "recentVectors", live);
+        var values = new float[768];
+        values[0] = 1;
+        var vector = new RequestVector(1, "a".repeat(64), values);
+        when(live.resolve(1)).thenReturn(vector).thenReturn(null);
+        when(experiments.assign(1,"feed")).thenReturn(new ExperimentDecision());
+        when(recall.recall(any())).thenReturn(List.of());
+        orchestrator.recommend(request);
+        orchestrator.recommend(request);
+        verifyNoInteractions(cache);
+        var captured = org.mockito.ArgumentCaptor.forClass(RecallContext.class);
+        verify(recall, times(2)).recall(captured.capture());
+        assertSame(vector, captured.getAllValues().get(0).requestVector());
+        assertNull(captured.getAllValues().get(1).requestVector());
+        orchestrator.naturalCandidates(request);
+        verify(live, times(2)).resolve(1);
+        verify(cache).get(any(RecCache.Scope.class));
+    }
+
     @Test void personalHardRestrictionsPrecedeSeenFallbackAndStayOutOfLegacy() {
         var blocked=new com.recsys.common.personal.Preferences.Rule(UUID.randomUUID(),
                 com.recsys.common.personal.Preferences.Kind.BLOCK_ITEM,"2",0,null,1);

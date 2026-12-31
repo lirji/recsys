@@ -83,3 +83,13 @@ scripts/dev-local.sh infra-stop  # 只停 recsys 基础设施，保留数据卷
 2. 保留原召回包参数。在本机忽略的 `scripts/dev-local.env` 设置 `RECSYS_COMPOSE_OVERRIDE` 指向上述覆盖文件绝对路径。设置 `VECTOR_SCOPE` 与召回包 scope 相同，`VECTOR_VERSION` 为已发布向量摘要。设置 `VECTOR_STATUS_USER` 与 `VECTOR_STATUS_PASSWORD_FILE`，密码文件置于仓库外受限目录并允许容器用户只读。
 3. 重新创建 rec-engine 与 console-api，执行 `bash scripts/dev-local.sh check live`。用户 360 只读取当前固定版本的存在性，未发布或读取失败显示未知。MovieLens 用户 1 有画像，442 无画像。样本编号不能代表其他业务身份。
 4. 回退时恢复原 `compose.recall-bundle.yml` 与原镜像，重建这两个服务，再核验健康状态。保留向量库，停用专用账号前先确认无使用者。
+
+<a id="recent-vectors"></a>
+
+### 本地近期兴趣向量
+
+在上述公开电影版本下可于本机 `scripts/dev-local.env` 设置 `RECSYS_VECTORS_RECENT=true` 并重建 rec-engine。默认关闭，仅允许 local48 范围的公开目录和普通推荐。切换前核对主库与派生库的影片编号及业务用户编号空间，行为服务以 UTC 写入 user_behavior.ts。禁止用于独立本人试点。关闭开关并重新创建引擎即可恢复长期画像，无需回滚数据库。
+
+- 普通推荐和搜索每次读取已提交的近七天行为，跳过未来事件、曝光、播放及本人专用事件。按事件时间、主键倒序取最多 128 条，物品去重后依次选前 20 个正反馈。点击权重为 1，点赞为 2，四至五星取原分值，按 24 小时半衰期衰减。较新的低评分会覆盖同一物品较早的正反馈。删除记录会触发下次请求按剩余历史重新计算。
+- 仅使用固定版本内能匹配到的物品。长期向量权重为 1，近期总权重上限为 2，合并后归一化。没有长期画像时可单独使用有效近期向量。当前请求重复使用同一快照，向量通道、冷启动判断和搜索亲和度不会分别重读行为。该路径绕过结果缓存。沙箱、策略覆盖和本人交付继续沿用各自的路径。
+- 每实例最多同时构建四份请求画像，超过上限或读取失败时沿用固定画像。通过 `recsys.vector.recent` 计数观察 applied、busy、unavailable 和 affinity_unavailable。未新增行为写入或外部 API 请求。用户 360 仍显示已发布的长期画像状态，不反映临时请求向量。

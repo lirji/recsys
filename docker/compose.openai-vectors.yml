@@ -6,6 +6,7 @@ services:
       service: rec-engine
     environment:
       RECSYS_VECTORS_ENABLED: "true"
+      RECSYS_VECTORS_RECENT: "${RECSYS_VECTORS_RECENT:-false}"
       RECSYS_VECTORS_SCOPE: "${VECTOR_SCOPE:?missing vector scope}"
       RECSYS_VECTORS_DATASET: "30475b0983e793953d9cc179b3d1898509f5d43bea59a42acb01e19963810bf8"
       RECSYS_VECTORS_CUTOFF_SECONDS: "1537799250"

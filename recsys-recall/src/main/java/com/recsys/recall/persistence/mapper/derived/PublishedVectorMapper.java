@@ -18,6 +18,16 @@ public interface PublishedVectorMapper {
     List<VectorMatch> byUser(@Param("v") VectorRevision revision, @Param("user") long user, @Param("limit") int limit);
     /** 只对本实例绑定的文本编码空间执行检索。 */
     List<VectorMatch> byQuery(@Param("v") VectorRevision revision, @Param("query") PGvector query, @Param("limit") int limit);
+    record Weight(long item, double weight) {}
+
+    /** 近期兴趣只与当前发布版本内的物品和长期画像合并。 */
+    String blend(@Param("v") VectorRevision revision, @Param("user") long user,
+                 @Param("weights") List<Weight> weights);
+
+    /** 搜索打分复用本次召回向量，不再读取行为。 */
+    List<VectorMatch> requestAffinity(@Param("v") VectorRevision revision, @Param("query") PGvector query,
+                                      @Param("ids") Collection<Long> ids);
+
     /** 个性化重排只计算本批候选。 */
     List<VectorMatch> affinity(@Param("v") VectorRevision revision, @Param("user") long user, @Param("ids") Collection<Long> ids);
     /** 仅用于当前候选集的多样性重排。 */

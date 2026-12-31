@@ -71,6 +71,12 @@ public class RecommendOrchestrator {
     @org.springframework.beans.factory.annotation.Autowired(required=false)
     void observe(com.recsys.recengine.experiment.ServingWindow window) { servingWindow=window; }
 
+    private com.recsys.recall.RecentVectorSource recentVectors;
+
+    /** 仅显式启用时接入，旧部署不增加数据库读取。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void recentVectors(com.recsys.recall.RecentVectorSource source) { this.recentVectors = source; }
+
     private boolean isolatedInputs;
     private String snapshotNamespace;
     private final CandidateFlights flights=new CandidateFlights(128,32);
@@ -265,7 +271,9 @@ public class RecommendOrchestrator {
             String deliveryScope=legacyExposure?reliableDeliveryScope:null;
             boolean capture = legacyExposure && (deliveryScope!=null || !req.hasQuery() && !explain && override == null
                     && rankRouter.evidenceEnabled());
-            RecCache.Scope scope = personal==null && (!isolatedInputs || snapshotNamespace != null) && !capture && !req.hasQuery() && !explain && override == null
+            // 行为变化和自然过期都会改变实时画像，因此该路径不读写旧结果缓存。
+            boolean live = recentVectors != null && legacyExposure && personal == null && override == null;
+            RecCache.Scope scope = !live && personal==null && (!isolatedInputs || snapshotNamespace != null) && !capture && !req.hasQuery() && !explain && override == null
                     && props.getCache().accepts(req.size(), req.scene())
                     ? new RecCache.Scope(req.userId(), req.scene(), req.size(), cacheVersion) : null;
             Set<Long> checkedSeen = null;
@@ -362,7 +370,9 @@ public class RecommendOrchestrator {
             }
 
             // 2. 冷启动判定 + 分层实验分桶
-            boolean cold = coldStartDetector.isCold(req.userId());
+            // 每个普通请求只取一次快照，个人授权、沙箱与预演路径不混入普通行为。
+            var profile = live ? recentVectors.resolve(req.userId()) : null;
+            boolean cold = profile == null && coldStartDetector.isCold(req.userId());
             ExperimentDecision decision = frozen.assign(req.userId(), req.scene());
             // 策略对比台:强制覆盖本次的 rank/rerank/召回路,绕过分桶(applyTo 保留各层其它参数)。
             if (override != null) {
@@ -400,7 +410,7 @@ public class RecommendOrchestrator {
             // 3. 召回(按本次启用的路)。explain 时挂 sink 收去重前每路原始召回数(null 则召回热路径零改动)。
             List<RecallItem> recalled = recallService.recall(new RecallContext(
                     req.userId(), Math.max(req.size() * 20, 200), req.scene(), channels, recallParams,
-                    queryTerms, recallExplain, null));
+                    queryTerms, recallExplain, null, null, profile));
             if (measured) servingWindow.recall(recallExplain,recalled);
             if(personal!=null && !recalled.isEmpty()) {
                 Set<Long> permitted=personal.eligible(recalled.stream().map(RecallItem::itemId).toList());
@@ -484,8 +494,11 @@ public class RecommendOrchestrator {
             // 搜索温和个性化:用 BGE user_embedding 对候选算余弦亲和度,作乘性加成微调次序
             // (相关性仍主导;冷用户无向量则空表 = 无个性化)。权重 0 关闭。仅 query 驱动场景生效。
             double persW = search.getPersonalizationWeight();
-            Map<Long, Double> affinity = (queryDriven && persW > 0)
-                    ? personalizationScorer.affinity(req.userId(), candidateIds) : Map.of();
+            Map<Long, Double> affinity = Map.of();
+            if (queryDriven && persW > 0) {
+                affinity = profile == null ? personalizationScorer.affinity(req.userId(), candidateIds)
+                        : recentVectors.affinity(req.userId(), profile, candidateIds);
+            }
             // 召回路融合加权:按物品命中的召回路取最大 boost,乘到融合分上。
             // 默认让 TAG(含实时类目偏好 rt:user)不被 HOT/CF 热度压过;搜索场景则抬升 SEMANTIC/意图 TAG。
             // 流行度去偏:再乘 1/(1+item_pop_norm)^beta,系统性压低高热度、相对抬升长尾/语义(替代 channel-boost 打补丁)。

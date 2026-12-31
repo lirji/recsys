@@ -27,4 +27,20 @@
     <select id="categories" resultType="string">
         SELECT jsonb_array_elements_text(profile->'categories') FROM app_user WHERE user_id=#{userId}
     </select>
+    <!-- 限制单次读取的事件条数；先按发生时间和主键确定最后动作，再决定是否为正反馈。 -->
+    <select id="vectorSignals" resultType="com.recsys.recall.persistence.mapper.primary.RecallInputMapper$Signal" timeout="1">
+        WITH recent AS (
+            SELECT item_id,action,value::float8 AS value,ts,id FROM user_behavior
+            WHERE user_id=#{user} AND item_id>0 AND action IN ('CLICK','LIKE','RATING')
+              AND ts > (statement_timestamp() AT TIME ZONE 'UTC') - interval '7 days'
+              AND ts &lt;= (statement_timestamp() AT TIME ZONE 'UTC')
+              AND (exposure_id IS NULL OR NOT starts_with(exposure_id, #{personal}))
+            ORDER BY ts DESC,id DESC LIMIT 128
+        ), latest AS (
+            SELECT DISTINCT ON (item_id) * FROM recent ORDER BY item_id,ts DESC,id DESC
+        )
+        SELECT item_id, action, value,
+               floor(extract(epoch FROM ((statement_timestamp() AT TIME ZONE 'UTC')-ts)))::bigint AS age_seconds
+        FROM latest ORDER BY ts DESC,id DESC
+    </select>
 </mapper>

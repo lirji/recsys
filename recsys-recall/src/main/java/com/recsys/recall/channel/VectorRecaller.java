@@ -50,7 +50,11 @@ public class VectorRecaller implements ChannelRecaller {
     @Override
     @CircuitBreaker(name = "pgvector-recall", fallbackMethod = "recallFallback")
     public List<RecallItem> recall(RecallContext ctx) {
-        if (published != null) return published.byUser(ctx.userId(), props.getQuota().getVector());
+        if (published != null) {
+            int limit = props.getQuota().getVector();
+            return ctx.requestVector() == null ? published.byUser(ctx.userId(), limit)
+                    : published.byProfile(ctx.userId(), ctx.requestVector(), limit);
+        }
         float[] userVec = loadUserVector(ctx.userId());
         if (userVec == null) {
             return List.of();

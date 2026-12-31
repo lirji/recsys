@@ -47,6 +47,13 @@ public final class PublishedVectorIndex {
         return mapper.byUser(revision, user, limit).stream().map(m -> m.toRecallItem(RecallChannel.VECTOR)).toList();
     }
 
+    /** 动态向量只能在生成它的版本和用户下检索，仍计入 VECTOR 通道。 */
+    public List<RecallItem> byProfile(long user, com.recsys.common.recall.RequestVector profile, int limit) {
+        var vector = new PGvector(profile.valuesFor(user, revision.version()));
+        return mapper.byQuery(revision, vector, limit).stream()
+                .map(m -> m.toRecallItem(RecallChannel.VECTOR)).toList();
+    }
+
     /** 对零向量及异常向量拒绝发起近邻查询。 */
     public List<RecallItem> byQuery(String text, int limit) {
         if (client == null) return List.of();

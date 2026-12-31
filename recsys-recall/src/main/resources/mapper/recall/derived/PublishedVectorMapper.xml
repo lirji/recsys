@@ -44,4 +44,26 @@
     <select id="items" resultType="com.recsys.recall.persistence.mapper.derived.PublishedVectorMapper$Row">
         SELECT item_id, embedding::text AS embedding <include refid="candidates"/>
     </select>
+    <!-- 仅聚合同一发布代中的有效物品。近期总权重最多为长期画像的两倍，冷用户可只用近期兴趣。 -->
+    <select id="blend" resultType="string" timeout="1">
+        WITH recent AS (
+            SELECT sum(i.embedding * array_fill(w.wt::real, ARRAY[768])::vector) AS total,
+                   sum(w.wt) AS mass
+            FROM training_v1.item_vector_v2 i JOIN (VALUES
+                <foreach collection="weights" item="w" separator=",">(#{w.item}, #{w.weight}::float8)</foreach>
+            ) w(item_id,wt) USING(item_id)
+            WHERE i.version=#{v.version} AND <include refid="published"/>
+        ), combined AS (
+            SELECT CASE WHEN u.embedding IS NULL THEN r.total
+                        ELSE u.embedding + r.total * array_fill(least(1.0,2.0/r.mass)::real, ARRAY[768])::vector
+                   END AS profile
+            FROM recent r LEFT JOIN training_v1.user_vector_v2 u ON u.version=#{v.version} AND u.user_id=#{user}
+            WHERE r.mass > 0
+        )
+        SELECT l2_normalize(profile)::text FROM combined WHERE vector_norm(profile)>0
+    </select>
+    <select id="requestAffinity" resultMap="match">
+        SELECT item_id, 1 - (embedding &lt;=&gt; #{query,jdbcType=OTHER}) AS sim
+        <include refid="candidates"/>
+    </select>
 </mapper>

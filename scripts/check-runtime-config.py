@@ -250,6 +250,12 @@ def check_vector_status(engine, console, recall):
     """只读目录模式下，控制台和在线画像必须指向相同的公开版本。"""
     enabled = console.get("RECSYS_CONSOLE_VECTORS_ENABLED", "false")
     require(enabled in ("true", "false"), "向量状态开关无效")
+    recent = engine.get("RECSYS_VECTORS_RECENT", "false")
+    require(recent in ("true", "false"), "近期向量开关无效")
+    if recent == "true":
+        require(enabled == "true" and engine.get("RECSYS_VECTORS_SCOPE") == "local48"
+                and engine.get("RECSYS_PERSONAL_ENABLED", "false") == "false",
+                "近期向量仅适用于本地公开目录普通推荐")
     if enabled != "true":
         return
     version = engine.get("RECSYS_VECTORS_VERSION", "")
@@ -592,7 +598,7 @@ def inspect_stack(app, infra, stage):
             env = container_env(c["Config"]["Env"])
             if name in ("console-api", "rec-engine"):
                 wanted = spec["environment"]
-                for key in ("RECSYS_CONSOLE_VECTORS_ENABLED", "RECSYS_VECTORS_ENABLED"):
+                for key in ("RECSYS_CONSOLE_VECTORS_ENABLED", "RECSYS_VECTORS_ENABLED", "RECSYS_VECTORS_RECENT"):
                     require(env.get(key, "false") == wanted.get(key, "false"), name + " 向量开关漂移")
                 if app["services"]["console-api"]["environment"].get("RECSYS_CONSOLE_VECTORS_ENABLED") == "true":
                     require("OPENAI_API_KEY" not in env, name + " 不得携带离线向量凭据")

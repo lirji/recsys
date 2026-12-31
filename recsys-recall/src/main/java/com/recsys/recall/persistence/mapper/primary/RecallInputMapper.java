@@ -19,6 +19,11 @@ public interface RecallInputMapper {
     /** v2 先按兴趣过滤，再按最近时刻和物品号倒序取稳定前缀。 */
     List<Long> recentInterestItems(@Param("userId") long userId, @Param("limit") int limit);
 
+    record Signal(long itemId, String action, Double value, long ageSeconds) {}
+
+    /** 使用数据库时间冻结最近一周，同物品最新反馈优先，低分也参与覆盖。 */
+    List<Signal> vectorSignals(@Param("user") long user, @Param("personal") String personal);
+
     /** JSONB 数组保留重复和NULL元素，错误仍由画像读者按原约定降级。 */
     List<String> categories(@Param("userId") long userId);
 }

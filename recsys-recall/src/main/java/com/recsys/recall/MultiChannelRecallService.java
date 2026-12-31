@@ -134,7 +134,7 @@ public class MultiChannelRecallService implements RecallService {
     private RecallContext snapshot(RecallContext ctx) {
         return new RecallContext(ctx.userId(), ctx.size(), ctx.scene(), List.copyOf(ctx.enabledChannels()), Map.copyOf(ctx.params()),
                 ctx.queryTerms(), ctx.explain(), ctx.recentPositiveItems() == null ? null : List.copyOf(ctx.recentPositiveItems()),
-                ctx.behaviorSequence() == null ? null : List.copyOf(ctx.behaviorSequence()));
+                ctx.behaviorSequence() == null ? null : List.copyOf(ctx.behaviorSequence()), ctx.requestVector());
     }
 
     private List<RecallItem> recallWithin(RecallContext ctx, com.recsys.recall.execution.RecallExecution.Request request, long deadline) {

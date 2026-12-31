@@ -49,6 +49,13 @@ class DeploymentTest(unittest.TestCase):
         recall = dict(scope="lab", datasetId="b"*64)
         validate = guard["check_vector_status"]
         validate(engine, console, recall)
+        live = {**engine, "RECSYS_VECTORS_RECENT": "true", "RECSYS_VECTORS_SCOPE": "local48"}
+        public = {**recall, "scope": "local48"}
+        validate(live, console, public)
+        for invalid in ({"RECSYS_PERSONAL_ENABLED": "true"}, {"RECSYS_VECTORS_RECENT": "yes"},
+                        {"RECSYS_VECTORS_SCOPE": "other"}):
+            with self.assertRaises(Rejected):
+                validate({**live, **invalid}, console, public)
         for key, value in (("OPENAI_API_KEY", "test"), ("VECTOR_STATUS_USER", "reader"),
                            ("VECTOR_STATUS_JDBC_URL", "other"), ("RECSYS_VECTORS_VERSION", "c"*64)):
             with self.assertRaises(Rejected):

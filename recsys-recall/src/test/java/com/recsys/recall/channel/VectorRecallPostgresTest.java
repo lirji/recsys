@@ -35,6 +35,7 @@ class VectorRecallPostgresTest {
     @Container
     static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>("pgvector/pgvector:pg16");
 
+    private JdbcTemplate primary;
     private JdbcTemplate derived;
     private AnnotationConfigApplicationContext context;
     private VectorRecaller vector;
@@ -45,7 +46,7 @@ class VectorRecallPostgresTest {
     @BeforeEach
     @SuppressWarnings("unchecked")
     void prepare() {
-        JdbcTemplate primary = new JdbcTemplate(new DriverManagerDataSource(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword()));
+        primary = new JdbcTemplate(new DriverManagerDataSource(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword()));
         primary.execute("CREATE EXTENSION IF NOT EXISTS vector; CREATE SCHEMA IF NOT EXISTS derived");
         derived = new JdbcTemplate(new DriverManagerDataSource(POSTGRES.getJdbcUrl() + "&currentSchema=derived,public",
                 POSTGRES.getUsername(), POSTGRES.getPassword()));
@@ -121,6 +122,86 @@ class VectorRecallPostgresTest {
         verify(embedding).embedText("Space Alien");
         when(embedding.embedText(anyString())).thenThrow(new IllegalStateException("test unavailable"));
         assertThat(semantic.recall(new RecallContext(7, 10, "home"))).isEmpty();
+    }
+
+    @Test void requestVectorChangesNeighborsWithoutMutatingFrozenRows() {
+        var revision = com.recsys.common.embedding.VectorRevision.publicMovies("local48");
+        var db = context.getBean(com.recsys.recall.persistence.mapper.derived.PublishedVectorMapper.class);
+        var inputs = context.getBean(com.recsys.recall.persistence.mapper.primary.RecallInputMapper.class);
+        primary.execute("""
+                CREATE TABLE user_behavior (id bigserial primary key,user_id bigint,item_id bigint,
+                    action text,value double precision,exposure_id text,ts timestamp);
+                CREATE SCHEMA training_v1;
+                CREATE TABLE training_v1.vector_release (version text, dataset_id text, scope text, cutoff_seconds bigint, published_at timestamptz);
+                CREATE TABLE training_v1.item_vector_v2 (version text, item_id bigint, embedding vector(768));
+                CREATE TABLE training_v1.user_vector_v2 (version text, user_id bigint, embedding vector(768));
+                """);
+        try {
+            var x = new float[768];
+            var y = new float[768];
+            x[0] = 1;
+            y[1] = 1;
+            derived.update("INSERT INTO training_v1.vector_release VALUES (?,?,?,?,now())", revision.version(),
+                    revision.dataset(), revision.scope(), revision.cutoffSeconds());
+            derived.update("INSERT INTO training_v1.item_vector_v2 VALUES (?,1,?::vector),(?,2,?::vector),('other',3,?::vector)",
+                    revision.version(), java.util.Arrays.toString(x), revision.version(), java.util.Arrays.toString(y),
+                    java.util.Arrays.toString(x));
+            derived.update("INSERT INTO training_v1.user_vector_v2 VALUES (?,7,?::vector)", revision.version(), java.util.Arrays.toString(x));
+            var index = new com.recsys.recall.PublishedVectorIndex(db, null, revision.scope(), revision.dataset(),
+                    revision.cutoffSeconds(), revision.version());
+            vector.bindPublished(index);
+            var metrics = new io.micrometer.core.instrument.simple.SimpleMeterRegistry();
+            var source = new com.recsys.recall.RecentVectorSource(inputs, db, index, metrics, false);
+            assertThat(index.byUser(7, 2).getFirst().itemId()).isEqualTo(1);
+            primary.execute("""
+                    INSERT INTO user_behavior(user_id,item_id,action,value,exposure_id,ts) VALUES
+                    (7,2,'IMPRESSION',NULL,NULL,(now() AT TIME ZONE 'UTC')),(7,2,'PLAY',NULL,NULL,(now() AT TIME ZONE 'UTC')),
+                    (7,2,'LIKE',NULL,NULL,(now() AT TIME ZONE 'UTC')-interval '8 days'),(7,2,'LIKE',NULL,NULL,(now() AT TIME ZONE 'UTC')+interval '1 day'),
+                    (7,2,'CLICK',NULL,'me-v1/isolated',(now() AT TIME ZONE 'UTC')),(7,3,'CLICK',NULL,NULL,(now() AT TIME ZONE 'UTC')),
+                    (8,2,'CLICK',NULL,NULL,(now() AT TIME ZONE 'UTC'));
+                    """);
+            assertThat(source.resolve(7)).isNull();
+            assertThat(inputs.vectorSignals(8, "me-v1/")).hasSize(1);
+            assertThat(db.blend(revision, 8, List.of(new com.recsys.recall.persistence.mapper.derived.PublishedVectorMapper.Weight(2, 1))))
+                    .isNotNull();
+            var cold = source.resolve(8);
+            assertThat(cold).isNotNull();
+            assertThat(index.byProfile(8, cold, 2).getFirst().itemId()).isEqualTo(2);
+            assertThat(index.hasProfile(8)).isZero();
+            org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () -> index.byProfile(7, cold, 1));
+            org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () -> cold.valuesFor(8, "a".repeat(64)));
+            primary.execute("""
+                    INSERT INTO user_behavior(user_id,item_id,action,ts) VALUES
+                    (7,2,'CLICK',(now() AT TIME ZONE 'UTC')),(7,2,'LIKE',(now() AT TIME ZONE 'UTC'));
+                    """);
+            var profile = source.resolve(7);
+            var snapshot = new RecallContext(7, 3, "feed", List.of(), Map.of(), List.of(), null, null, null, profile)
+                    .withRecentPositiveItems(List.of()).withBehaviorSequence(List.of(1L));
+            assertThat(vector.recall(snapshot).getFirst().itemId()).isEqualTo(2);
+            var scores = source.affinity(7, profile, List.of(1L,2L,3L));
+            assertThat(scores).containsOnlyKeys(1L,2L);
+            assertThat(scores.get(2L)).isGreaterThan(scores.get(1L));
+            assertThat(index.byUser(7, 2).getFirst().itemId()).isEqualTo(1);
+            primary.execute("INSERT INTO user_behavior(user_id,item_id,action,value,ts) VALUES (7,2,'RATING',1,(now() AT TIME ZONE 'UTC'))");
+            assertThat(source.resolve(7)).isNull();
+            assertThat(vector.recall(snapshot).getFirst().itemId()).isEqualTo(2);
+            primary.execute("INSERT INTO user_behavior(user_id,item_id,action,value,ts) VALUES "
+                    + "(7,2,'RATING',4,(now() AT TIME ZONE 'UTC')-interval '2 days')");
+            // 晚写入的旧评分不能恢复被低分覆盖的物品。
+            assertThat(source.resolve(7)).isNull();
+            primary.execute("DELETE FROM user_behavior WHERE user_id IN (7,8)");
+            primary.execute("INSERT INTO user_behavior(user_id,item_id,action,value,ts) VALUES "
+                    + "(7,2,'RATING',4,(now() AT TIME ZONE 'UTC')-interval '3 days')");
+            var aged = source.resolve(7).valuesFor(7, revision.version());
+            assertThat(aged[1] / aged[0]).isCloseTo(0.5f, org.assertj.core.data.Offset.offset(0.001f));
+            assertThat(source.resolve(8)).isNull();
+            assertThat(metrics.find("recsys.vector.recent").tag("outcome","unavailable").counter()).isNull();
+            primary.execute("DROP TABLE user_behavior");
+            assertThat(source.resolve(7)).isNull();
+            assertThat(metrics.get("recsys.vector.recent").tag("outcome","unavailable").counter().count()).isEqualTo(1);
+        } finally {
+            primary.execute("DROP TABLE IF EXISTS user_behavior; DROP SCHEMA training_v1 CASCADE");
+        }
     }
 
     @Test void pinnedVersionNeverLeaksLegacyCandidatesOrCrossSpaceScores() {

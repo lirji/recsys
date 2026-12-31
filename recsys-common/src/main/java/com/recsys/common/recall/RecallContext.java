@@ -19,6 +19,7 @@ import java.util.Map;
  *                            {@code null} = 未预取(通道回退各自查库);非 null(含空表) = 已预取,通道直接消费其
  *                            前缀而不再查库。由 {@link RecallService} 每请求取一次下发,消除 I2I/SWING/GENERATIVE
  *                            三路对 {@code user_behavior} 的重复查询与连接扇出。
+ * @param requestVector      本次请求冻结的兴趣向量，未启用或无有效行为时为空
  * @param behaviorSequence    真正按事件时间升序(oldest→newest)的正反馈序列，供 MIND 多兴趣模型消费；
  *                            {@code null}=未预取，空表=已预取但冷用户。与 recentPositiveItems 分开，避免把
  *                            旧通道按 item_id 排序的种子误当时间序列。
@@ -31,7 +32,15 @@ public record RecallContext(long userId,
                             List<TermWeight> queryTerms,
                             RecallExplain explain,
                             List<Long> recentPositiveItems,
-                            List<Long> behaviorSequence) {
+                            List<Long> behaviorSequence,
+                            RequestVector requestVector) {
+
+    /** 旧调用者不启用实时向量。 */
+    public RecallContext(long userId, int size, String scene, List<RecallChannel> enabledChannels,
+                         Map<String, String> params, List<TermWeight> queryTerms, RecallExplain explain,
+                         List<Long> recentPositiveItems, List<Long> behaviorSequence) {
+        this(userId, size, scene, enabledChannels, params, queryTerms, explain, recentPositiveItems, behaviorSequence, null);
+    }
 
     public RecallContext {
         enabledChannels = enabledChannels == null ? List.of() : enabledChannels;
@@ -82,12 +91,12 @@ public record RecallContext(long userId,
     /** 返回一个填入预取近期正反馈物品的副本(其余字段不变)。 */
     public RecallContext withRecentPositiveItems(List<Long> items) {
         return new RecallContext(userId, size, scene, enabledChannels, params, queryTerms, explain, items,
-                behaviorSequence);
+                behaviorSequence, requestVector);
     }
 
     /** 返回一个填入真实时间序列的副本(其余字段不变)。 */
     public RecallContext withBehaviorSequence(List<Long> items) {
         return new RecallContext(userId, size, scene, enabledChannels, params, queryTerms, explain,
-                recentPositiveItems, items == null ? List.of() : List.copyOf(items));
+                recentPositiveItems, items == null ? List.of() : List.copyOf(items), requestVector);
     }
 }
