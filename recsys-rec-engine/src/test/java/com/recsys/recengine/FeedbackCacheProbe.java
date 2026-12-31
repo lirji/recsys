@@ -23,7 +23,7 @@ import java.util.stream.LongStream;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
-/** 固定四个来源候选，以实际编排、Redis 和并发请求区分候选合并与交付合并。 */
+/** 固定来源候选，以实际编排、Redis 和并发请求区分候选合并与交付合并。 */
 final class FeedbackCacheProbe {
     static void run(StringRedisTemplate redis) throws Exception {
         interleave(redis,null,null,false);
@@ -31,6 +31,8 @@ final class FeedbackCacheProbe {
 
     /** 双进程共用相同候选与排序输入，旧的单实例八请求验证保持独立。 */
     static void interleave(StringRedisTemplate redis,RecCache supplied,Path dir,boolean old) throws Exception {
+        // 消费链路在确认缓存命中后再点击一次，提供第五件可替补物品，排除全看完兜底。
+        boolean consumer=dir!=null && Files.exists(dir.resolve("consumer"));
         long user=90007;
         var req=new RecommendRequest(user,3,"feed");
         var source=new ReplicaSeenItemsSource(redis);
@@ -52,7 +54,7 @@ final class FeedbackCacheProbe {
         when(experiments.assign(user,"feed")).thenAnswer(call->new ExperimentDecision());
         when(recall.recall(any())).thenAnswer(call->{
             if(count.incrementAndGet()==1) { entered.countDown();assertTrue(resume.await(10,TimeUnit.SECONDS)); }
-            return LongStream.rangeClosed(1,4).mapToObj(i->new RecallItem(i,1,RecallChannel.HOT)).toList();
+            return LongStream.rangeClosed(1,consumer?5:4).mapToObj(i->new RecallItem(i,1,RecallChannel.HOT)).toList();
         });
         when(pre.preRank(eq(user),anyList(),anyMap(),eq("feed"))).thenAnswer(call->call.getArgument(1));
         when(rank.rank(eq(user),anyList(),eq("feed"),nullable(String.class))).thenAnswer(call->
@@ -89,8 +91,7 @@ final class FeedbackCacheProbe {
             } else {
                 CandidateMultiInstanceIT.waitFor(dir.resolve("paused"));
                 var previous=source.generation(user).orElseThrow();
-                SeenRedis.add(redis,user,1L);
-                SeenRedis.add(redis,user,1L);
+                CandidateMultiInstanceIT.advance(dir,redis,user,1L);
                 assertEquals(previous.generation()+1,source.generation(user).orElseThrow().generation());
                 assertEquals(List.of(2L,3L,4L),ids(orchestrator.recommend(req)));
                 Files.createFile(dir.resolve("advanced"));
@@ -109,7 +110,7 @@ final class FeedbackCacheProbe {
             // 切到一个没有缓存的代，两个 JVM 各发八个同用户请求，各自最多回源一次。
             CandidateMultiInstanceIT.waitFor(dir.resolve("turn39"));
             if(old) {
-                SeenRedis.add(redis,user,22L);
+                CandidateMultiInstanceIT.advance(dir,redis,user,consumer?2L:22L);
                 Files.createFile(dir.resolve("fresh"));
             }
             CandidateMultiInstanceIT.waitFor(dir.resolve("fresh"));
@@ -128,7 +129,7 @@ final class FeedbackCacheProbe {
                 start.countDown();
                 for(var request:requests) {
                     var page=request.get(10,TimeUnit.SECONDS);
-                    assertEquals(List.of(2L,3L,4L),ids(page));
+                    assertEquals(consumer?List.of(3L,4L,5L):List.of(2L,3L,4L),ids(page));
                     for(var item:page.items()) issued.add(Objects.requireNonNull(item.exposureId()));
                 }
             }

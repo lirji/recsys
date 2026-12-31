@@ -4,6 +4,8 @@ import com.recsys.common.behavior.LegacyBehaviorAccepted;
 import com.recsys.common.behavior.LegacyBehaviorAccepted.*;
 import com.recsys.common.constant.ActionType;
 import com.recsys.platform.behavior.LegacyBehaviorCodec;
+import com.recsys.recengine.CandidateMultiInstanceIT;
+import com.recsys.recengine.filter.SeenRedis;
 import com.recsys.recengine.filter.SeenItemsConsumer;
 import org.junit.jupiter.api.*;
 import org.testcontainers.containers.*;
@@ -39,8 +41,11 @@ class VersionedSeenKafkaRedisTest {
     }
     SeenRecoveryFixture.Runtime runtime(SeenStream stream){return f.runtime(stream,KAFKA.bootstrap(),topics.get(stream),groups.get(stream),REDIS.getHost(),REDIS.getMappedPort(6379));}
     static byte[] wire(SeenStream stream,long user,long item,ActionType action) {
+        return wire(stream,user,item,action,"1");
+    }
+    static byte[] wire(SeenStream stream,long user,long item,ActionType action,String row) {
         String source="f142c1c0-4167-4910-a1b7-40de023c8473";
-        var event=new LegacyBehaviorAccepted(LegacyBehaviorAccepted.TYPE,1,source,"1",LegacyBehaviorAccepted.identity(source,"1"),
+        var event=new LegacyBehaviorAccepted(LegacyBehaviorAccepted.TYPE,1,source,row,LegacyBehaviorAccepted.identity(source,row),
                 stream==SeenStream.LIVE?Origin.BEHAVIOR_POST:Origin.LEGACY_ROW,stream==SeenStream.LIVE?PriorPublication.NOT_ATTEMPTED:PriorPublication.UNKNOWN,
                 "2026-10-01T01:02:03.123456Z",new Behavior(Long.toString(user),Long.toString(item),action,0,null,null,null,stream==SeenStream.LIVE?1700000000000L:null),
                 stream==SeenStream.LIVE?null:"2001-02-03T04:05:06.123456");
@@ -49,6 +54,45 @@ class VersionedSeenKafkaRedisTest {
     void publish(SeenStream stream,int partition,long user,byte[] value) throws Exception {send(KAFKA.bootstrap(),topics.get(stream),partition,Long.toString(user).getBytes(StandardCharsets.UTF_8),value);}
     long committed(SeenStream stream,int partition){return offset(KAFKA.bootstrap(),groups.get(stream),topics.get(stream),partition);}
     void waitOffset(SeenStream stream,int partition,long offset) throws Exception {await(()->committed(stream,partition)==offset,30);}
+
+    /** 同一个真实消费者推进两个引擎进程的反馈版本。先等实际位点提交，再观察首个新交付。 */
+    @Test void liveProjectionInvalidatesBothEngines(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws Exception {
+        long user=90007L;
+        var stream=SeenStream.LIVE;
+        try(var live=runtime(stream)) {
+            live.projection.enableGenerations(true);
+            live.initialize();
+            live.listener.start();
+            CandidateMultiInstanceIT.projectedRace(dir,REDIS,item->{
+                var previous=SeenRedis.generation(live.redis,user);
+                long offset=committed(stream,0);
+                var click=wire(stream,user,item,ActionType.CLICK,Long.toString(offset+1));
+                publish(stream,0,user,click);
+                offset++;
+                waitOffset(stream,0,offset);
+                var current=SeenRedis.generation(live.redis,user).orElseThrow();
+                assertEquals(previous.map(v->v.generation()+1).orElse(1L),current.generation());
+                previous.ifPresent(v->assertEquals(v.epoch(),current.epoch()));
+                assertEquals(current.generation(),current.members());
+                assertEquals("APPLIED",f.at(stream,0,offset-1).status());
+                if(item==1L) {
+                    // 重投同一事件和曝光另一个候选，既不增加代号，也不把曝光当成已看。
+                    publish(stream,0,user,click);
+                    publish(stream,0,user,wire(stream,user,2L,ActionType.IMPRESSION,Long.toString(offset+2)));
+                    waitOffset(stream,0,offset+2);
+                    assertEquals("APPLIED",f.at(stream,0,offset).status());
+                    assertEquals("NO_EFFECT",f.at(stream,0,offset+1).status());
+                    assertEquals(current,SeenRedis.generation(live.redis,user).orElseThrow());
+                    assertEquals(Set.of("1","21"),live.redis.opsForSet().members("seen:"+user));
+                }
+            });
+            assertEquals(5L,committed(stream,0));
+            assertEquals(4,f.repo.statusCount(stream.name(),"APPLIED"));
+            assertEquals(1,f.repo.statusCount(stream.name(),"NO_EFFECT"));
+            assertEquals(Set.of("1","2","21"),live.redis.opsForSet().members("seen:"+user));
+            System.out.println("FEEDBACK_LIVE engines=2 committed=5 applied=4 no_effect=1 generations=3 exposures=168");
+        }
+    }
 
     @Test void prepublishedVersionedEventsDuplicateOffsetsNoEffectAndStrictPoisonKeepOriginalBytes() throws Exception {
         for(var stream:List.of(SeenStream.LIVE,SeenStream.HISTORY))try(var r=runtime(stream)) {
