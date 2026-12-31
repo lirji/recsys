@@ -235,6 +235,19 @@ mvn -B -DuseFilter=true -pl recsys-advertiser,recsys-offline -am test \
 
 **设计起点。** [FeatureSchema](../../../recsys-common/src/main/java/com/recsys/common/feature/FeatureSchema.java) 已限定五维 BASIC 与八维 EXTENDED 的字段顺序、依赖和容差。[FeatureParityJob](../../../recsys-offline/src/main/java/com/recsys/offline/FeatureParityJob.java) 已按决策时刻逐字段核验。[FeaturePublisher.publish](../../../recsys-offline/src/main/java/com/recsys/offline/FeaturePublisher.java) 同时写清单和 Redis 指针，`RedisFeatureService.bindRelease` 在配置注入时绑定前缀。写成功不会使运行实例自动换代。新流程拆开“生成待验代”和“读者切换”，旧命令保留。
 
+<a id="stage-features"></a>
+
+**已接入的单独封存入口**　独立训练库和隔离 Redis 使用现有 `DATASET_JDBC_URL`、`DATASET_DB_USER`、`DATASET_DB_PASSWORD`、`DATASET_REDIS_HOST`、`DATASET_REDIS_PORT` 和可选的 `DATASET_REDIS_PASSWORD`。使用已发布的评分集，保留日志返回的完整 `scope:UUID` 作为 `release`。
+
+```sh
+java -jar "$OFFLINE_JAR" --job=dataset-features --scope="$scope" --dataset-id="$dataset" \
+  --cutoff-seconds="$cutoff" --stage-only=true
+java -jar "$OFFLINE_JAR" --job=dataset-features --scope="$scope" --dataset-id="$dataset" \
+  --cutoff-seconds="$cutoff" --verify-release="$release"
+```
+
+封存每次分配新 UUID，不能同时传入 `--verify-release` 或 `--expected-release`。使用扩展索引或冻结反馈时，两次调用需传相同选项。沿用原有分批回读、过期时间和清单校验，封存脚本只接收新代键。已有版本继续服务，无活动版本时也不创建指针。核验不会修复缺片。此入口仅覆盖下文第 5 步的基础封存，尚未绑定增量位点、删除水位、运行账和审批，不可据此启用新版本。
+
 ### 从定义到可读代
 
 1. **登记定义。** 新增 `FeatureBuildSpec`，从受控计划读取 `scope,datasetId,definitionSha,calculationSha,feedbackPolicy,cutoffMs,baseRelease?,fromOffsets,toOffsets,deleteWatermark,consumerPins,partitionSpec,mode`。以 `(scope,featureId,version)` 固定 owner、字段与消费者。依赖拓扑用于计算，输出仍按声明顺序装配。拒绝缺列、环、重复依赖、非法 fallback、无单位时长及敏感级别超授权。读写账户分开。目录 `artifacts.generation` 绑定已生成的清单摘要，必须**先完成隔离构建，才登记不可变目录版本**；建前使用定义摘要，不伪造预知的生成摘要。

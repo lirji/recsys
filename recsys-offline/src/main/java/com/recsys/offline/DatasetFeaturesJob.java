@@ -52,10 +52,22 @@ public final class DatasetFeaturesJob implements OfflineJob {
     /** 数据版本、时间上界与被替换的版本都是显式参数。首次发布用 none。 */
     @Override
     public void run(ApplicationArguments args) throws Exception {
+        execute(args);
+    }
+
+    /** 返回实际版本供后续对照。封存、对照和正式发布的参数互斥。 */
+    FeatureRelease execute(ApplicationArguments args) throws Exception {
         String id = JobArguments.text(args, "dataset-id", "");
         String scope = JobArguments.text(args, "scope", "");
         String expected = JobArguments.text(args, "expected-release", "");
         boolean verify = args.containsOption("verify-release");
+        boolean stage = args.containsOption("stage-only");
+        if (stage) {
+            if (!JobArguments.bool(args, "stage-only", false) || verify || !expected.isEmpty()) {
+                throw new PublicErrorException(ErrorCode.JOB_INVALID_ARGUMENT);
+            }
+            expected = "none";
+        }
         if (verify) {
             if (!expected.isEmpty()) throw new PublicErrorException(ErrorCode.JOB_INVALID_ARGUMENT);
             expected = JobArguments.text(args, "verify-release", "");
@@ -67,8 +79,6 @@ public final class DatasetFeaturesJob implements OfflineJob {
             throw new PublicErrorException(ErrorCode.JOB_INVALID_ARGUMENT);
         }
         if (!expected.equals("none")) FeatureRelease.parse(expected);
-        var release = verify ? FeatureRelease.parse(expected) : new FeatureRelease(scope, UUID.randomUUID());
-        LOG.info("准备训练特征版本={} 来源={} 截点={}", release.id(), id, cutoff);
         boolean expanded = switch (JobArguments.text(args, "indexes", "base")) {
             case "base" -> false;
             case "cf-idf" -> true;
@@ -85,15 +95,25 @@ public final class DatasetFeaturesJob implements OfflineJob {
             factory.afterPropertiesSet();
             factory.start();
             var redis = new StringRedisTemplate(factory);
+            var publisher = new FeaturePublisher(redis);
+            if (stage) {
+                var staged = publisher.stage(scope, id, cutoff, data);
+                LOG.info("训练特征已封存，版本={} 来源={} 截点={} 评分={} 用户={} 物品={} 热榜={}",
+                        staged.id(), id, cutoff, data.rows(), data.users().size(), data.items().size(), data.hot().size());
+                return staged;
+            }
+            var release = verify ? FeatureRelease.parse(expected) : new FeatureRelease(scope, UUID.randomUUID());
+            LOG.info("准备训练特征版本={} 来源={} 截点={}", release.id(), id, cutoff);
             if (verify) {
-                new FeaturePublisher(redis).verify(release, id, cutoff, data);
+                publisher.verify(release, id, cutoff, data);
                 LOG.info("训练特征核对通过，版本={} 评分={} 用户={} 物品={} 热榜={}",
                         release.id(), data.rows(), data.users().size(), data.items().size(), data.hot().size());
-                return;
+                return release;
             }
-            new FeaturePublisher(redis).publish(release, expected, id, cutoff, data);
+            publisher.publish(release, expected, id, cutoff, data);
             LOG.info("训练特征发布成功，版本={} 评分={} 用户={} 物品={} 热榜={}",
                     release.id(), data.rows(), data.users().size(), data.items().size(), data.hot().size());
+            return release;
         } finally {
             factory.destroy();
         }

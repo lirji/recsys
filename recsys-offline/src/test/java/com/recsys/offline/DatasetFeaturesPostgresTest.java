@@ -57,6 +57,53 @@ class DatasetFeaturesPostgresTest {
                 new DefaultApplicationArguments("--dataset-id=" + id, "--cutoff-seconds=201"));
     }
 
+    /** 全量验证只使用测试容器，独立 scope 的首次封存不能生成任何 active 指针。 */
+    @Test
+    @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named = "dataset.stage.path", matches = ".+")
+    void stageMovieLensWithoutActivation() throws Exception {
+        var files = new DatasetPreflightJob(System.getProperty("dataset.stage.path"));
+        var snapshot = files.inspect(files.inspect(253402300799L).end());
+        assertEquals(100836, snapshot.ratings());
+        String dataset = "--dataset-id=" + snapshot.digest();
+        String cutoff = "--cutoff-seconds=" + snapshot.end();
+        new DatasetImportJob(files, PG.getJdbcUrl(), PG.getUsername(), PG.getPassword())
+                .run(new DefaultApplicationArguments(dataset, cutoff));
+        var job = new DatasetFeaturesJob(PG.getJdbcUrl(), PG.getUsername(), PG.getPassword(),
+                REDIS.getHost(), REDIS.getMappedPort(6379), "");
+        var staged = job.execute(new DefaultApplicationArguments("--scope=movielens", dataset, cutoff, "--stage-only=true"));
+        assertFalse(redis.hasKey(staged.pointer()));
+        assertTrue(FeatureRelease.validManifest(redis.opsForValue().get(staged.manifest())));
+        job.run(new DefaultApplicationArguments("--scope=movielens", dataset, cutoff, "--verify-release=" + staged.id()));
+        assertFalse(redis.hasKey(staged.pointer()));
+        assertTrue(redis.getExpire(staged.manifest()) < redis.getExpire(staged.prefix() + RedisKeys.HOT_RECALL));
+    }
+
+    @Test void stageKeepsActiveReleaseAndRejectsMixedModes() throws Exception {
+        var job = new DatasetFeaturesJob(PG.getJdbcUrl(), PG.getUsername(), PG.getPassword(),
+                REDIS.getHost(), REDIS.getMappedPort(6379), "");
+        var prior = job.execute(new DefaultApplicationArguments("--scope=stage", "--dataset-id=" + id,
+                "--cutoff-seconds=200", "--expected-release=none"));
+        String before = redis.opsForValue().get(prior.manifest());
+        var args = new DefaultApplicationArguments("--scope=stage", "--dataset-id=" + id,
+                "--cutoff-seconds=201", "--stage-only=true");
+        var staged = job.execute(args);
+        assertNotEquals(prior, staged);
+        assertEquals(prior.id(), redis.opsForValue().get(prior.pointer()));
+        assertEquals(before, redis.opsForValue().get(prior.manifest()));
+        var verify = new DefaultApplicationArguments("--scope=stage", "--dataset-id=" + id,
+                "--cutoff-seconds=201", "--verify-release=" + staged.id());
+        job.run(verify);
+        assertNotEquals(staged, job.execute(args));
+        redis.delete(staged.prefix() + RedisKeys.itemFeature(1));
+        assertThrows(PublicErrorException.class, () -> job.run(verify));
+        for (String conflict : List.of("--verify-release=" + prior.id(), "--expected-release=" + prior.id(),
+                "--stage-only=false")) {
+            assertThrows(PublicErrorException.class, () -> job.run(new DefaultApplicationArguments(
+                    "--scope=stage", "--dataset-id=" + id, "--cutoff-seconds=201", "--stage-only=true", conflict)));
+        }
+        assertEquals(prior.id(), redis.opsForValue().get(prior.pointer()));
+    }
+
     @Test void refusesShortLivedDataImmediatelyBeforePointerSwap() {
         var release = new FeatureRelease("expiry", java.util.UUID.randomUUID());
         var previous = new FeatureRelease("expiry", java.util.UUID.randomUUID());

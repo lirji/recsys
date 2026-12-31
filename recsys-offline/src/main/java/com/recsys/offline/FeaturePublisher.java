@@ -23,9 +23,12 @@ final class FeaturePublisher {
     private static final int PAGE = 128;
     private static final Duration RETENTION = Duration.ofDays(7);
     static final long MANIFEST_TTL = RETENTION.toSeconds() - 3600;
-    private static final DefaultRedisScript<Long> PUBLISH = new DefaultRedisScript<>("""
-            local current = redis.call('GET', KEYS[1]) or 'none'
-            if current ~= ARGV[1] or redis.call('EXISTS', KEYS[2]) ~= 0 then return 0 end
+    private static final DefaultRedisScript<Long> SEAL = new DefaultRedisScript<>("""
+            if ARGV[5] == 'publish' then
+                local current = redis.call('GET', KEYS[1]) or 'none'
+                if current ~= ARGV[1] then return 0 end
+            elseif ARGV[5] ~= 'stage' then return 0 end
+            if redis.call('EXISTS', KEYS[2]) ~= 0 then return 0 end
             if redis.call('TTL', KEYS[3]) < 86400 then return 0 end
             local now = redis.call('TIME')
             local lifetime = (tonumber(ARGV[4]) - now[1]) * 1000 - math.floor(now[2] / 1000)
@@ -34,7 +37,9 @@ final class FeaturePublisher {
                 if redis.call('PTTL', KEYS[i]) <= lifetime then return 0 end
             end
             redis.call('SET', KEYS[2], ARGV[3], 'EXAT', ARGV[4])
-            redis.call('SET', KEYS[1], ARGV[2], 'EXAT', ARGV[4])
+            if ARGV[5] == 'publish' then
+                redis.call('SET', KEYS[1], ARGV[2], 'EXAT', ARGV[4])
+            end
             return 1
             """, Long.class);
     private final StringRedisTemplate redis;
@@ -44,6 +49,18 @@ final class FeaturePublisher {
     /** 不重用失败代。临时数据七天自动回收，清单和指针比数据提前一小时过期。 */
     void publish(FeatureRelease release, String expected, String dataset, long cutoff,
                  DatasetFeaturesJob.Data data) throws Exception {
+        seal(release, expected, dataset, cutoff, data, true);
+    }
+
+    /** 仅封存随机新代。脚本不接收线上指针键，后续核验无需更改服务版本。 */
+    FeatureRelease stage(String scope, String dataset, long cutoff, DatasetFeaturesJob.Data data) throws Exception {
+        var release = new FeatureRelease(scope, java.util.UUID.randomUUID());
+        seal(release, "", dataset, cutoff, data, false);
+        return release;
+    }
+
+    private void seal(FeatureRelease release, String expected, String dataset, long cutoff,
+                      DatasetFeaturesJob.Data data, boolean publish) throws Exception {
         String claim = release.prefix() + "building";
         require(Boolean.TRUE.equals(redis.opsForValue().setIfAbsent(claim, dataset, RETENTION)));
         Long millis = redis.execute((RedisCallback<Long>) c -> c.serverCommands().time());
@@ -51,9 +68,10 @@ final class FeaturePublisher {
         long expires = millis / 1000 + MANIFEST_TTL;
         String manifest = process(release, dataset, cutoff, data, true);
         // 单机小批次发布时，在同一个脚本内拒绝被逐出、永久或早于清单失效的键。
-        var keys = new ArrayList<>(List.of(release.pointer(), release.manifest(), claim));
+        var keys = new ArrayList<>(List.of(publish ? release.pointer() : claim, release.manifest(), claim));
         keys.addAll(dataKeys(release, data));
-        require(Long.valueOf(1).equals(redis.execute(PUBLISH, keys, expected, release.id(), manifest, Long.toString(expires))));
+        require(Long.valueOf(1).equals(redis.execute(SEAL, keys, expected, release.id(), manifest,
+                Long.toString(expires), publish ? "publish" : "stage")));
     }
 
     /** 发布与复核共用分区键集合，旧代复核不依赖当前指针。 */
