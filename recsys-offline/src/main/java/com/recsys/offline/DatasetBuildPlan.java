@@ -9,9 +9,10 @@ import java.nio.file.Path;
 
 import static com.recsys.offline.ReleaseAuditPlan.require;
 
-/** 来源核验、向量与协同过滤分别登记。保留旧计划文件和运行身份。 */
+/** 来源核验、向量、协同过滤与其他索引分别登记。保留旧计划文件和运行身份。 */
 record DatasetBuildPlan(int schemaVersion, String pipeline, String scope, long businessWindow,
                         long cutoff, String datasetId, int revision, String vectorVersion) {
+    boolean indexes() { return schemaVersion == 4; }
     boolean cf() { return schemaVersion == 3; }
     boolean vectors() { return schemaVersion == 2; }
 
@@ -26,6 +27,7 @@ record DatasetBuildPlan(int schemaVersion, String pipeline, String scope, long b
             }
             var plan = json.treeToValue(raw, DatasetBuildPlan.class);
             require(((plan.schemaVersion == 1 && "DATASET_CHECK".equals(plan.pipeline))
+                    || (plan.indexes() && "INDEX_BUILD".equals(plan.pipeline))
                     || (plan.cf() && "CF_BUILD".equals(plan.pipeline))
                     || (plan.vectors() && "VECTOR_BUILD".equals(plan.pipeline)
                     && plan.vectorVersion.matches("[0-9a-f]{64}")))
@@ -39,12 +41,17 @@ record DatasetBuildPlan(int schemaVersion, String pipeline, String scope, long b
     }
 
     /** 输入身份不受 JSON 排版影响，变更分片或核验协议时须升级版本。 */
-    Plan key(String id) {
+    Plan key(String id) { return key(id, null); }
+
+    Plan key(String id, String dictionary) {
+        require(indexes() ? dictionary != null && dictionary.matches("[0-9a-f]{64}") : dictionary == null);
         String identity = String.join("|", "v1", pipeline, scope, datasetId, Long.toString(cutoff));
         if (vectors()) identity = String.join("|", "v2", pipeline, scope, datasetId, Long.toString(cutoff),
                 vectorVersion, "entity-block-128");
         if (cf()) identity = String.join("|", "v3", pipeline, scope, datasetId, Long.toString(cutoff),
                 "cf-v1-positive4-recent500-pop1000-top50-block128");
+        if (indexes()) identity = String.join("|", "v4", pipeline, scope, datasetId, Long.toString(cutoff),
+                "swing-recent500-overlap200-top50-block128", "hot-v2-full-block128", "idf-pg-english-df1-doc512", dictionary);
         return new Plan(id, scope, pipeline, businessWindow, datasetId,
                 JobRunService.hash(identity.getBytes(StandardCharsets.UTF_8)), revision);
     }

@@ -19,7 +19,7 @@ import java.util.TreeMap;
 final class DatasetCfParts {
     static final String ITEM = "ITEM_CF";
     static final String USER = "USER_CF";
-    private static final int SIZE = 128;
+    static final int SIZE = 128;
     private static final Comparator<Score> ORDER = Comparator.comparingDouble(Score::score)
             .reversed().thenComparingLong(Score::id);
     private final DatasetIndexes.CfGraph graph;
@@ -31,6 +31,13 @@ final class DatasetCfParts {
 
     /** 与冻结特征索引共用正反馈策略、时间边界和历史裁剪顺序。 */
     DatasetCfParts(DatasetPreflightJob.Snapshot snapshot, long cutoff) {
+        graph = frozenGraph(snapshot, cutoff);
+        itemIds = graph.itemIds();
+        userIds = graph.userIds();
+    }
+
+    /** 协同过滤和 Swing 必须基于同一份截止时间与正反馈判定。 */
+    static DatasetIndexes.CfGraph frozenGraph(DatasetPreflightJob.Snapshot snapshot, long cutoff) {
         if (cutoff <= 0) throw new PublicErrorException(ErrorCode.JOB_INVALID_ARGUMENT);
         var movies = new HashSet<Long>();
         for (var movie : snapshot.movies()) {
@@ -46,9 +53,7 @@ final class DatasetCfParts {
                     .add(new Sample(rating.rowNo(), rating.userId(), rating.itemId(), stars, "", rating.eventSeconds()));
         }
         if (positive.isEmpty()) throw new PublicErrorException(ErrorCode.JOB_NO_BEHAVIOR);
-        graph = new DatasetIndexes.CfGraph(positive);
-        itemIds = graph.itemIds();
-        userIds = graph.userIds();
+        return new DatasetIndexes.CfGraph(positive);
     }
 
     List<Step> steps() {
@@ -64,6 +69,10 @@ final class DatasetCfParts {
         if (ITEM.equals(step)) all = itemIds;
         else if (USER.equals(step)) all = userIds;
         else throw new PublicErrorException(ErrorCode.JOB_INVALID_ARGUMENT);
+        return partition(all, part);
+    }
+
+    static List<Long> partition(List<Long> all, int part) {
         if (part < 0 || part >= Math.ceilDiv(all.size(), SIZE)) {
             throw new PublicErrorException(ErrorCode.JOB_INVALID_ARGUMENT);
         }
@@ -77,9 +86,13 @@ final class DatasetCfParts {
         for (long id : ids(step, part)) {
             checkInterrupted();
             var scores = ITEM.equals(step) ? graph.itemRow(id) : graph.userRow(id);
-            rows.put(id, scores.entrySet().stream().map(e -> new Score(e.getKey(), e.getValue())).sorted(ORDER).toList());
+            rows.put(id, ranked(scores));
         }
         return rows;
+    }
+
+    static List<Score> ranked(Map<Long, Double> scores) {
+        return scores.entrySet().stream().map(e -> new Score(e.getKey(), e.getValue())).sorted(ORDER).toList();
     }
 
     private static void checkInterrupted() {

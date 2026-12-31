@@ -19,7 +19,8 @@ import static java.nio.file.StandardOpenOption.WRITE;
 final class BuildPartFiles {
     enum Kind {
         VECTOR(".vec", Set.of("ITEM_VECTOR", "USER_VECTOR")),
-        CF(".cf", Set.of("ITEM_CF", "USER_CF"));
+        CF(".cf", Set.of("ITEM_CF", "USER_CF")),
+        INDEX(".idx", Set.of("SWING", "HOT", "IDF_DOC", "IDF"));
 
         private final String suffix;
         private final Set<String> steps;

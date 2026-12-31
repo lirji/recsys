@@ -57,14 +57,19 @@ public final class DatasetBuildJob implements OfflineJob {
                 env.getProperty("JOBS_DB_PASSWORD"));
         var service = new JobRunService(db, 180);
         var output = db.sql.getMapper(DatasetBuildMapper.class);
-        var key = plan.key(id);
         if (action.equals("REGISTER")) {
-            JobRunService.validate(work(plan, id, null).steps());
-            service.register(key);
+            var prepared = work(plan, id, null);
+            JobRunService.validate(prepared.steps());
+            service.register(prepared.plan());
             log.info("冻结数据核验计划已登记 plan={}", id);
             return;
         }
-        require(key.equals(db.sql.getMapper(JobRunMapper.class).plan(id)));
+        // 取消只使用已签入文件和运行账的身份。执行时还会在领取事务内逐字段核对输入摘要。
+        var registered = db.sql.getMapper(JobRunMapper.class).plan(id);
+        require(registered != null && registered.planId().equals(id) && registered.scope().equals(plan.scope())
+                && registered.pipeline().equals(plan.pipeline()) && registered.datasetId().equals(plan.datasetId())
+                && registered.businessWindow() == plan.businessWindow() && registered.revision() == plan.revision());
+        if (!plan.indexes()) require(plan.key(id).equals(registered));
         if (control) {
             var runId = output.runId(id);
             require(runId != null && runId.toString().equals(JobArguments.text(args, "run-id", "")));
@@ -96,6 +101,7 @@ public final class DatasetBuildJob implements OfflineJob {
         if (!plan.datasetId().equals(snapshot.summary().digest())) throw new PublicErrorException(ErrorCode.JOB_INPUT_INVALID);
         var source = new DatasetCheckSource(data, snapshot, plan.cutoff());
         DatasetArtifact artifact = null;
+        String dictionary = null;
         if (plan.vectors()) {
             require(encoder != null && encoder.isReady() && encoder.localOnly() && encoder.dimension() == 768
                     && encoder.indexSpace() != null && !encoder.indexSpace().isBlank());
@@ -106,7 +112,13 @@ public final class DatasetBuildJob implements OfflineJob {
         } else if (plan.cf()) {
             var store = new CfPartStore(Path.of(env.getProperty("JOBS_CF_DIR", "")), id);
             artifact = new DatasetCfBuild(new DatasetCfParts(snapshot, plan.cutoff()), store);
+        } else if (plan.indexes()) {
+            var store = new IndexPartStore(Path.of(env.getProperty("JOBS_INDEX_DIR", "")), id);
+            var idf = new DatasetIdfParts(snapshot, source.dictionary());
+            dictionary = idf.pin();
+            artifact = new DatasetIndexBuild(new DatasetSwingParts(snapshot, plan.cutoff()),
+                    new DatasetHotParts(snapshot, plan.cutoff()), idf, store);
         }
-        return new DatasetBuildWork(plan.key(id), source, output, artifact);
+        return new DatasetBuildWork(plan.key(id, dictionary), source, output, artifact);
     }
 }

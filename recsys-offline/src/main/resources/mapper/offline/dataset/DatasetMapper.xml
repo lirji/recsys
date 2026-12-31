@@ -5,20 +5,40 @@
         CASE WHEN trim(m.genres) IN ('','(no genres listed)') THEN 'Unknown'
              ELSE trim(split_part(m.genres,'|',1)) END
     </sql>
+    <sql id="content">m.title || ' ' || <include refid="category"/></sql>
     <sql id="document">
-        SELECT m.title || ' ' || <include refid="category"/> AS content
+        SELECT <include refid="content"/> AS content
         FROM training_v1.published_movie m WHERE m.dataset_id=#{id}
     </sql>
+    <resultMap id="idfDocument" type="com.recsys.offline.persistence.mapper.dataset.DatasetMapper$Document">
+        <constructor>
+            <arg name="itemId" column="item_id" javaType="_long"/>
+            <arg name="content" column="content" javaType="string"/>
+            <arg name="words" column="words" javaType="java.util.List" typeHandler="com.recsys.persistence.typehandler.TextListTypeHandler"/>
+        </constructor>
+    </resultMap>
+    <!-- 复用核验后的原始行，避免构建期间再次读取已变化的目录。每次最多 512 个文档。 -->
+    <select id="documents" resultMap="idfDocument" timeout="30">
+        SELECT item_id,content,tsvector_to_array(to_tsvector('pg_catalog.english',content)) AS words
+        FROM (
+            SELECT m.item_id,<include refid="content"/> AS content
+            FROM (VALUES
+                <foreach collection="movies" item="movie" separator=",">
+                    (#{movie.itemId}::bigint,#{movie.title}::text,#{movie.genres}::text)
+                </foreach>
+            ) AS m(item_id,title,genres)
+        ) docs ORDER BY item_id
+    </select>
     <select id="corpus" resultType="string"><include refid="document"/></select>
     <select id="frequencies" resultType="com.recsys.offline.persistence.mapper.dataset.DatasetMapper$Frequency">
         SELECT word,count(*) AS documents
         FROM (<include refid="document"/>) docs,
-             LATERAL unnest(tsvector_to_array(to_tsvector('english',content))) AS t(word)
+             LATERAL unnest(tsvector_to_array(to_tsvector('pg_catalog.english',content))) AS t(word)
         GROUP BY word
     </select>
-    <select id="lexemes" resultType="com.recsys.offline.persistence.mapper.dataset.DatasetMapper$Lexeme">
+    <select id="lexemes" timeout="30" resultType="com.recsys.offline.persistence.mapper.dataset.DatasetMapper$Lexeme">
         SELECT raw,words[1] AS lexeme FROM (
-            SELECT raw,tsvector_to_array(to_tsvector('english',raw)) AS words
+            SELECT raw,tsvector_to_array(to_tsvector('pg_catalog.english',raw)) AS words
             FROM unnest(#{tokens,jdbcType=ARRAY,typeHandler=com.recsys.persistence.typehandler.TextListTypeHandler}::text[]) AS t(raw)
         ) x WHERE cardinality(words)=1
     </select>

@@ -17,6 +17,7 @@ import java.util.PriorityQueue;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 /** 小批次可重算索引。逐行归一和裁剪，避免把整个物品共现矩阵留在内存。 */
@@ -70,7 +71,7 @@ record DatasetIndexes(Map<Long, Map<Long, Double>> itemCf, Map<Long, Map<Long, D
         var u2u = new TreeMap<Long, Map<Long, Double>>();
         graph.items.keySet().forEach(seed -> put(i2i, seed, graph.itemRow(seed)));
         graph.users.keySet().forEach(user -> put(u2u, user, graph.userRow(user)));
-        var swing = swing(graph.users, graph.items);
+        var swing = swing(graph);
         var idf = idf(mapper, dataset);
         if (i2i.isEmpty() || u2u.isEmpty() || swing.isEmpty() || idf.totalDocuments() == 0
                 || idf.lexemes().isEmpty() || idf.rawTerms().isEmpty()) {
@@ -99,24 +100,34 @@ record DatasetIndexes(Map<Long, Map<Long, Double>> itemCf, Map<Long, Map<Long, D
         return top(row);
     }
 
-    /** 只在用户编号严格递增的方向计算每对交集，避免组合长整型键发生碰撞。 */
-    private static Map<Long, Map<Long, Double>> swing(Map<Long, Set<Long>> users, Map<Long, Set<Long>> items) {
-        Map<Long, Map<Long, Double>> counts = new HashMap<>();
-        users.forEach((user, history) -> {
+    /** 每对用户只产生一份完整交集，共享权重基于整个交集计算，不能按输出片裁剪。 */
+    record Overlap(List<Long> items, double weight) { }
+
+    /** 两层都按用户号升序遍历，确保串行与分片的浮点加法顺序完全相同。 */
+    static void forEachOverlap(CfGraph graph, Consumer<Overlap> consumer) {
+        graph.users.forEach((user, history) -> {
+            checkInterrupted();
             var neighbors = new TreeSet<Long>();
             for (long id : history) {
-                for (long other : items.get(id)) if (other > user) neighbors.add(other);
+                for (long other : graph.items.get(id)) if (other > user) neighbors.add(other);
             }
             for (long other : neighbors) {
+                checkInterrupted();
                 var common = new ArrayList<Long>();
-                var seen = users.get(other);
-                for (long id : history) if (seen.contains(id)) common.add(id);
+                var seen = graph.users.get(other);
+                for (Long id : history) if (seen.contains(id)) common.add(id);
                 if (common.size() < 2 || common.size() > MAX_OVERLAP) continue;
-                double weight = 1.0 / (1.0 + common.size());
-                for (long id : common) {
-                    var row = counts.computeIfAbsent(id, k -> new HashMap<>());
-                    for (long next : common) if (next != id) row.merge(next, weight, Double::sum);
-                }
+                consumer.accept(new Overlap(List.copyOf(common), 1.0 / (1.0 + common.size())));
+            }
+        });
+    }
+
+    private static Map<Long, Map<Long, Double>> swing(CfGraph graph) {
+        Map<Long, Map<Long, Double>> counts = new HashMap<>();
+        forEachOverlap(graph, overlap -> {
+            for (long id : overlap.items()) {
+                var row = counts.computeIfAbsent(id, k -> new HashMap<>());
+                for (long next : overlap.items()) if (next != id) row.merge(next, overlap.weight(), Double::sum);
             }
         });
         var out = new TreeMap<Long, Map<Long, Double>>();
@@ -129,7 +140,7 @@ record DatasetIndexes(Map<Long, Map<Long, Double>> itemCf, Map<Long, Map<Long, D
     }
 
     /** 同分优先较小编号；写入、重算和摘要不依赖 HashMap 迭代次序。 */
-    private static Map<Long, Double> top(Map<Long, Double> row) {
+    static Map<Long, Double> top(Map<Long, Double> row) {
         var order = Map.Entry.<Long, Double>comparingByValue()
                 .thenComparing(Map.Entry.comparingByKey(Comparator.reverseOrder()));
         var heap = new PriorityQueue<>(TOP, order);

@@ -13,6 +13,10 @@ public interface DatasetMapper {
     record Sample(int rowNo, long userId, long itemId, double rating, String category, long eventSeconds) {}
     record Frequency(String word, long documents) {}
     record Lexeme(String raw, String lexeme) {}
+    record Document(long itemId, String content, List<String> words) {}
+
+    /** 已核验的快照按物品号分片，交给训练库的同一词典做文档内去重。 */
+    List<Document> documents(@Param("movies") List<Movie> movies);
 
     /** 文档频率与查询侧共用 PostgreSQL english 词干规则，只读冻结目录。 */
     List<Frequency> frequencies(@Param("id") String id);

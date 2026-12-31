@@ -3,6 +3,7 @@ package com.recsys.offline;
 import com.recsys.common.error.ErrorCode;
 import com.recsys.common.error.PublicErrorException;
 import com.recsys.offline.persistence.mapper.dataset.DatasetCheckMapper;
+import com.recsys.offline.persistence.mapper.dataset.DatasetMapper;
 import com.recsys.offline.persistence.mapper.dataset.DatasetCheckMapper.Range;
 import com.recsys.offline.persistence.mapper.dataset.DatasetMapper.Header;
 import com.recsys.offline.persistence.mapper.dataset.DatasetMapper.Movie;
@@ -22,6 +23,7 @@ final class DatasetCheckSource {
     private static final String BEHAVIOR = "BEHAVIOR_CHECK";
     private static final int PART_ROWS = 4096;
     private final DatasetCheckMapper mapper;
+    private final DatasetMapper dataset;
     private final Header header;
     private final List<Slice<Movie>> movies;
     private final List<Slice<Rating>> ratings;
@@ -33,8 +35,10 @@ final class DatasetCheckSource {
     DatasetCheckSource(DataSource source, DatasetPreflightJob.Snapshot snapshot, long cutoff) throws Exception {
         var summary = snapshot.summary();
         header = new Header(summary.digest(), cutoff, snapshot.movies().size(), snapshot.ratings().size());
-        mapper = SpringSqlSessions.postgres(SpringSqlSessions.create(source,
-                "classpath*:mapper/offline/dataset/*.xml")).getMapper(DatasetCheckMapper.class);
+        var sessions = SpringSqlSessions.postgres(SpringSqlSessions.create(source,
+                "classpath*:mapper/offline/dataset/*.xml"));
+        mapper = sessions.getMapper(DatasetCheckMapper.class);
+        dataset = sessions.getMapper(DatasetMapper.class);
         if (summary.movies() != header.movieCount() || summary.ratings() != header.ratingCount()
                 || summary.end() > cutoff || !mapper.valid(header)) {
             throw new PublicErrorException(ErrorCode.JOB_INPUT_INVALID);
@@ -43,6 +47,9 @@ final class DatasetCheckSource {
         ratings = slices(snapshot.ratings(), Comparator.comparingLong(Rating::userId)
                 .thenComparingLong(Rating::itemId), Rating::userId);
     }
+
+    /** 词典查询复用同一训练库的只读配置，不从运行库解析词干。 */
+    DatasetMapper dictionary() { return dataset; }
 
     /** 发布清单汇总须与完整快照行数相等。 */
     long rows() { return (long) header.movieCount() + header.ratingCount(); }

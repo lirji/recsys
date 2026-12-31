@@ -48,6 +48,7 @@ class DatasetBuildPostgresTest {
     private String plan;
     private Path vectors;
     private Path cf;
+    private Path indexes;
 
     private static DriverManagerDataSource database(String url) {
         return new DriverManagerDataSource(url, PG.getUsername(), PG.getPassword());
@@ -70,7 +71,8 @@ class DatasetBuildPostgresTest {
                 new ClassPathResource("db/jobs/V003__console_contract.sql"),
                 new ClassPathResource("db/jobs/V004__build_output.sql"),
                 new ClassPathResource("db/jobs/V005__vector_build.sql"),
-                new ClassPathResource("db/jobs/V006__cf_build.sql")).execute(jobs);
+                new ClassPathResource("db/jobs/V006__cf_build.sql"),
+                new ClassPathResource("db/jobs/V007__index_build.sql")).execute(jobs);
     }
 
     /** 外部目录仅供读取，测试计划与小样本始终在临时目录中生成。 */
@@ -97,7 +99,9 @@ class DatasetBuildPostgresTest {
         Files.write(directory.resolve(plan + ".json"), bytes);
         vectors = Files.createDirectory(directory.resolve("vectors")).toRealPath();
         cf = Files.createDirectory(directory.resolve("cf")).toRealPath();
+        indexes = Files.createDirectory(directory.resolve("indexes")).toRealPath();
         job = new DatasetBuildJob(new MockEnvironment()
+                .withProperty("JOBS_INDEX_DIR", indexes.toString())
                 .withProperty("JOBS_CF_DIR", cf.toString())
                 .withProperty("JOBS_VECTOR_DIR", vectors.toString())
                 .withProperty("JOBS_SCOPE", workerScope).withProperty("JOBS_PLAN_DIR", directory.toString())
@@ -173,6 +177,7 @@ class DatasetBuildPostgresTest {
         env.clear();
         env.put("JOBS_SCOPE", scope);
         env.put("JOBS_CF_DIR", cf.toString());
+        env.put("JOBS_INDEX_DIR", indexes.toString());
         if (local) {
             env.put("EMBEDDING_PROVIDER", "local");
             env.put("JOBS_VECTOR_DIR", vectors.toString());
@@ -351,7 +356,11 @@ class DatasetBuildPostgresTest {
     }
 
     private void rejectDamagedPart(String step, boolean delete, Path root, String suffix) throws Exception {
-        String run = failAtCommit(4);
+        rejectDamagedPart(step, delete, root, suffix, 4);
+    }
+
+    private void rejectDamagedPart(String step, boolean delete, Path root, String suffix, int parts) throws Exception {
+        String run = failAtCommit(parts);
         String sha = ledger.queryForObject(
                 "SELECT payload::jsonb->>'partSha' FROM jobs_v1.job_checkpoint WHERE step=? AND part=0", String.class, step);
         Path file = root.resolve(plan + "-" + step + "-0-" + sha + suffix);
@@ -364,7 +373,7 @@ class DatasetBuildPostgresTest {
         }
         assertThrows(PublicErrorException.class, () -> invoke("RESUME", run, "--expected-version=2"));
         assertEquals(0, number("SELECT count(*) FROM jobs_v1.build_output"));
-        assertEquals(4, number("SELECT count(*) FROM jobs_v1.job_checkpoint WHERE fence=1"));
+        assertEquals(parts, number("SELECT count(*) FROM jobs_v1.job_checkpoint WHERE fence=1"));
     }
 
     /** 仅显式开启时加载宿主 BGE。训练源、运行账、分片目录均为测试独占。 */
@@ -442,8 +451,8 @@ class DatasetBuildPostgresTest {
                 "SELECT step FROM jobs_v1.job_step WHERE state='SUCCEEDED' ORDER BY ordinal", String.class));
         // 样本仅有一条正反馈。没有邻居的两个目标也必须留下空行。
         assertEquals(7, number("SELECT rows_count FROM jobs_v1.build_output WHERE part_count=4"));
-        assertEquals(0, verifyCfParts("ITEM_CF", List.of(7L), Map.of()));
-        assertEquals(0, verifyCfParts("USER_CF", List.of(2L), Map.of()));
+        assertEquals(0, verifyRankedParts("ITEM_CF", List.of(7L), Map.of()));
+        assertEquals(0, verifyRankedParts("USER_CF", List.of(2L), Map.of()));
     }
 
     @Test void missingItemCfPartBlocksResume() throws Exception {
@@ -467,13 +476,7 @@ class DatasetBuildPostgresTest {
         assertEquals(100836, data.ratings());
         registerCli("local", Path.of(external).toRealPath(), false);
         invoke("RUN");
-        var items = source.queryForList("""
-                SELECT DISTINCT item_id FROM (
-                    SELECT item_id, row_number() OVER (
-                        PARTITION BY user_id ORDER BY event_seconds DESC, row_no DESC
-                    ) AS pos FROM training_v1.published_rating WHERE rating >= 4
-                ) ranked WHERE pos <= 500 ORDER BY item_id
-                """, Long.class);
+        var items = recentPositiveItems();
         var users = source.queryForList(
                 "SELECT DISTINCT user_id FROM training_v1.published_rating WHERE rating >= 4 ORDER BY user_id", Long.class);
         assertEquals(6191, items.size());
@@ -481,8 +484,8 @@ class DatasetBuildPostgresTest {
         var mapper = new SqlSessionTemplate(SpringSqlSessions.create(database(PG.getJdbcUrl()),
                 "classpath*:mapper/offline/dataset/*.xml")).getMapper(DatasetMapper.class);
         var legacy = DatasetFeaturesJob.aggregate(mapper, data.digest(), data.end(), true, null).indexes();
-        int itemEdges = verifyCfParts("ITEM_CF", items, legacy.itemCf());
-        int userEdges = verifyCfParts("USER_CF", users, legacy.userCf());
+        int itemEdges = verifyRankedParts("ITEM_CF", items, legacy.itemCf());
+        int userEdges = verifyRankedParts("USER_CF", users, legacy.userCf());
         // 两个入口共享邻接表实现。另用独立集合交集公式复算的基准，防止两个入口同时漂移。
         assertEquals(305084, itemEdges);
         assertEquals(30450, userEdges);
@@ -496,9 +499,20 @@ class DatasetBuildPostgresTest {
                 items.size(), users.size(), itemEdges, userEdges, parts, rows);
     }
 
+    private List<Long> recentPositiveItems() {
+        return source.queryForList("""
+                SELECT DISTINCT item_id FROM (
+                    SELECT item_id, row_number() OVER (
+                        PARTITION BY user_id ORDER BY event_seconds DESC, row_no DESC
+                    ) AS pos FROM training_v1.published_rating WHERE rating >= 4
+                ) ranked WHERE pos <= 500 ORDER BY item_id
+                """, Long.class);
+    }
+
     /** 逐片核对所有行和候选分数。原索引省略无邻居目标，新协议要显式保留空行。 */
-    private int verifyCfParts(String step, List<Long> ids, Map<Long, Map<Long, Double>> legacy) throws Exception {
-        var store = new CfPartStore(cf, plan);
+    private int verifyRankedParts(String step, List<Long> ids, Map<Long, Map<Long, Double>> legacy) throws Exception {
+        var indexStore = "SWING".equals(step) ? new IndexPartStore(indexes, plan) : null;
+        var cfStore = indexStore == null ? new CfPartStore(cf, plan) : null;
         var payloads = ledger.queryForList(
                 "SELECT payload FROM jobs_v1.job_checkpoint WHERE step=? ORDER BY part", String.class, step);
         assertEquals(Math.ceilDiv(ids.size(), 128), payloads.size());
@@ -507,7 +521,8 @@ class DatasetBuildPostgresTest {
             var payload = ReleaseAuditPlan.JSON.readTree(payloads.get(part));
             var expected = ids.subList(part * 128, Math.min(ids.size(), (part + 1) * 128));
             assertEquals(expected.size(), payload.path("rows").asInt());
-            var actual = store.read(step, part, payload.path("partSha").asText(), expected);
+            var sha = payload.path("partSha").asText();
+            var actual = indexStore == null ? cfStore.read(step, part, sha, expected) : indexStore.swing(part, sha);
             assertEquals(java.util.Set.copyOf(expected), actual.keySet());
             for (var row : actual.entrySet()) {
                 var scores = new java.util.TreeMap<Long, Double>();
@@ -518,5 +533,114 @@ class DatasetBuildPostgresTest {
         }
         assertEquals(legacy.values().stream().mapToInt(Map::size).sum(), edges);
         return edges;
+    }
+
+    private DatasetPreflightJob.Summary prepareIndexes(String external) throws Exception {
+        var data = load("local", external);
+        var json = ReleaseAuditPlan.JSON.readValue(Files.readAllBytes(directory.resolve(plan + ".json")), ObjectNode.class);
+        writePlan(json.put("schemaVersion", 4).put("pipeline", "INDEX_BUILD"));
+        return data;
+    }
+
+    private IdfJob.IdfSnapshot readIdf() throws Exception {
+        String sha = ledger.queryForObject(
+                "SELECT payload::jsonb->>'partSha' FROM jobs_v1.job_checkpoint WHERE step='IDF' AND part=0", String.class);
+        return new IndexPartStore(indexes, plan).idf(sha);
+    }
+
+    /** 已持久化各文档片，接管者需要从分片恢复统计量，再生成唯一的一份全局词表。 */
+    @Test void resumesIdfFromCommittedDocumentsAndReplaysOneManifest() throws Exception {
+        prepareIndexes(null);
+        invoke("VALIDATE");
+        invoke("REGISTER");
+        ledger.execute("ALTER TABLE jobs_v1.job_checkpoint ADD CONSTRAINT stop_idf CHECK (step <> 'IDF')");
+        assertThrows(PublicErrorException.class, () -> invoke("RUN"));
+        assertEquals(5, number("SELECT count(*) FROM jobs_v1.job_checkpoint WHERE fence=1"));
+        assertEquals(1, number("SELECT count(*) FROM jobs_v1.job_checkpoint WHERE step='IDF_DOC'"));
+        assertEquals(0, number("SELECT count(*) FROM jobs_api_v1.build_outputs"));
+        ledger.execute("ALTER TABLE jobs_v1.job_checkpoint DROP CONSTRAINT stop_idf");
+        var run = ledger.queryForObject("SELECT run_id FROM jobs_v1.job_run WHERE state='FAILED'", UUID.class);
+        invoke("RESUME", "--run-id=" + run, "--expected-version=2");
+        assertEquals(1, number("SELECT count(*) FROM jobs_v1.job_checkpoint WHERE step='IDF' AND fence=2"));
+        assertEquals(List.of("CATALOG_CHECK", "BEHAVIOR_CHECK", "SWING", "HOT", "IDF_DOC", "IDF"),
+                ledger.queryForList("SELECT step FROM jobs_v1.job_step WHERE state='SUCCEEDED' ORDER BY ordinal", String.class));
+        assertEquals(0, verifyRankedParts("SWING", List.of(7L), Map.of()));
+        var idf = readIdf();
+        assertEquals(2, idf.totalDocuments());
+        assertFalse(idf.lexemes().isEmpty());
+        assertEquals(0, number("SELECT count(*) FROM jobs_v1.job_checkpoint WHERE payload ILIKE '%privatetitle%'"));
+        var receipt = ledger.queryForMap("SELECT * FROM jobs_api_v1.build_outputs WHERE target='INDEX_BUILD'");
+        invoke("RUN");
+        assertEquals(receipt, ledger.queryForMap("SELECT * FROM jobs_api_v1.build_outputs"));
+        assertEquals(2, number("SELECT count(*) FROM jobs_v1.job_attempt"));
+        assertEquals(10, number("SELECT rows_count FROM jobs_v1.build_output WHERE part_count=6"));
+    }
+
+    /** 模拟登记后词典输入变化，拒绝在原运行身份下重新计算。 */
+    @Test void changedDictionaryIdentityCannotClaimRun() throws Exception {
+        prepareIndexes(null);
+        invoke("REGISTER");
+        assertEquals(1, ledger.update("UPDATE jobs_v1.plan SET input_digest=? WHERE plan_id=?", "e".repeat(64), plan));
+        assertThrows(PublicErrorException.class, () -> invoke("RUN"));
+        assertEquals(0, number("SELECT count(*) FROM jobs_v1.job_run"));
+        assertEquals(0, number("SELECT count(*) FROM jobs_v1.job_checkpoint"));
+    }
+
+    @Test void missingHotPartBlocksIndexResume() throws Exception {
+        prepareIndexes(null);
+        rejectDamagedPart("HOT", true, indexes, ".idx", 6);
+    }
+
+    @Test void changedIdfDocumentPartBlocksIndexResume() throws Exception {
+        prepareIndexes(null);
+        rejectDamagedPart("IDF_DOC", false, indexes, ".idx", 6);
+    }
+
+    /** 对照旧入口的完整排名、词表和全部得分，另按独立用户交集计算结果核定边数及样本分数。 */
+    @Test
+    @EnabledIfSystemProperty(named = "dataset.index.real", matches = "true")
+    void realIndexesBuildFrozenMovieLens() throws Exception {
+        String external = System.getProperty("dataset.check.path");
+        assertNotNull(external, "请指定完整 MovieLens 目录");
+        var data = prepareIndexes(external);
+        assertEquals(9742, data.movies());
+        assertEquals(100836, data.ratings());
+        registerCli("local", Path.of(external).toRealPath(), false);
+        invoke("RUN");
+        var mapper = new SqlSessionTemplate(SpringSqlSessions.create(database(PG.getJdbcUrl()),
+                "classpath*:mapper/offline/dataset/*.xml")).getMapper(DatasetMapper.class);
+        var legacy = DatasetFeaturesJob.aggregate(mapper, data.digest(), data.end(), true, null);
+        var items = recentPositiveItems();
+        assertEquals(6191, items.size());
+        var swing = legacy.indexes().swing();
+        int edges = verifyRankedParts("SWING", items, swing);
+        assertEquals(3629, swing.size());
+        assertEquals(161159, edges);
+        assertEquals(301.91542718093484, swing.get(1L).get(318L), 1e-10);
+        var hot = legacy.hot().entrySet().stream().sorted(Map.Entry.<Long, Double>comparingByValue().reversed()
+                        .thenComparing(Map.Entry.comparingByKey()))
+                .map(e -> new DatasetCfParts.Score(e.getKey(), e.getValue())).toList();
+        assertEquals(6298, hot.size());
+        assertEquals(211806.5, hot.stream().mapToDouble(DatasetCfParts.Score::score).sum());
+        var store = new IndexPartStore(indexes, plan);
+        var hashes = ledger.queryForList(
+                "SELECT payload::jsonb->>'partSha' FROM jobs_v1.job_checkpoint WHERE step='HOT' ORDER BY part", String.class);
+        assertEquals(Math.ceilDiv(hot.size(), 128), hashes.size());
+        for (int part = 0; part < hashes.size(); part++) {
+            assertEquals(hot.subList(part * 128, Math.min(hot.size(), (part + 1) * 128)), store.hot(part, hashes.get(part)));
+        }
+        var idf = readIdf();
+        assertEquals(data.movies(), idf.totalDocuments());
+        assertEquals(legacy.indexes().idf(), idf);
+        int docs = number("SELECT count(*) FROM jobs_v1.job_checkpoint WHERE step='IDF_DOC'");
+        assertEquals(Math.ceilDiv(data.movies(), 512), docs);
+        assertEquals(data.movies(), number(
+                "SELECT sum((payload::jsonb->>'rows')::int) FROM jobs_v1.job_checkpoint WHERE step='IDF_DOC'"));
+        int rows = number("SELECT rows_count FROM jobs_api_v1.build_outputs WHERE target='INDEX_BUILD'");
+        int parts = number("SELECT part_count FROM jobs_v1.build_output");
+        assertEquals(data.movies() + data.ratings() + items.size() + hot.size() + data.movies() + 1, rows);
+        assertEquals(26 + Math.ceilDiv(items.size(), 128) + hashes.size() + docs + 1, parts);
+        System.out.printf("INDEX_BUILD items=%d swingEdges=%d hot=%d docs=%d lexemes=%d terms=%d parts=%d rows=%d%n",
+                items.size(), edges, hot.size(), idf.totalDocuments(), idf.lexemes().size(), idf.rawTerms().size(), parts, rows);
     }
 }
