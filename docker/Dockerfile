@@ -21,7 +21,8 @@ ENTRYPOINT ["sh", "-c", "exec java $JAVA_OPTS -jar /app/app.jar"]
 
 # 受控发布和隔离验证从已验收 JAR 构建，使用与正常构建完全相同的非 root 运行层。
 FROM runtime AS prebuilt
-COPY app.jar /app/app.jar
+# 预构建工件可能来自 umask 077 的发布目录。只允许 root 和运行组读取，运行用户不能改写。
+COPY --chown=root:appuser --chmod=0440 app.jar /app/app.jar
 
 # ---------- 构建阶段 ----------
 FROM maven:3.9-eclipse-temurin-21 AS build
@@ -59,4 +60,4 @@ RUN mvn -B -q -pl ${MODULE} -am -DskipTests package \
     && cp ${MODULE}/target/${MODULE}-*.jar /build/app.jar
 
 FROM runtime AS application
-COPY --from=build /build/app.jar /app/app.jar
+COPY --from=build --chown=root:appuser --chmod=0440 /build/app.jar /app/app.jar
