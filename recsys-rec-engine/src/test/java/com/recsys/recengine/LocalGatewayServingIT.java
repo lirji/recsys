@@ -36,6 +36,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** 从项目原始评分构建固定特征代，经独立网关验证自然推荐交付。只允许写本用例的容器。 */
 @Testcontainers
+@org.springframework.test.annotation.DirtiesContext
 @SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT, properties={
         "server.address=127.0.0.1", "management.tracing.enabled=false",
         "spring.cloud.nacos.config.enabled=false", "spring.cloud.nacos.discovery.enabled=false",
@@ -182,10 +183,15 @@ class LocalGatewayServingIT {
         });
         // 只有实际返回候选才视为模型参与；单凭装载成功或落入实验桶不足以证明执行。
         for (String channel : List.of("TWO_TOWER", "MULTI_INTEREST", "TIGER", "GRAPH")) {
-            double returned = metrics.find("recsys.recall.channel").tags("channel", channel, "outcome", "results")
-                    .counters().stream().mapToDouble(io.micrometer.core.instrument.Counter::count).sum();
-            System.out.printf("GATEWAY channel=%s nonempty=%.0f requests=3%n", channel, returned);
-            assertTrue(returned > 0, channel);
+            var outcomes = new java.util.TreeMap<String, Long>();
+            for (var counter : metrics.find("recsys.recall.channel").tag("channel",channel).counters()) {
+                if (counter.count() > 0) {
+                    outcomes.merge(counter.getId().getTag("outcome"), (long) counter.count(), Long::sum);
+                }
+            }
+            System.out.printf("GATEWAY channel=%s outcomes=%s requests=3%n", channel, outcomes);
+            assertEquals(3L, outcomes.values().stream().mapToLong(Long::longValue).sum(), channel);
+            assertTrue(outcomes.getOrDefault("results",0L) > 0, channel);
         }
         assertEquals(9, ids.size());
         assertEquals(9, jdbc.queryForObject("SELECT count(*) FROM user_behavior WHERE action='IMPRESSION'",Integer.class));
