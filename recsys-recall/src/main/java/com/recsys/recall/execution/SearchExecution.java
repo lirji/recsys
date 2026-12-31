@@ -67,7 +67,9 @@ public final class SearchExecution implements AutoCloseable {
                 Thread.currentThread().interrupt();
                 return finish(Status.INTERRUPTED,null);
             } catch(ExecutionException failure) {
-                return finish(failure.getCause() instanceof TimeoutException?Status.TIMEOUT:Status.FAILED,null);
+                // 先等其他路时，超时任务可能已异常结束。以任务完成时刻为准，避免读取顺序改变降级归因。
+                boolean timedOut=task.completedAt()>task.deadline || failure.getCause() instanceof TimeoutException;
+                return finish(timedOut?Status.TIMEOUT:Status.FAILED,null);
             } catch(TimeoutException failure) {
                 return finish(Status.TIMEOUT,null);
             } catch(CancellationException cancelled) {

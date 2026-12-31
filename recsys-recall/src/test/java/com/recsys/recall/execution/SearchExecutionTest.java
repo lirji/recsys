@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 import java.util.concurrent.*;
 import static com.recsys.recall.execution.SearchExecution.*;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.awaitility.Awaitility.await;
 
 class SearchExecutionTest {
     private static long later() { return System.nanoTime()+TimeUnit.SECONDS.toNanos(5); }
@@ -32,6 +33,26 @@ class SearchExecutionTest {
                 assertEquals(Status.OFF,pool.submit(Route.VISUAL,later(),null).await().status());
                 assertEquals(Status.FAILED,pool.submit(Route.SUGGEST,later(),()->{throw new IllegalStateException();}).await().status());
             } finally { release.countDown(); }
+        } finally { meters.close(); }
+    }
+
+    @Test void observingExceptionsAfterDeadlineRetainsTheActualCompletionStatus() {
+        var meters=new SimpleMeterRegistry();
+        try(var pool=new SearchExecution(meters)) {
+            long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(1);
+            var early=pool.submit(Route.LEXICAL,deadline,()->{throw new IllegalStateException();});
+            var late=pool.submit(Route.SEMANTIC,deadline,()->{
+                TimeUnit.NANOSECONDS.sleep(deadline-System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(10));
+                throw new IllegalStateException();
+            });
+            // 两个 Future 均已退出才读取，复现先等待其他检索路的情况。
+            await().atMost(5,TimeUnit.SECONDS).until(()->meters.get("recsys.executor.run.duration")
+                    .tag("pool","search-semantic").timer().count()==1);
+            assertEquals(Status.FAILED,early.await().status());
+            assertEquals(Status.TIMEOUT,late.await().status());
+            assertFalse(late.await().usable());
+            assertEquals(1,meters.get("recsys.search.attempt").tags("route","SEMANTIC","outcome","TIMEOUT")
+                    .counter().count());
         } finally { meters.close(); }
     }
 

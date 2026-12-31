@@ -18,7 +18,10 @@ public final class SuggestionService {
         if(key.isBlank()) return List.of();
         List<Phrase> selected;
         if(correct) {
-            selected=SearchRelevanceScorer.rank(prefix,eligible,50,true).stream().map(SearchRelevanceScorer.Hit::phrase).toList();
+            // 同名物品可能占满前几十位。先在已限制的候选集内排序，按展示词去重后再截断。
+            if(eligible.isEmpty()) return List.of();
+            selected=SearchRelevanceScorer.rank(prefix,eligible,eligible.size(),true).stream()
+                    .map(SearchRelevanceScorer.Hit::phrase).toList();
         } else {
             selected=eligible.stream().filter(p->p.suggest() && p.norm().startsWith(key))
                     .sorted(Comparator.comparing((Phrase p)->!p.norm().equals(key))

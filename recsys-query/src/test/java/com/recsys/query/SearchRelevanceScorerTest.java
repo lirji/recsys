@@ -31,6 +31,18 @@ class SearchRelevanceScorerTest {
         assertTrue(TitleTerms.indexGrams("𠀀长夜之城").contains("𠀀"));
     }
 
+    @Test void duplicateTitlesCannotCrowdOutDistinctCorrections() {
+        var words=new ArrayList<Phrase>();
+        for(long id=1;id<=60;id++) words.add(row(id,"title","月光岛",true));
+        words.add(row(61,"title","月桂岛",false));
+        words.add(row(62,"title","月影岛",true));
+        words.add(row(63,"title","月亮岛",true));
+        assertEquals(List.of(new SuggestionService.Suggestion("月光岛","correction"),
+                        new SuggestionService.Suggestion("月影岛","correction")),
+                SuggestionService.suggest("月广岛","zh",2,words,true));
+        assertTrue(SuggestionService.suggest("月广岛","zh",2,List.of(),true).isEmpty());
+    }
+
     @Test void spellingNeedsConfirmationAndSuggestionsArePublicOnly() {
         var primary=row(7,"title","月光岛",true);
         var hidden=row(8,"title","月光亭",false);
