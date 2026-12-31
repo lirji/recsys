@@ -1,6 +1,7 @@
 package com.recsys.offline;
 
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.xxl.job.core.context.XxlJobContext;
 import com.recsys.common.embedding.VectorRevision;
 import com.recsys.embedding.EmbeddingProperties;
 import com.recsys.embedding.LocalBgeEmbeddingClient;
@@ -45,6 +46,7 @@ class DatasetBuildPostgresTest {
     private JdbcTemplate source;
     private JdbcTemplate ledger;
     private DatasetBuildJob job;
+    private MockEnvironment environment;
     private String plan;
     private Path vectors;
     private Path cf;
@@ -104,7 +106,7 @@ class DatasetBuildPostgresTest {
         cf = Files.createDirectory(directory.resolve("cf")).toRealPath();
         indexes = Files.createDirectory(directory.resolve("indexes")).toRealPath();
         samples = Files.createDirectory(directory.resolve("samples")).toRealPath();
-        job = new DatasetBuildJob(new MockEnvironment()
+        environment = new MockEnvironment()
                 .withProperty("JOBS_SAMPLE_DIR", samples.toString())
                 .withProperty("JOBS_INDEX_DIR", indexes.toString())
                 .withProperty("JOBS_CF_DIR", cf.toString())
@@ -114,7 +116,8 @@ class DatasetBuildPostgresTest {
                 .withProperty("JOBS_DB_USER", PG.getUsername()).withProperty("JOBS_DB_PASSWORD", PG.getPassword())
                 .withProperty("DATASET_JDBC_URL", PG.getJdbcUrl()).withProperty("DATASET_DB_USER", PG.getUsername())
                 .withProperty("DATASET_DB_PASSWORD", PG.getPassword())
-                .withProperty("recsys.offline.movielens-path", input.toString()));
+                .withProperty("recsys.offline.movielens-path", input.toString());
+        job = new DatasetBuildJob(environment);
         return summary;
     }
 
@@ -174,10 +177,16 @@ class DatasetBuildPostgresTest {
     private static final String LOCAL_VERSION = "d85e8601e92e3d6dbe83922b4f79dde1f89f31bad98488d440cec2e6690218ff";
 
     private void registerCli(String scope, Path input, boolean local) throws Exception {
+        standalone(scope, input, local, "REGISTER");
+        assertEquals(plan, ledger.queryForObject("SELECT plan_id FROM jobs_v1.plan", String.class));
+        assertEquals(0, number("SELECT count(*) FROM jobs_v1.job_run"));
+    }
+
+    private void standalone(String scope, Path input, boolean local, String action) throws Exception {
         var cli = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
                 "-XX:ActiveProcessorCount=2", "-cp", System.getProperty("surefire.test.class.path",
                 System.getProperty("java.class.path")), OfflineApplication.class.getName(),
-                "--job=dataset-build", "--action=REGISTER", "--plan-sha256=" + plan);
+                "--job=dataset-build", "--action=" + action, "--plan-sha256=" + plan);
         var env = cli.environment();
         env.clear();
         env.put("JOBS_SCOPE", scope);
@@ -199,10 +208,8 @@ class DatasetBuildPostgresTest {
         var process = cli.directory(directory.toFile()).redirectErrorStream(true)
                 .redirectOutput(directory.resolve("cli.log").toFile()).start();
         try {
-            assertTrue(process.waitFor(60, java.util.concurrent.TimeUnit.SECONDS));
+            assertTrue(process.waitFor(180, java.util.concurrent.TimeUnit.SECONDS));
             assertEquals(0, process.exitValue());
-            assertEquals(plan, ledger.queryForObject("SELECT plan_id FROM jobs_v1.plan", String.class));
-            assertEquals(0, number("SELECT count(*) FROM jobs_v1.job_run"));
         } finally {
             if (process.isAlive()) process.destroyForcibly();
         }
@@ -1014,5 +1021,141 @@ class DatasetBuildPostgresTest {
         invoke("RUN");
         verifyMetrics(9742, 609, 610, 6298, 29, 110581);
         System.out.println("QUALITY_CHECK items=9742/9742 users=609/610 hot=6298/6298 parts=29 rows=110581");
+    }
+
+    private void pipeline(String preset, String... ids) throws Exception {
+        var json = ReleaseAuditPlan.JSON.createObjectNode().put("schemaVersion", 1).put("preset", preset);
+        var plans = json.putArray("plans");
+        for (String id : ids) plans.add(id);
+        writePlan(json);
+    }
+
+    private ObjectNode document(String id) throws Exception {
+        return ReleaseAuditPlan.JSON.readValue(Files.readAllBytes(directory.resolve(id + ".json")), ObjectNode.class);
+    }
+
+    @Test void pipelinePresetsShareVerifiedRuns() throws Exception {
+        var client = smallVectorPlan();
+        String vector = plan;
+        var json = document(vector);
+        json.remove("vectorVersion");
+        writePlan(json.put("schemaVersion", 1).put("pipeline", "DATASET_CHECK"));
+        String check = plan;
+        writePlan(json.put("schemaVersion", 3).put("pipeline", "CF_BUILD"));
+        String cfPlan = plan;
+        writePlan(json.put("schemaVersion", 4).put("pipeline", "INDEX_BUILD"));
+        String index = plan;
+        writePlan(json.deepCopy().put("schemaVersion", 5).put("pipeline", "SAMPLE_BUILD").put("dimensions", 8));
+        String sample = plan;
+        writePlan(json.put("schemaVersion", 6).put("pipeline", "QUALITY_CHECK")
+                .put("vectorPlan", vector).put("indexPlan", index));
+        String quality = plan;
+        writePlan(json.put("vectorPlan", index));
+        pipeline("full", check, vector, cfPlan, index, sample, plan);
+        assertThrows(PublicErrorException.class, () -> invoke("PIPELINE_REGISTER_RUN"));
+        assertEquals(0, number("SELECT count(*) FROM jobs_v1.plan"));
+        pipeline("full", check, vector, cfPlan, index, sample, quality);
+        invoke("PIPELINE_CHECK");
+        assertEquals(0, number("SELECT count(*) FROM jobs_v1.plan"));
+        invoke("PIPELINE_REGISTER_RUN");
+        clearInvocations(client);
+        pipeline("recall", check, vector, cfPlan, index);
+        invoke("PIPELINE_REGISTER_RUN");
+        pipeline("quality", check, vector, index, quality);
+        invoke("PIPELINE_REGISTER_RUN");
+        verify(client, never()).embedText(anyString());
+        assertEquals(6, number("SELECT count(*) FROM jobs_v1.job_attempt"));
+        assertEquals(6, number("SELECT count(*) FROM jobs_v1.build_output"));
+        Files.delete(upstreamFile("ITEM_VECTOR", vectors, ".vec"));
+        assertThrows(PublicErrorException.class, () -> invoke("PIPELINE_REGISTER_RUN"));
+    }
+
+    @Test void pipelineRejectsDriftBeforeWrites() throws Exception {
+        load("local", null);
+        String check = plan;
+        var json = document(check);
+        writePlan(json.put("schemaVersion", 5).put("pipeline", "SAMPLE_BUILD").put("dimensions", 8)
+                .put("businessWindow", 2100));
+        pipeline("ranking", check, plan);
+        assertThrows(PublicErrorException.class, () -> invoke("PIPELINE_REGISTER_RUN"));
+        pipeline("ranking", check, check);
+        assertThrows(PublicErrorException.class, () -> invoke("PIPELINE_REGISTER_RUN"));
+        assertEquals(0, number("SELECT count(*) FROM jobs_v1.plan"));
+    }
+
+    @Test void pipelineStopsBeforeSamplesOnFailure() throws Exception {
+        load("local", null);
+        String check = plan;
+        writePlan(document(check).put("schemaVersion", 5).put("pipeline", "SAMPLE_BUILD").put("dimensions", 8));
+        pipeline("ranking", check, plan);
+        ledger.execute("ALTER TABLE jobs_v1.build_output ADD CONSTRAINT stop_first CHECK (target <> 'DATASET_CHECK')");
+        assertThrows(PublicErrorException.class, () -> invoke("PIPELINE_REGISTER_RUN"));
+        assertThrows(PublicErrorException.class, () -> invoke("PIPELINE_REGISTER_RUN"));
+        assertEquals(1, number("SELECT count(*) FROM jobs_v1.job_attempt WHERE state='FAILED'"));
+        assertEquals(1, number("SELECT count(*) FROM jobs_v1.plan"));
+    }
+
+    @Test void pipelineRankingCli() throws Exception {
+        String external = System.getProperty("dataset.pipeline.path");
+        load("local", external);
+        String check = plan;
+        writePlan(document(check).put("schemaVersion", 5).put("pipeline", "SAMPLE_BUILD").put("dimensions", 8));
+        pipeline("ranking", check, plan);
+        standalone("local", external == null ? directory.resolve("input") : Path.of(external), false, "PIPELINE_REGISTER_RUN");
+        invoke("PIPELINE_REGISTER_RUN");
+        assertEquals(2, number("SELECT count(*) FROM jobs_v1.job_attempt"));
+        assertEquals(2, number("SELECT count(*) FROM jobs_v1.build_output"));
+        if (external != null) {
+            assertEquals(176, number("SELECT part_count FROM jobs_v1.build_output WHERE target='SAMPLE_BUILD'"));
+            assertEquals(659662, number("SELECT rows_count FROM jobs_v1.build_output WHERE target='SAMPLE_BUILD'"));
+        }
+    }
+
+    @Test void pipelineHandlerDisabledByDefault() {
+        try (var context = new AnnotationConfigApplicationContext()) {
+            context.setEnvironment(new MockEnvironment());
+            context.register(DatasetPipelineHandler.class);
+            context.refresh();
+            assertTrue(context.getBeansOfType(DatasetPipelineHandler.class).isEmpty());
+            assertTrue(context.getBeansOfType(DatasetBuildJob.class).isEmpty());
+        }
+    }
+
+    private int dispatch(DatasetPipelineHandler handler, String pin, int total) {
+        var ctx = new XxlJobContext(1, pin, 12, 0, "", 0, total);
+        XxlJobContext.setXxlJobContext(ctx);
+        try {
+            handler.execute();
+            return ctx.getHandleCode();
+        } finally {
+            XxlJobContext.setXxlJobContext(null);
+        }
+    }
+
+    @Test void pipelineWorkerRequiresPinnedRegisteredPlans() throws Exception {
+        load("local", null);
+        String check = plan;
+        invoke("REGISTER");
+        writePlan(document(check).put("schemaVersion", 5).put("pipeline", "SAMPLE_BUILD").put("dimensions", 8));
+        String sample = plan;
+        pipeline("ranking", check, sample);
+        String pin = plan;
+        try (var context = new AnnotationConfigApplicationContext()) {
+            environment.setProperty("JOBS_PIPELINE_SHA256", pin);
+            context.setEnvironment(environment);
+            context.register(DatasetPipelineHandler.class);
+            context.refresh();
+            var handler = context.getBean(DatasetPipelineHandler.class);
+            assertEquals(XxlJobContext.HANDLE_CODE_FAIL, dispatch(handler, pin, 1));
+            assertEquals(1, number("SELECT count(*) FROM jobs_v1.plan"));
+            plan = sample;
+            invoke("REGISTER");
+            assertEquals(XxlJobContext.HANDLE_CODE_FAIL, dispatch(handler, check, 1));
+            assertEquals(XxlJobContext.HANDLE_CODE_FAIL, dispatch(handler, pin, 2));
+            assertEquals(0, number("SELECT count(*) FROM jobs_v1.job_run"));
+            assertEquals(XxlJobContext.HANDLE_CODE_SUCCESS, dispatch(handler, pin, 1));
+            assertEquals(XxlJobContext.HANDLE_CODE_SUCCESS, dispatch(handler, pin, 1));
+            assertEquals(2, number("SELECT count(*) FROM jobs_v1.job_attempt WHERE trigger_ref='xxl/1/12'"));
+        }
     }
 }

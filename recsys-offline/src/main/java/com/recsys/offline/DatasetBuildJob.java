@@ -38,7 +38,7 @@ public final class DatasetBuildJob implements OfflineJob {
     @Override public void run(ApplicationArguments args) throws Exception {
         require(args.getNonOptionArgs().isEmpty() && OPTIONS.containsAll(args.getOptionNames()));
         String action = JobArguments.text(args, "action", "VALIDATE");
-        require(Set.of("VALIDATE", "REGISTER", "RUN", "RESUME", "CANCEL", "EXPORT").contains(action));
+        require(Set.of("VALIDATE", "REGISTER", "RUN", "RESUME", "CANCEL", "EXPORT", "PIPELINE_CHECK", "PIPELINE_REGISTER_RUN").contains(action));
         boolean control = action.equals("RESUME") || action.equals("CANCEL");
         require(control == args.containsOption("expected-version") && control == args.containsOption("run-id"));
         long version = JobArguments.longInteger(args, "expected-version", 0);
@@ -46,6 +46,15 @@ public final class DatasetBuildJob implements OfflineJob {
         String id = JobArguments.text(args, "plan-sha256", "");
         var directory = Path.of(env.getProperty("JOBS_PLAN_DIR", ""));
         require(directory.normalize().equals(directory));
+        if (action.startsWith("PIPELINE_")) {
+            var pipeline = DatasetPipeline.read(directory, id, env.getProperty("JOBS_SCOPE", ""));
+            if (action.equals("PIPELINE_REGISTER_RUN")) {
+                pipeline.run(id, this, database(), true, "cli");
+            }
+            LoggerFactory.getLogger(DatasetBuildJob.class).info("冻结管线完成 action={} preset={} pipeline={}",
+                    action, pipeline.preset(), id);
+            return;
+        }
         var plan = DatasetBuildPlan.read(directory, id, env.getProperty("JOBS_SCOPE", ""));
         require(!action.equals("EXPORT") || plan.samples());
         var log = LoggerFactory.getLogger(DatasetBuildJob.class);
@@ -54,8 +63,7 @@ public final class DatasetBuildJob implements OfflineJob {
             log.info("冻结数据核验计划预检通过 plan={}", id);
             return;
         }
-        var db = JobDatabase.connect(env.getProperty("JOBS_JDBC_URL"), env.getProperty("JOBS_DB_USER"),
-                env.getProperty("JOBS_DB_PASSWORD"));
+        var db = database();
         if (action.equals("VALIDATE")) {
             JobRunService.validate(work(plan, id, db).steps());
             log.info("质量计划预检通过 plan={}", id);
@@ -100,8 +108,22 @@ public final class DatasetBuildJob implements OfflineJob {
         log.info("冻结数据核验 plan={} run={} state={} version={}", id, result.runId(), result.state(), result.version());
     }
 
+    private JobDatabase database() throws Exception {
+        return JobDatabase.connect(env.getProperty("JOBS_JDBC_URL"), env.getProperty("JOBS_DB_USER"),
+                env.getProperty("JOBS_DB_PASSWORD"));
+    }
+
+    /** 调度中心只能提交与本机授权一致的固定摘要，且不享有登记权。 */
+    void scheduled(String id, String trigger) throws Exception {
+        require(id != null && id.matches("[0-9a-f]{64}") && id.equals(env.getProperty("JOBS_PIPELINE_SHA256")));
+        var directory = Path.of(env.getProperty("JOBS_PLAN_DIR", ""));
+        require(directory.normalize().equals(directory));
+        var pipeline = DatasetPipeline.read(directory, id, env.getProperty("JOBS_SCOPE", ""));
+        pipeline.run(id, this, database(), false, trigger);
+    }
+
     /** 训练连接与运行账独立，强制 JDBC 只读，并限定单次查询的网络等待时间。 */
-    private DatasetBuildWork work(DatasetBuildPlan plan, String id, JobDatabase db) throws Exception {
+    DatasetBuildWork work(DatasetBuildPlan plan, String id, JobDatabase db) throws Exception {
         var output = db == null ? null : db.sql.getMapper(DatasetBuildMapper.class);
         String url = env.getProperty("DATASET_JDBC_URL", "");
         String user = env.getProperty("DATASET_DB_USER", "");

@@ -2,6 +2,7 @@ package com.recsys.offline;
 
 import com.xxl.job.core.executor.impl.XxlJobSpringExecutor;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
 import org.springframework.context.event.ContextClosedEvent;
 import org.springframework.context.ApplicationListener;
 import org.springframework.core.env.Environment;
@@ -13,6 +14,7 @@ import java.util.concurrent.CountDownLatch;
 import static com.recsys.offline.ReleaseAuditPlan.require;
 
 /** 只在独立 worker 上下文显式加载，不参与通常的包扫描。 */
+@Import(DatasetPipelineHandler.class)
 public final class OfflineWorker implements ApplicationListener<ContextClosedEvent> {
     private final CountDownLatch shutdown = new CountDownLatch(1);
 
