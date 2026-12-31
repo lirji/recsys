@@ -34,10 +34,14 @@ public final class SearchRelevanceScorer {
         if(limit<1 || limit>512 || phrases.size()>1024) throw new IllegalArgumentException("查询候选超限");
         String q=TitleTerms.normalize(query);
         if(q.isBlank()) return List.of();
+        // 年份是版本限制。先剥离再分词，否则同年标题只靠四位数字就能超过片段覆盖阈值。
+        var suffix=YEAR.matcher(q);
+        String year=suffix.find()?suffix.group():null;
+        if(year!=null) q=q.substring(0,suffix.start());
         var terms=TitleTerms.grams(q);
         Map<Long,Hit> best=new HashMap<>();
         for(var row:phrases) {
-            Hit hit=match(q,terms,row);
+            Hit hit=match(q,year,terms,row);
             if(hit!=null && hit.correction==corrections && (!corrections || row.suggest)) {
                 best.merge(row.itemId,hit,(a,b)->ORDER.compare(a,b)<=0?a:b);
             }
@@ -45,7 +49,7 @@ public final class SearchRelevanceScorer {
         return best.values().stream().sorted(ORDER).limit(limit).toList();
     }
 
-    private static Hit match(String q,List<String> terms,Phrase row) {
+    private static Hit match(String q,String year,List<String> terms,Phrase row) {
         double priority=switch(row.kind) {
             case "title" -> 1d;
             case "translation" -> .98;
@@ -55,14 +59,15 @@ public final class SearchRelevanceScorer {
             default -> throw new IllegalArgumentException("未知词条类型");
         };
         var key=row.norm;
-        if(q.equals(key)) return new Hit(row,priority,false);
-        var year=YEAR.matcher(q);
         var titleYear=YEAR.matcher(key);
-        if(year.find()) {
-            if(!titleYear.find() || !year.group().equals(titleYear.group())) return null;
+        if(year!=null) {
+            // 同一词条必须明确含有指定年份，前缀、短词限制和编辑距离只比较片名部分。
+            if(!titleYear.find() || !year.equals(titleYear.group())) return null;
+            key=key.substring(0,titleYear.start());
         } else if(titleYear.find() && key.substring(0,titleYear.start()).equals(q)) {
             return new Hit(row,priority*.965,false);
         }
+        if(q.equals(key)) return new Hit(row,priority,false);
         int n=q.codePointCount(0,q.length());
         if(n<2) return null;
         int length=key.codePointCount(0,key.length());

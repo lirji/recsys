@@ -70,6 +70,17 @@ class SearchPipelineTest {
         assertThatThrownBy(()->p.search("海上灯塔 (2001)",5,VERSION,personal,null)).isInstanceOf(PublicHttpException.class);
     }
 
+    @Test void matchingYearAloneCannotAdmitAnUnrelatedSemanticCandidate() {
+        var words=List.of(
+                new TitleDictionary.Match(1,"海上灯塔1","人文","zh","translation","海上灯塔2001","海上灯塔 (2001)",1,true),
+                new TitleDictionary.Match(2,"海上灯塔2","人文","zh","translation","月2001","月 (2001)",1,true));
+        when(dictionary.candidates(anyString(),anyString(),eq(false),anyInt()))
+                .thenReturn(new TitleDictionary.Result(1,SHA,words));
+        var result=pipeline((q,k)->List.of(1L,2L),null).search("月（２００１）",5,VERSION,personal,null);
+        assertThat(result.result().response().items()).extracting("itemId").containsExactly(2L);
+        assertThat(result.ranks().get(2L).semanticRank()).isEqualTo(2);
+    }
+
     @Test void timeoutFallsBackToFusionAndEmptyIsDifferentFromUnavailable() {
         var p=pipeline((q,k)->{throw new IllegalStateException();},(q,t)->{Thread.sleep(3000);return List.of();});
         var d=p.search("海上",5,VERSION,personal,null);

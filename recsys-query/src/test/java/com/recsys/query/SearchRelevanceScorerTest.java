@@ -31,6 +31,25 @@ class SearchRelevanceScorerTest {
         assertTrue(TitleTerms.indexGrams("𠀀长夜之城").contains("𠀀"));
     }
 
+    @Test void sharedYearCannotSupplyTheTitleMatch() {
+        var unrelated=row(1,"title","海上灯塔 (2001)",true);
+        var exact=row(2,"translation","月 (2001)",true);
+        assertEquals(List.of(2L),ids("月（２００１）",unrelated,exact,row(3,"title","月 (2002)",true)));
+        // 年份不能把单字、纯数字变成允许纠错的长查询。
+        assertTrue(SuggestionService.suggest("月 (2001)","zh",2,List.of(row(4,"title","星 (2001)",true)),true).isEmpty());
+        assertTrue(SuggestionService.suggest("123 (2001)","zh",2,List.of(row(5,"title","124 (2001)",true)),true).isEmpty());
+    }
+
+    @Test void yearConstrainedPrefixAndCorrectionUseTheTitleOnly() {
+        var correct=row(1,"title","月光岛 (2001)",true);
+        var other=row(2,"title","月光岛 (2002)",true);
+        var missing=row(3,"title","月光岛",true);
+        assertEquals(List.of(1L),ids("月光 (2001)",correct,other,missing));
+        assertTrue(ids("月广岛 (2001)",correct,other,missing).isEmpty());
+        assertEquals(List.of(new SuggestionService.Suggestion("月光岛 (2001)","correction")),
+                SuggestionService.suggest("月广岛 (2001)","zh",2,List.of(correct,other,missing),true));
+    }
+
     @Test void duplicateTitlesCannotCrowdOutDistinctCorrections() {
         var words=new ArrayList<Phrase>();
         for(long id=1;id<=60;id++) words.add(row(id,"title","月光岛",true));
