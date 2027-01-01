@@ -24,12 +24,13 @@ import java.util.concurrent.*;
 import static com.recsys.adserving.grpc.PilotTradeLoopbackPostgresTest.*;
 
 /** 18 仅在投放所有者装配写入口。远程模式客户端使用真实签名 RPC，进程内模式不启动远端服务。 */
-public final class Batch2TradeHost {
+public class Batch2TradeHost {
     final List<AnnotationConfigApplicationContext> contexts=new ArrayList<>();
     String tag;
     PilotDelivery.Owner delivery;
     PilotConversions.Inbox inbox;
-    DriverManagerDataSource ds;
+    javax.sql.DataSource ds;
+    boolean trials;
     String database;
     CampaignBook.Charge charge;
     boolean remote;
@@ -65,6 +66,7 @@ public final class Batch2TradeHost {
         props.put("recsys.ad.pilot.enabled",Boolean.toString(enabled));
         props.put("recsys.ad.pilot.catalog-source",SOURCE.toString());
         for(String key:List.of("campaigns","finance","delivery","conversions","worker")) props.put("recsys.ad.pilot."+key,"true");
+        props.put("recsys.ad.pilot.trials",Boolean.toString(trials));
         app.getEnvironment().getPropertySources().addFirst(new MapPropertySource("isolated",props));
         if (enabled && name.equals(remote?"recsys-ad-serving":"recsys-rec-engine")) {
             app.getBeanFactory().registerSingleton("adDbDataSource",ds);
@@ -96,6 +98,12 @@ public final class Batch2TradeHost {
         var root=new DriverManagerDataSource(DB.getJdbcUrl(),DB.getUsername(),DB.getPassword());
         new JdbcTemplate(root).execute("CREATE DATABASE "+database);
         ds=new DriverManagerDataSource(DB.getJdbcUrl().replace("/"+DB.getDatabaseName(),"/"+database),DB.getUsername(),DB.getPassword());
+        if(trials) {
+            var pool=new com.zaxxer.hikari.HikariDataSource();
+            pool.setDataSource(ds);
+            pool.setMaximumPoolSize(12);
+            ds=pool;
+        }
         jdbc=new JdbcTemplate(ds);
         for(String file:List.of("finance/V001__journal.sql","ad-pilot/V001__campaign.sql","ad-trial/V001__assignment.sql",
              "ad-pilot/V002__qualification.sql","ad-pilot/V003__conversion.sql")) jdbc.execute((String)fixture("script",file));
@@ -158,6 +166,7 @@ public final class Batch2TradeHost {
         if(remote) new PilotTradeLoopbackPostgresTest().stop();
         for (var app:contexts.reversed()) app.close();
         contexts.clear();
+        if(ds instanceof com.zaxxer.hikari.HikariDataSource pool) pool.close();
     }
 
     Map<String,Object> snapshot() {
