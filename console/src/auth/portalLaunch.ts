@@ -16,7 +16,7 @@ export function sanitizeInternalPath(raw: unknown): string | null {
   const path = raw.split(/[?#]/)[0];
   if (
     !/^\/(?:[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*)?$/.test(path) ||
-    !/^\/(?:overview|recommend|search|search-ads|feed|query|recall-lab|strategy-lab|user-interests|user360|experiment|bucket-board|observability|alerts|diagnosis|ops(?:\/runs\/[\w-]+)?|(?:features|models)(?:\/[\w-]+\/versions\/[\w-]+)?|reports(?:\/[\w-]+)?|me\/(?:feed|preferences|search)|advertiser(?:\/ad\/[1-9]\d*|\/[1-9]\d*(?:\/(?:ads|report|simulation|conversions|finance|campaigns(?:\/[\w-]+(?:\/groups\/[\w-]+)?)?))?)?)?$/.test(
+    !/^\/(?:dashboard|events|audit|users|items(?:\/[1-9]\d*)?|overview|recommend|search|search-ads|feed|query|recall-lab|strategy-lab|user-interests|user360|experiment|bucket-board|observability|alerts|diagnosis|ops(?:\/runs\/[\w-]+)?|(?:features|models)(?:\/[\w-]+\/versions\/[\w-]+)?|reports(?:\/[\w-]+)?|me\/(?:feed|preferences|search)|advertiser(?:\/ad\/[1-9]\d*|\/[1-9]\d*(?:\/(?:ads|report|simulation|conversions|finance|campaigns(?:\/[\w-]+(?:\/groups\/[\w-]+)?)?))?)?)?$/.test(
       path,
     )
   )
@@ -49,6 +49,13 @@ export function sanitizeInternalPath(raw: unknown): string | null {
       !Array.from(value).some((c) => c.charCodeAt(0) < 32)
     )
       safe.set(key, value);
+  }
+  if (['/events', '/user360'].includes(path) || path.startsWith('/items/')) {
+    for (const key of ['date', 'batch', 'itemId']) {
+      const value = params.get(key);
+      if (value && params.getAll(key).length === 1 && /^[a-zA-Z0-9_-]{1,64}$/.test(value))
+        safe.set(key, value);
+    }
   }
   return path + (safe.size ? '?' + safe : '') + (raw.endsWith('#top') ? '#top' : '');
 }

@@ -1,3 +1,5 @@
+import ProfileHistory from '../business/ProfileHistory';
+import { features } from '../../config/features';
 import { useEffect, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
@@ -154,6 +156,7 @@ export default function User360() {
         </Space>
       </Card>
 
+      {features.business && <ProfileHistory key={applied} id={applied} />}
       <Typography.Text type="secondary">
         当前查询 · 用户 {applied}
         {uid !== applied && '（输入尚未应用）'}

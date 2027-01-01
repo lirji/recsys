@@ -1,3 +1,5 @@
+import VersionedInterests from '../business/VersionedInterests';
+import { features } from '../../config/features';
 import { useUserActions } from '../../hooks/useUserActions';
 import { exposureEpoch } from '../../exposure/identity';
 import { useSessionValue } from '../../hooks/useSessionValue';
@@ -36,6 +38,7 @@ const COMMON = [
 
 export default function ColdStartInterests() {
   const { userId } = useGlobalUser();
+  if (features.business) return <VersionedInterests />;
   return <UserEditor key={userId} userId={userId} />;
 }
 

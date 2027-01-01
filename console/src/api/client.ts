@@ -112,7 +112,7 @@ http.interceptors.response.use(
     } else if (status === errorCodes.FORBIDDEN.httpStatus) {
       // 对象被撤权后立刻丢弃旧历史，拒绝所有同一代迟到响应。
       if (
-        /^\/api\/(?:recommend|search|search-ads|feed|behavior|user\/\d+\/interests|console\/user\/\d+)(?:[?/]|$)/.test(
+        /^\/api\/(?:recommend|search|search-ads|feed|behavior|user\/\d+\/(?:interests|interest-commands)|debug\/preview|console\/(?:user\/\d+|users|events|audit|analytics|catalog|access))(?:[?/]|$)/.test(
           error.config?.url ?? '',
         )
       ) {

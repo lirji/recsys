@@ -1,6 +1,6 @@
 import { useMemo, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Alert, Button, Col, Empty, Row, Space, Table, Tag, Timeline, Typography } from 'antd';
+import { Alert, Button, Card, Col, Empty, Row, Space, Table, Tag, Timeline, Typography } from 'antd';
 import {
   ApiOutlined,
   ApartmentOutlined,
@@ -21,6 +21,7 @@ import { Link } from 'react-router-dom';
 import RecFunnelHero from '../../components/RecFunnelHero';
 import CollapsibleCard from '../../components/CollapsibleCard';
 import StatCard from '../../components/StatCard';
+import { features as businessFeatures } from '../../config/features';
 import PageHeader from '../../components/PageHeader';
 import { ChartSkeleton, StatCardsSkeleton } from '../../components/Skeletons';
 import { getSystemHealth, getSystemMetrics, getSystemOverview } from '../../api/system';
@@ -300,6 +301,20 @@ export default function ProjectOverview() {
               .join('、')}`}
           />
         )
+      )}
+      {businessFeatures.business && (
+        <Card size="small" title="运行摘要" extra={<Link to="/dashboard">业务驾驶舱</Link>}>
+          <Space wrap>
+            已配置 {modules.length} 个模块
+            <span>
+              就绪服务 {healthQuery.isSuccess && totalApps ? liveApps + '/' + totalApps : '未知'}
+            </span>
+            <span>待核查 {healthQuery.isSuccess && totalApps ? totalApps - liveApps : '未知'}</span>
+            <Link to="/alerts">核查告警</Link>
+            <Link to="/audit">追溯变更</Link>
+            <Link to="/recommend">查看单次命中</Link>
+          </Space>
+        </Card>
       )}
       <RecFunnelHero
         engineStatus={healthQuery.isError ? 'UNKNOWN' : engineStatus}

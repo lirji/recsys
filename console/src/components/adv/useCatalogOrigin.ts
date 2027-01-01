@@ -11,7 +11,7 @@ export function useCatalogOrigin(ready: boolean) {
   const location = useLocation();
   const root = useRef<HTMLDivElement>(null);
   const entry = destinations.get(location.state?.catalogKey);
-  const source = entry?.target === location.pathname ? entry.pathname : undefined;
+  const source = entry?.target.split('?')[0] === location.pathname ? entry.pathname : undefined;
   const origin = (id: string) => ({
     state: { catalogKey: location.key },
     onClick: (event: MouseEvent<HTMLAnchorElement>) => {
@@ -19,7 +19,7 @@ export function useCatalogOrigin(ready: boolean) {
         return;
       destinations.set(location.key, {
         pathname: location.pathname,
-        target: event.currentTarget.pathname,
+        target: event.currentTarget.pathname + event.currentTarget.search,
         id,
       });
       if (destinations.size > 32) destinations.delete(destinations.keys().next().value!);
@@ -33,7 +33,8 @@ export function useCatalogOrigin(ready: boolean) {
     const links = Array.from(root.current.querySelectorAll('a'));
     const exact = links.find(
       (a) =>
-        a.pathname === saved.target &&
+        a.getClientRects().length > 0 &&
+        a.pathname + a.search === saved.target &&
         (a.closest('[data-row-key]')?.getAttribute('data-row-key') ?? saved.id) === saved.id,
     );
     const node = exact ?? root.current.querySelector('input') ?? links[0];

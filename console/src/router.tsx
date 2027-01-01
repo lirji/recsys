@@ -15,6 +15,7 @@ import { hasAnyRole, canAccess } from './api/access';
 import { personalEnabled, personalSearch } from './config/personal';
 import type { Role } from './api/auth';
 
+const Business = lazyPage(() => import('./pages/business/Business'));
 const DecisionPanel = lazyPage(() => import('./components/debug/DecisionPanel'));
 
 function diagnostic(path: string, ordinary: ReactNode, restricted = false) {
@@ -137,8 +138,23 @@ export default function AppRoutes() {
           {personalEnabled && <Route path="/me/feed" element={<PersonalFeed />} />}
           {personalSearch && <Route path="/me/search" element={<PersonalSearch />} />}
           {personalEnabled && <Route path="/me/preferences" element={<Preferences />} />}
+          {['/dashboard', '/items', '/items/:id', '/users', '/events', '/audit'].map((path) => (
+            <Route
+              key={path}
+              path={path}
+              element={
+                <RequireRole roles={['ADMIN']}>
+                  {features.business ? (
+                    <Business key={location.key} />
+                  ) : (
+                    <RouteStatus kind="closed" />
+                  )}
+                </RequireRole>
+              }
+            />
+          ))}
           <Route path="/overview" element={<ProjectOverview />} />
-          <Route path="/user360" element={<User360 />} />
+          <Route path="/user360" element={<User360 key={location.key} />} />
           <Route
             path="/observability"
             element={

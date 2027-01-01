@@ -34,7 +34,7 @@ const STAGES: Omit<FunnelStage, 'count' | 'metric'>[] = [
   {
     key: 'recall',
     label: '召回 Recall',
-    sub: '12 路多通道 · 向量 / i2i / 双塔 / 生成式',
+    sub: '通道以实际请求诊断为准',
     icon: <ClusterOutlined />,
     accent: ACCENTS.recall,
   },

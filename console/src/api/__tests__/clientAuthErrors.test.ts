@@ -81,3 +81,24 @@ it.each(['post', 'put', 'patch', 'delete'])(
     expect(auth.redirect).not.toHaveBeenCalled();
   },
 );
+
+it.each([
+  '/api/console/events/search',
+  '/api/console/users/search',
+  '/api/console/audit/search',
+  '/api/console/catalog/items/101',
+  '/api/console/analytics/overview',
+  '/api/user/7/interest-commands',
+  '/api/debug/preview',
+])('业务权限撤销立即隔离旧会话 %s', async (url) => {
+  const { exposureEpoch } = await import('../../exposure/identity');
+  const before = exposureEpoch();
+  const denied = vi.fn();
+  window.addEventListener('console-access-denied', denied, { once: true });
+  http.defaults.adapter = async (config) => {
+    throw new AxiosError('denied', undefined, config, undefined, { status: 403 } as never);
+  };
+  await expect(http.get(url)).rejects.toMatchObject({ response: { status: 403 } });
+  expect(exposureEpoch()).toBeGreaterThan(before);
+  expect(denied).toHaveBeenCalledOnce();
+});
