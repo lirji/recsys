@@ -334,6 +334,42 @@ def summary(root, plan, cases=None, *, bound=False):
                 scenarios={n: dict.fromkeys(c, 'NOT_RUN') for n, c in (cases or CASES).items()})
 
 
+def scenario_plan(items, case, run_id, revision):
+    """W0 只冻结选择。后续驱动必须另行登记，不能走组件执行分支。"""
+    require(items and items == sorted(set(items)) and set(items) <= set(CASES), '专项编号错误')
+    require(str(uuid.UUID(run_id)) == run_id, '运行号不合法')
+    require(case == 'all' or (len(items) == 1 and case in CASES[items[0]]), '专项未登记')
+    selected = {n: CASES[n] if case == 'all' else [case] for n in items}
+    return dict(schema=2, profile='scenario', items=items, selection=case, scenarios=selected,
+                runId=run_id, revision=revision, scope='b2-' + run_id, seed=20261230,
+                catalogSha256=digest(LAB), limits=dict(seconds=3600, processors=2),
+                inputs=[], targets=[], exclusions=[])
+
+
+def check_attempt(plan, item, case, created, events, result):
+    """供驱动接入前的合成自检。这里只验证证据结构，不能签发业务 PASS。"""
+    require(plan['profile'] == 'scenario' and case in plan['scenarios'][item], '未冻结的场景')
+    binding = {k: plan[k] for k in ('revision', 'scope', 'runId')}
+    binding.update(item=item, case=case, attempt=1)
+    encoded = json.dumps(plan, sort_keys=True, ensure_ascii=False) + '\n'
+    binding['inputSha256'] = hashlib.sha256(encoded.encode()).hexdigest()
+    require(all(result.get(k) == v for k, v in binding.items()), '结果与计划不符')
+    stages = ['ready', 'observed', 'closed']
+    require(len(events) == len(stages), '缺少启动、观察或回收记录')
+    timestamp = 0
+    for seq, (event, stage) in enumerate(zip(events, stages), 1):
+        require(all(event.get(k) == v for k, v in binding.items()), '事件跨批或越界')
+        require(event['seq'] == seq and event['stage'] == stage and type(event['atMs']) is int
+                and timestamp < event['atMs'], '事件顺序异常')
+        timestamp = event['atMs']
+        batch2_resources.reconcile(plan, created, event['resources'], closing=stage == 'closed')
+    require(events[-1]['atMs'] - events[0]['atMs'] <= plan['limits']['seconds'] * 1000, '超过阶段期限')
+    raw = ''.join(json.dumps(row, sort_keys=True, ensure_ascii=False) + '\n' for row in events)
+    require(result['eventsSha256'] == hashlib.sha256(raw.encode()).hexdigest(), '事件摘要异常')
+    require(result['denominator'] == 1 and result['skipped'] == result['errors'] == 0, '预检缺项')
+    return 'NOT_RUN'
+
+
 def requires_binding(revision):
     # 旧 schema=1 已归档组件没有批次属性。由原提交决定，不能从待验 XML 自行降级。
     return 'batch2.runId' in command('git', 'show', revision + ':scripts/batch2.py')
@@ -341,6 +377,14 @@ def requires_binding(revision):
 
 def lock_path():
     return Path(command('git', 'rev-parse', '--path-format=absolute', '--git-common-dir')) / 'batch2.lock'
+
+
+def reserve(run_id):
+    # 跨树复用同一 UUID 时即便更换证据父目录，也不能重试未知的外部作用。
+    directory = lock_path().parent / 'batch2-runs'
+    directory.mkdir(exist_ok=True, mode=0o700)
+    require(not directory.is_symlink(), '批次登记目录不能是链接')
+    write(directory / (run_id + '.json'), dict(runId=run_id, reserved=time.time_ns()))
 
 
 def outstanding(root, docker, *, wait=0):
@@ -389,13 +433,23 @@ def main():
     elif args.plan is None:
         args.plan = root / 'plan.json'
     if args.action == 'init':
-        require(args.case == 'component', '该专项不可通过组件回归初始化')
+        require(not root.exists(), '运行目录已存在')
         items = sorted(args.item or SUITES)
+        if args.case != 'component':
+            write(args.plan, scenario_plan(items, args.case, root.name, command('git', 'rev-parse', 'HEAD')))
+            return 0
         write(args.plan, manifest(items, root.name, command('git', 'rev-parse', 'HEAD'),
                                   os.getenv('BATCH2_DFM_PIN')))
         return 0
     plan = read(args.plan)
     require(not args.item or sorted(args.item) == plan['items'], '选择与冻结分母不符')
+    if plan.get('profile') == 'scenario':
+        require(args.action == 'check' and not root.exists(), '专项驱动尚未接入，不允许组件替代')
+        require(args.case in ('component', plan['selection']), '选择不符')
+        require(not command('git', 'status', '--porcelain') and plan == scenario_plan(
+            plan['items'], plan['selection'], root.name, command('git', 'rev-parse', 'HEAD')), '专项计划漂移')
+        print('专项目录核对通过，未执行', plan['scenarios'])
+        return 0
     require(args.case == 'component', '尚未接入该专项，不允许回退到组件测试')
     if args.action in ('check', 'run'):
         require(root.name == plan['runId'], '目录名须等于运行号')
@@ -404,6 +458,7 @@ def main():
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             resources = preflight(plan)
             if args.action == 'run':
+                reserve(plan['runId'])
                 return run(root, plan, resources)
         return 0
     require(read(root / 'plan.json') == plan, '运行计划不符')
@@ -415,6 +470,9 @@ def main():
             require(resources['runId'] == plan['runId'] and resources['scope'] == plan['scope'], '资源批次不符')
             if 'cache' in resources:
                 print('待核对', outstanding(root, resources['docker']))
+            if not (root / 'build.log').exists():
+                print('构建未启动或缺少日志，禁止封存')
+                return 2
             states = batch2_resources.observe(root / 'build.log', resources['docker'], local_docker, ENV)
             print('启动记录', len(states), '未回收', {k:v for k,v in states.items() if v != 'absent'})
         return 0
@@ -427,6 +485,8 @@ def main():
     seal = dict(runId=plan['runId'], summary=digest(root / 'summary.json'))
     if sealed.exists() or sealed.is_symlink():
         stored = read(sealed)
+        if bound:
+            require('absent' in stored, '缺少回收记录')
         if 'absent' in stored:
             seal['absent'] = sorted(batch2_resources.inventory(root / 'build.log'))
         require(stored == seal, '封存摘要漂移')

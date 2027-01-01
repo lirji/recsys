@@ -143,6 +143,42 @@ class GateTest(unittest.TestCase):
         with patch.object(b.batch2_resources, 'process_identity', return_value=None):
             self.assertFalse(b.outstanding(self.root, None))
 
+    def test_synthetic_attempt_cannot_pass_business(self):
+        run = '12223344-1234-4111-8111-123456789012'
+        with self.assertRaises(ValueError):
+            b.scenario_plan(['08'], 'two-org', run, 'a'*40)
+        plan = b.scenario_plan(['14'], 'two-org', run, 'a'*40)
+        b.write(self.root/'plan.json', plan)
+        created = [dict(kind='postgres', name='primary', scope=plan['scope'],
+                        systemId='111', database='lab', schema='public')]
+        identity = dict(item='14', case='two-org', attempt=1, runId=run, scope=plan['scope'],
+                        revision='a'*40, inputSha256=b.digest(self.root/'plan.json'))
+        events = [dict(identity, stage=stage, seq=i, atMs=1000+i,
+                       resources=created if i < 3 else [dict(created[0], status='absent')])
+                  for i, stage in enumerate(('ready', 'observed', 'closed'), 1)]
+        raw = ''.join(b.json.dumps(e, sort_keys=True) + '\n' for e in events)
+        result = dict(identity, denominator=1, skipped=0, errors=0,
+                      eventsSha256=b.hashlib.sha256(raw.encode()).hexdigest())
+        args = (plan, '14', 'two-org', created)
+        self.assertEqual('NOT_RUN', b.check_attempt(*args, events, result))
+        for bad in (dict(result, scope='other'), dict(result, skipped=1), dict(result, eventsSha256='a'*64)):
+            with self.assertRaises(ValueError):
+                b.check_attempt(*args, events, bad)
+        for bad in (events[:-1], events[::-1], [dict(events[0], runId='other'), *events[1:]]):
+            with self.assertRaises(ValueError):
+                b.check_attempt(*args, bad, result)
+        with patch.object(b.sys, 'argv', ['batch2', 'run', '--root', str(self.root/run),
+                                         '--plan', str(self.root/'plan.json')]), \
+                patch.object(b, 'launch') as launch, self.assertRaises(ValueError):
+            b.main()
+        launch.assert_not_called()
+
+    def test_reuse_even_after_interruption(self):
+        with patch.object(b, 'lock_path', return_value=self.root / 'lock'):
+            b.reserve('one')
+            with self.assertRaises(FileExistsError):
+                b.reserve('one')
+
     def test_lock_is_shared(self):
         with patch.object(b, 'command', return_value=str(self.root)) as git:
             with b.lock_path().open('a') as first, b.lock_path().open('a') as second:
