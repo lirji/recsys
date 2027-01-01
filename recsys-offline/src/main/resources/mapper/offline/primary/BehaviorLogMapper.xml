@@ -5,7 +5,107 @@
     <select id="lock" resultType="string" timeout="5" flushCache="true">
         SELECT pg_advisory_xact_lock(1730041802)::text
     </select>
-    <update id="truncate">TRUNCATE behavior_log</update>
+    <resultMap id="behavior" type="com.recsys.offline.persistence.model.BehaviorLogRow">
+        <constructor>
+            <arg name="id" column="id" javaType="_long"/>
+            <arg name="userId" column="user_id" javaType="java.lang.Long"/>
+            <arg name="itemId" column="item_id" javaType="java.lang.Long"/>
+            <arg name="action" column="action" javaType="java.lang.String"/>
+            <arg name="value" column="value" javaType="java.lang.Double"/>
+            <arg name="scene" column="scene" javaType="java.lang.String"/>
+            <arg name="bucket" column="bucket" javaType="java.lang.String"/>
+            <arg name="timestamp" column="ts" javaType="java.sql.Timestamp"/>
+            <arg name="position" column="position" javaType="java.lang.Integer"/>
+            <arg name="exposureId" column="exposure_id" javaType="java.lang.String"/>
+        </constructor>
+    </resultMap>
+    <!-- 按原生列顺序独立计算有序全列摘要和分布；每行固定长度散列避免拼接歧义。 -->
+    <sql id="distribution">
+        SELECT jsonb_build_object('sha256',
+            encode(sha256(string_agg(sha256(convert_to(row_to_json(d)::text,'UTF8')), ''::bytea ORDER BY id)),'hex'),
+            'count', count(*), 'upper', max(id), 'unattributed',count(*) FILTER (WHERE exposure_id IS NULL),
+            'actions',(SELECT jsonb_agg(to_jsonb(a) ORDER BY action COLLATE "C") FROM
+                (SELECT action,count(*) AS n,min(ts) AS first_ts,max(ts) AS last_ts FROM data GROUP BY action) a)
+        )::text FROM data d
+    </sql>
+    <select id="budget" resultType="string">
+        SELECT set_config('lock_timeout','1500ms',true)
+    </select>
+    <select id="ready" resultType="boolean">
+        SELECT EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid=to_regclass('behavior_log')
+            AND attname='exposure_id' AND NOT attisdropped)
+            AND to_regclass('idx_behavior_log_user_action') IS NOT NULL AND to_regclass('idx_behavior_log_item') IS NOT NULL
+    </select>
+    <select id="eligible" resultType="boolean">
+        SELECT NOT row_security_active('behavior_log')
+            AND has_table_privilege('behavior_log','SELECT') AND has_table_privilege('behavior_log','DELETE')
+            AND has_table_privilege('behavior_log','INSERT')
+            AND NOT EXISTS (SELECT 1 FROM pg_constraint WHERE confrelid='behavior_log'::regclass AND contype='f')
+            AND NOT EXISTS (SELECT 1 FROM pg_index WHERE indrelid='behavior_log'::regclass AND NOT indisvalid)
+            AND (EXISTS(SELECT 1 FROM behavior_sync_checkpoint) OR NOT EXISTS(SELECT 1 FROM behavior_log))
+            AND count(*) &lt;= 100000 AND coalesce(sum(pg_column_size(b)),0) &lt;= 67108864
+            AND pg_total_relation_size('behavior_rebuild_row') &lt; 1073741824
+        FROM (SELECT <include refid="columns"/> FROM behavior_log LIMIT 100001) b
+    </select>
+    <select id="hasRevisions" resultType="boolean">
+        SELECT to_regclass('jobs_api_v1.feature_revisions') IS NOT NULL
+    </select>
+    <select id="watermarks" resultType="string">
+        SELECT coalesce(jsonb_agg(to_jsonb(w) ORDER BY scope)::text,'[]')
+        FROM (SELECT scope,max(source_revision) AS revision,
+                     max(source_revision) FILTER (WHERE entity IN ('USER','ITEM')) AS deletion
+              FROM jobs_api_v1.feature_revisions GROUP BY scope) w
+        WHERE EXISTS (SELECT 1 FROM jobs_api_v1.feature_source_ready r
+                      WHERE r.scope=w.scope AND r.delete_watermark=w.revision)
+        HAVING count(*)=(SELECT count(DISTINCT scope) FROM jobs_api_v1.feature_revisions)
+    </select>
+    <select id="summary" resultType="string">
+        WITH data AS (SELECT <include refid="columns"/> FROM
+            <choose>
+                <when test="run == null">behavior_log</when>
+                <otherwise>behavior_rebuild_row WHERE run_id=#{run}::uuid AND previous=#{previous}</otherwise>
+            </choose>)
+        <include refid="distribution"/>
+    </select>
+    <insert id="beginBuild">
+        INSERT INTO behavior_rebuild(run_id,source_id,fingerprint,snapshot_id,upper_id,previous_epoch,
+                                      old_summary,new_summary,watermarks)
+        VALUES(#{c.runId}::uuid,#{c.sourceId},#{c.sourceFingerprint},#{snapshot},#{c.upperId},#{c.lastComplete},
+               #{old},#{expected},#{marks})
+    </insert>
+    <insert id="stage">
+        INSERT INTO behavior_rebuild_row(run_id,previous,<include refid="columns"/>) VALUES
+        <foreach collection="rows" item="r" separator=",">
+            (#{c.runId}::uuid,false,#{r.id},#{r.userId},#{r.itemId},#{r.action},#{r.value},#{r.scene},
+                #{r.bucket},#{r.timestamp},#{r.position},#{r.exposureId})
+        </foreach>
+    </insert>
+    <update id="renew">
+        UPDATE behavior_sync_checkpoint SET lease_until=clock_timestamp()+interval '30 seconds'
+        WHERE <include refid="fence"/>
+    </update>
+    <select id="staged" resultMap="behavior">
+        SELECT <include refid="columns"/> FROM behavior_rebuild_row
+        WHERE run_id=#{run}::uuid AND NOT previous AND id&gt;#{after} ORDER BY id LIMIT 1000
+    </select>
+    <!-- SHARE ROW EXCLUSIVE 排除写者，普通 SELECT 可持续读取旧版。 -->
+    <update id="lockPublication">
+        LOCK TABLE behavior_log,behavior_rebuild_row IN SHARE ROW EXCLUSIVE MODE
+    </update>
+    <insert id="backup">
+        INSERT INTO behavior_rebuild_row(run_id,previous,<include refid="columns"/>)
+        SELECT #{run}::uuid,true,<include refid="columns"/> FROM behavior_log
+    </insert>
+    <delete id="removeOld">DELETE FROM behavior_log</delete>
+    <insert id="publish">
+        INSERT INTO behavior_log(<include refid="columns"/>) SELECT <include refid="columns"/>
+        FROM behavior_rebuild_row WHERE run_id=#{run}::uuid AND NOT previous
+    </insert>
+    <update id="seal">
+        UPDATE behavior_rebuild SET published_at=clock_timestamp()
+        WHERE run_id=#{run}::uuid AND published_at IS NULL AND old_summary=#{old}
+            AND new_summary=#{expected} AND watermarks=#{marks}
+    </update>
     <insert id="claim">
         INSERT INTO behavior_sync_checkpoint AS old
             (source_id,source_fingerprint,epoch,upper_id,previous_high,owner,lease_until)

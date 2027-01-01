@@ -6,13 +6,16 @@ import com.recsys.offline.persistence.OfflineSourceSessions;
 import com.recsys.offline.persistence.mapper.primary.BehaviorLogMapper.Checkpoint;
 import com.recsys.offline.persistence.mapper.source.BehaviorCopySourceMapper;
 import com.recsys.offline.persistence.mapper.source.BehaviorCopySourceMapper.Snapshot;
+import com.recsys.offline.persistence.model.BehaviorLogRow;
 import com.recsys.persistence.spring.SpringSqlSessions;
 import org.mybatis.spring.SqlSessionTemplate;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.jdbc.datasource.DelegatingDataSource;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -23,7 +26,9 @@ import javax.sql.DataSource;
  * 本库和 --source-db 分别以 local 和 db:库名绑定，可用 --source-id 指定稳定逻辑来源。
  * 历史导入只能作为同一 user_behavior 的一部分，独立历史来源须使用独立目标。
  * 集群控制信息不可读时使用地址和端口核验，路由变更须复核。物理克隆需分配不同逻辑标识。
- * 源仅需 SELECT，目标需建表、写入和检查点权限，显式 --full 另需 TRUNCATE。
+ * 源仅需 SELECT，目标需建表、写入和检查点权限，显式 --full 另需 DELETE 和独立读连接。
+ * 正常重建独立调用，分段提交暂存。兼容外层目标事务的整批回滚演练，此时目标锁和暂存一直
+ * 保持至外层事务结束，发布以提交后查询 behavior_rebuild.published_at 为准，不能依据过程日志。
  */
 @Component
 public class SyncBehaviorLogJob implements OfflineJob {
@@ -53,21 +58,77 @@ public class SyncBehaviorLogJob implements OfflineJob {
                 || !full && TransactionSynchronizationManager.isActualTransactionActive()) {
             throw new PublicErrorException(ErrorCode.JOB_INVALID_ARGUMENT);
         }
-        var sessions = db == null ? localSessions() : buildSourceSessions(db);
+        var sessions = db == null ? localSessions(full) : buildSourceSessions(db);
         var source = sessions.getMapper(BehaviorCopySourceMapper.class);
         var read = new TransactionTemplate(new DataSourceTransactionManager(
                 sessions.getConfiguration().getEnvironment().getDataSource()));
         read.setReadOnly(true);
-        read.setTimeout(10);
-        Snapshot snapshot = source.snapshot();
-        if (snapshot.invalid()) throw new PublicErrorException(ErrorCode.JOB_INVALID_ARGUMENT);
-        if (full) store.full(() -> scan(sourceId, snapshot, source, db == null ? null : read, Integer.MAX_VALUE, true));
-        else scan(sourceId, snapshot, source, db == null ? null : read, pages, false);
+        read.setTimeout(full ? 180 : 10);
+        if (full) {
+            read.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
+            rebuild(sourceId, source, read);
+            // 同库追平恢复集合复制，不占用快照连接。发布后若追平中断，增量入口从检查点继续。
+            if (db == null) source = localSessions(false).getMapper(BehaviorCopySourceMapper.class);
+            read.setTimeout(10);
+            scan(sourceId, source.snapshot(), source, db == null ? null : read, MAX_PAGES);
+        } else {
+            scan(sourceId, source.snapshot(), source, db == null ? null : read, pages);
+        }
+    }
+
+    /** 源只读事务固定复制视图，目标暂存页可独立提交。失效后另开运行号，绝不续拼旧快照。 */
+    private void rebuild(String id, BehaviorCopySourceMapper source, TransactionTemplate read) {
+        var build = read.execute(status -> {
+            Snapshot snapshot = source.snapshot();
+            if (snapshot.invalid() || !source.eligible()) throw new PublicErrorException(ErrorCode.CONFLICT);
+            var version = store.begin(id, snapshot, source.snapshotId(), source.summary());
+            try {
+                long cursor = 0;
+                while (cursor < snapshot.upperId()) {
+                    var rows = source.page(cursor, snapshot.upperId());
+                    if (rows.isEmpty()) throw new PublicErrorException(ErrorCode.CONFLICT);
+                    store.stage(version.claim(), cursor, rows);
+                    cursor = rows.getLast().id();
+                    afterPageCommitted(version.claim());
+                }
+                return version;
+            } catch (RuntimeException failure) {
+                release(version.claim(), failure);
+                throw failure;
+            }
+        });
+        try {
+            // 在第二个独立快照核对已复制的所有主键。新插入的号（含迟交低位）在发布后从头扫描。
+            long count = read.execute(status -> {
+                verify(source, build.claim());
+                long cursor = 0, total = 0;
+                while (cursor < build.claim().upperId()) {
+                    var page = store.staged(build.claim(), cursor);
+                    if (page.isEmpty() || !page.equals(source.byIds(page.stream().map(BehaviorLogRow::id).toList())))
+                        throw new PublicErrorException(ErrorCode.CONFLICT);
+                    total += page.size();
+                    cursor = page.getLast().id();
+                }
+                return total;
+            });
+            store.publish(build, count);
+        } catch (RuntimeException failure) {
+            release(build.claim(), failure);
+            throw failure;
+        }
+        LoggerFactory.getLogger(getClass()).info("sync-behavior-log published run={} upper={} previousEpoch={}",
+                build.claim().runId(), build.claim().upperId(), build.claim().lastComplete());
+    }
+
+    private void release(Checkpoint c, RuntimeException failure) {
+        try { store.release(c); }
+        catch (RuntimeException unavailable) { failure.addSuppressed(unavailable); }
     }
 
     private void scan(String id, Snapshot snapshot, BehaviorCopySourceMapper source,
-                      TransactionTemplate remote, int pages, boolean full) {
-        Checkpoint current = store.claim(id, snapshot, full);
+                      TransactionTemplate remote, int pages) {
+        if (snapshot.invalid()) throw new PublicErrorException(ErrorCode.JOB_INVALID_ARGUMENT);
+        Checkpoint current = store.claim(id, snapshot);
         try {
             for (int n = 0; n < pages; n++) {
                 var claim = current;
@@ -83,8 +144,7 @@ public class SyncBehaviorLogJob implements OfflineJob {
                 afterPageCommitted(current);
             }
         } catch (RuntimeException failure) {
-            try { store.release(current); }
-            catch (RuntimeException unavailable) { failure.addSuppressed(unavailable); }
+            release(current, failure);
             throw failure;
         }
         if ("RUNNING".equals(current.state())) store.release(current);
@@ -105,8 +165,10 @@ public class SyncBehaviorLogJob implements OfflineJob {
     /** 隔离测试可在已提交页后模拟执行者失联。 */
     void afterPageCommitted(Checkpoint checkpoint) { }
 
-    private SqlSessionTemplate localSessions() {
-        try { return new SqlSessionTemplate(SpringSqlSessions.create(target, SOURCE)); }
+    private SqlSessionTemplate localSessions(boolean full) {
+        // 独立的资源键确保同库快照也不占用目标页事务的连接。
+        DataSource reader = full ? new DelegatingDataSource(target) : target;
+        try { return new SqlSessionTemplate(SpringSqlSessions.create(reader, SOURCE)); }
         catch (Exception invalid) { throw new PublicErrorException(ErrorCode.JOB_INVALID_ARGUMENT, invalid); }
     }
 
