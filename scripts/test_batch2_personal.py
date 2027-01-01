@@ -3,6 +3,14 @@ import batch2_personal as p
 
 
 class Personal(unittest.TestCase):
+    def test_hidden_flag_requires_real_viewport_evidence(self):
+        ui=dict(view=dict(measurable=True,policyVersion='natural-text-v1',minRatioBps=5000,
+                          minDurationMs=1000,issuedAt=100,expiresAt=300100),
+                evidence=dict(durationMs=1000),hidden=True,premature=0,hiddenStart=0,hiddenEnd=0,shown=5000)
+        for change in (dict(hiddenStart=1),dict(hiddenEnd=1),dict(shown=4999),dict(shown=10001)):
+            with self.assertRaisesRegex(ValueError,'无前台资格'):
+                p.verify_flow(dict(ui=dict(ui,**change)))
+
     def test_fails_before_launch_on_missing_or_foreign_database(self):
         from unittest.mock import patch
         lab=object.__new__(p.Personal)
@@ -55,6 +63,18 @@ class Personal(unittest.TestCase):
             with self.assertRaises(ValueError):
                 lab.launch('a',['java'],lab.common_db)
             self.assertEqual(1,child.call_count)
+
+    def test_personal_preferences_rpc_has_engine_service_identity(self):
+        from unittest.mock import patch
+        lab=object.__new__(p.Personal)
+        lab.ports=dict(ugrpc=50001,cgrpc=50002)
+        lab.group='isolated'
+        lab.out='private'
+        with patch.object(p.live.Lab,'app') as app:
+            lab.app('a',{})
+            self.assertEqual(app.call_args.args[1].get('RECSYS_SECURITY_SERVICENAME'),'recsys-rec-engine')
+            lab.app('edge',{},True)
+            self.assertNotIn('RECSYS_SECURITY_SERVICENAME',app.call_args.args[1])
 
     def test_broker_limits_match_seen(self):
         from unittest.mock import Mock, patch
