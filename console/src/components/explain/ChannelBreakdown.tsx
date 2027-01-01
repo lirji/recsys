@@ -37,7 +37,7 @@ export default function ChannelBreakdown({
   // 三级计数统一右对齐 + 等宽,漏损逐级看得清。
   const numCell = (v: number, color: string) => (
     <span className="mono" style={{ color, fontWeight: 600 }}>
-      {v}
+      {v ?? '未知'}
     </span>
   );
 
@@ -79,6 +79,7 @@ export default function ChannelBreakdown({
       width: 148,
       align: 'right' as const,
       render: (_: unknown, r: ChannelStat) => {
+        if (r.rawCount === null) return '未知';
         if (r.rawCount <= 0) return <Typography.Text type="secondary">—</Typography.Text>;
         const rate = (r.survived / r.rawCount) * 100;
         const color = rate >= 30 ? ACCENTS.gsp : rate >= 10 ? ACCENTS.ad : '#98a1b2';

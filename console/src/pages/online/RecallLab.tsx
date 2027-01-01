@@ -86,9 +86,9 @@ function LegacyRecallLab() {
   const maxScore = items.reduce((m, it) => Math.max(m, it.score), 0);
   const meta = useItemMeta(items.map((it) => it.itemId));
 
-  const liveChannels = stats.filter((s) => s.rawCount > 0).length;
+  const liveChannels = stats.filter((s) => (s.rawCount??0) > 0).length;
   const multiHit = items.filter((it) => new Set(it.recallFrom).size >= 2).length;
-  const rawTotal = stats.reduce((s, c) => s + c.rawCount, 0);
+  const rawTotal = stats.reduce((s, c) => s + (c.rawCount??0), 0);
 
   const shownItems = selectedChannel
     ? items.filter((it) => it.recallFrom.includes(selectedChannel))
@@ -172,7 +172,7 @@ function LegacyRecallLab() {
             <Col xs={12} sm={12} lg={6}>
               <StatCard
                 title="命中通道"
-                value={liveChannels}
+                value={query.data?.explain?.channelRecall ? liveChannels : '未知'}
                 icon={<ApartmentOutlined />}
                 accent={ACCENTS.recall}
                 suffix="路"
@@ -181,7 +181,7 @@ function LegacyRecallLab() {
             <Col xs={12} sm={12} lg={6}>
               <StatCard
                 title="去重前原始召回"
-                value={rawTotal}
+                value={query.data?.explain?.channelRecall ? rawTotal : '未知'}
                 icon={<DatabaseOutlined />}
                 accent={ACCENTS.rank}
                 suffix="条"

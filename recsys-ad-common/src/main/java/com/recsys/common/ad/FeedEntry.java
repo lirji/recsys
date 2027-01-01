@@ -20,4 +20,7 @@ public record FeedEntry(boolean ad,
                         double score,
                         String reason,
                         List<String> recallFrom) {
+    /** 旧客户端继续读取 long，浏览器用十进制文本避免舍入。 */
+    public String getAdIdText() { return Long.toString(adId); }
+    public String getItemIdText() { return Long.toString(itemId); }
 }

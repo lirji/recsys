@@ -45,7 +45,9 @@ function LegacyFeedConsole() {
     q !== applied.q ||
     scene !== applied.scene ||
     size !== applied.size;
+  const [started,setStarted]=useState(false);
   const query = useQuery({
+    enabled: started,
     ...executionOptions,
     queryKey: key(queryKeys.feed(applied)),
     queryFn: () => getFeed(applied),
@@ -54,11 +56,12 @@ function LegacyFeedConsole() {
   const entries = useMemo(() => query.data?.entries ?? [], [query.data]);
   const adCount = entries.filter((e) => e.ad).length;
   // 只给自然结果查元数据(广告标题走广告侧,feed entry 未携带);裸 #itemId 显示成真实标题。
-  const meta = useItemMeta(entries.filter((e) => !e.ad).map((e) => e.itemId));
+  const meta = useItemMeta(entries.filter((e) => !e.ad && Number.isSafeInteger(e.itemId)).map((e) => e.itemId));
   const stages = useMemo(() => deriveFeedStages(entries), [entries]);
   const flowing = !!query.data && !query.isFetching;
 
   const run = () => {
+    setStarted(true);
     setApplied({ userId, size, scene, q });
   };
 
@@ -106,9 +109,9 @@ function LegacyFeedConsole() {
           <Statistic title="广告条数" value={adCount} valueStyle={{ color: '#d48806' }} />
           <Statistic
             title="Ad Load"
-            value={entries.length ? (adCount / entries.length) * 100 : 0}
+            value={entries.length ? (adCount / entries.length) * 100 : '无样本'}
             precision={1}
-            suffix="%"
+            suffix={entries.length?'%':''}
           />
         </Space>
       )}
@@ -125,7 +128,7 @@ function LegacyFeedConsole() {
           ) : null
         }
       >
-        {query.isError ? (
+        {query.isPending && !query.isFetching ? <Typography.Text>手动拉取会更新频控</Typography.Text> : query.isError ? (
           <DebugError error={query.error} />
         ) : query.isFetching && !query.data ? (
           <Typography.Text type="secondary">加载中…</Typography.Text>
@@ -145,7 +148,7 @@ function LegacyFeedConsole() {
           <Space direction="vertical" size={8} style={{ width: '100%' }}>
             {entries.map((e) => (
               <div
-                key={`${e.position}-${e.ad ? 'ad' : 'nat'}-${e.ad ? e.adId : e.itemId}`}
+                key={`${e.position}-${e.ad ? 'ad' : 'nat'}-${e.ad ? e.adId : e.itemIdText}`}
                 className="itc-row"
                 style={{
                   background: e.ad ? '#fffbe6' : '#fff',
@@ -170,12 +173,12 @@ function LegacyFeedConsole() {
                           {meta.lookup(e.itemId)!.title}
                         </Typography.Text>
                         <Typography.Text type="secondary" className="mono" style={{ fontSize: 12 }}>
-                          #{e.itemId}
+                          #{e.itemIdText}
                         </Typography.Text>
                       </>
                     ) : (
                       <Typography.Text strong className="mono">
-                        {e.ad ? `ad #${e.adId}` : `#${e.itemId}`}
+                        {e.ad ? `ad #${e.adIdText}` : `#${e.itemIdText}`}
                       </Typography.Text>
                     )}
                     <RecallTags channels={e.recallFrom} />

@@ -90,6 +90,8 @@ export interface SearchAdsResponse {
 
 // ===== 混排 Feed =====
 export interface FeedEntry {
+  itemIdText?: string;
+  adIdText?: string;
   ad: boolean;
   itemId: number;
   adId: number;

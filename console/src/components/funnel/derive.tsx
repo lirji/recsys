@@ -6,7 +6,7 @@ import {
   FunctionOutlined,
   LineChartOutlined,
   NodeIndexOutlined,
-  ThunderboltOutlined,
+
 } from '@ant-design/icons';
 import type { ReactNode } from 'react';
 import type { FunnelStage } from './FunnelBand';
@@ -27,7 +27,7 @@ const fx = (n: number, d = 3) => (Number.isFinite(n) ? n.toFixed(d) : '—');
 
 // 真实 explain 的 6 阶段展示元信息(名字 → 标签/图标/配色)。
 const REC_STAGE_META: Record<string, { label: string; sub: string; accent: string; icon: ReactNode }> = {
-  recall: { label: '召回 Recall', sub: '12 路多通道候选', accent: ACCENTS.recall, icon: <ClusterOutlined /> },
+  recall: { label: '召回 Recall', sub: '多通道候选', accent: ACCENTS.recall, icon: <ClusterOutlined /> },
   filter: { label: '已看过滤 / 去重', sub: '剔除已正反馈 + 跨路合并去重', accent: ACCENTS.recall, icon: <FilterOutlined /> },
   preRank: { label: '粗排 PreRank', sub: '轻量打分砍到 top-K', accent: ACCENTS.rank, icon: <FunctionOutlined /> },
   rank: { label: '精排 Rank', sub: 'ONNX / 规则打分', accent: ACCENTS.rank, icon: <LineChartOutlined /> },
@@ -37,8 +37,8 @@ const REC_STAGE_META: Record<string, { label: string; sub: string; accent: strin
 
 // 用真实 explain 的逐阶段 in/out 计数构造漏斗带(替代反推伪造值)。
 function deriveRecStagesFromExplain(explain: RecommendExplain): FunnelStage[] {
-  const rawTotal = explain.channelRecall.reduce((s, c) => s + c.rawCount, 0);
-  const liveChannels = explain.channelRecall.filter((c) => c.rawCount > 0).length;
+  const rawTotal = (explain.channelRecall??[]).reduce((s, c) => s + c.rawCount, 0);
+  const liveChannels = (explain.channelRecall??[]).filter((c) => c.rawCount > 0).length;
   return explain.stages.map((st) => {
     const meta = REC_STAGE_META[st.name] ?? {
       label: st.name,
@@ -47,7 +47,7 @@ function deriveRecStagesFromExplain(explain: RecommendExplain): FunnelStage[] {
       icon: <FunctionOutlined />,
     };
     const sub =
-      st.name === 'recall'
+      st.name === 'recall' && explain.channelRecall
         ? `${liveChannels} 路命中 · 去重前原始召回 ${rawTotal} 条`
         : meta.sub;
     return {
@@ -71,96 +71,19 @@ export function deriveRecStages(items: RecommendItem[], explain?: RecommendExpla
   const has = items.length > 0;
   const channels = new Set(items.flatMap((i) => i.recallFrom)).size;
   const maxScore = items.reduce((m, i) => Math.max(m, i.score), 0);
-  const topN = items.slice(0, Math.min(items.length, 10));
-  const diversity = new Set(topN.flatMap((i) => i.recallFrom)).size;
   return [
-    {
-      key: 'recall',
-      label: '召回 Recall',
-      sub: '12 路多通道候选 · 合并去重 · 按路归一化',
-      accent: ACCENTS.recall,
-      icon: <ClusterOutlined />,
-      count: has ? channels : null,
-      metric: has ? { label: '结果', value: items.length } : null,
-    },
-    {
-      key: 'rank',
-      label: '排序 Rank',
-      sub: 'ONNX / 规则打分 · recall×rank 融合 + 通道加成',
-      accent: ACCENTS.rank,
-      icon: <LineChartOutlined />,
-      count: has ? items.length : null,
-      metric: has ? { label: 'max 分', value: fx(maxScore) } : null,
-    },
-    {
-      key: 'rerank',
-      label: '重排 / 截断',
-      sub: 'diversity / mmr / dpp 多样性 · top-N + 推荐理由',
-      accent: ACCENTS.rerank,
-      icon: <DeploymentUnitOutlined />,
-      count: has ? items.length : null,
-      metric: has ? { label: 'top-N 通道', value: diversity } : null,
-    },
+    {key:'channels',label:'结果来源',sub:'最终列表去重通道',accent:ACCENTS.recall,icon:<ClusterOutlined/>,count:has?channels:null,metric:has?{label:'结果',value:items.length}:null},
+    {key:'result',label:'最终返回',sub:'未提供阶段计数',accent:ACCENTS.rank,icon:<LineChartOutlined/>,count:has?items.length:null,metric:has?{label:'max 分',value:fx(maxScore)}:null}
   ];
 }
 
-// ── 搜索广告:召回 → 相关性门槛 → pCTR 校准 → eCPM 竞价 → GSP 计费 ──
 export function deriveAdStages(ads: SponsoredAd[]): FunnelStage[] {
   const has = ads.length > 0;
-  const n = ads.length || 1;
   const channels = new Set(ads.map((a) => a.channel)).size;
-  const avgRel = ads.reduce((s, a) => s + a.relevance, 0) / n;
-  const avgPctr = ads.reduce((s, a) => s + a.pctr, 0) / n;
-  const avgCalib = ads.reduce((s, a) => s + a.pctrCalibrated, 0) / n;
-  const maxEcpm = ads.reduce((m, a) => Math.max(m, a.ecpm), 0);
-  // 不同计费单位的报价不能相加成收入；只统计返回的有效报价条目。
-  const pricedCount = ads.filter((a) => a.chargedPrice != null && Number.isFinite(a.chargedPrice)).length;
+  const pricedCount = ads.filter(a=>Number.isFinite(a.chargedPrice)).length;
   return [
-    {
-      key: 'ad-recall',
-      label: '广告召回',
-      sub: '关键词倒排 / 语义 / U2A 多路',
-      accent: ACCENTS.recall,
-      icon: <ClusterOutlined />,
-      count: has ? ads.length : null,
-      metric: has ? { label: '通道', value: channels } : null,
-    },
-    {
-      key: 'gate',
-      label: '相关性门槛',
-      sub: 'RelevanceGate 过滤低相关广告',
-      accent: ACCENTS.rank,
-      icon: <FilterOutlined />,
-      count: has ? ads.length : null,
-      metric: has ? { label: '平均相关性', value: fx(avgRel, 2) } : null,
-    },
-    {
-      key: 'calib',
-      label: 'pCTR 校准',
-      sub: '复用排序模型 → 保序回归纠偏',
-      accent: ACCENTS.rerank,
-      icon: <FunctionOutlined />,
-      count: has ? ads.length : null,
-      metric: has ? { label: 'pCTR→校准', value: `${fx(avgPctr)}→${fx(avgCalib)}` } : null,
-    },
-    {
-      key: 'ecpm',
-      label: 'eCPM 竞价',
-      sub: 'pacedBid·billFactor 排序 · oCPC 智能出价',
-      accent: ACCENTS.ad,
-      icon: <ThunderboltOutlined />,
-      count: has ? ads.length : null,
-      metric: has ? { label: 'max eCPM', value: fx(maxEcpm) } : null,
-    },
-    {
-      key: 'gsp',
-      label: '竞价定价',
-      sub: '按各自计费单位报价 · 非账本消费',
-      accent: ACCENTS.gsp,
-      icon: <DollarOutlined />,
-      count: has ? ads.length : null,
-      metric: has ? { label: '有效报价', value: pricedCount } : null,
-    },
+    {key:'results',label:'返回广告',sub:'无逐阶段候选数',accent:ACCENTS.ad,icon:<ClusterOutlined/>,count:has?ads.length:null,metric:has?{label:'来源通道',value:channels}:null},
+    {key:'quotes',label:'有效报价',sub:'按广告计费单位统计条数',accent:ACCENTS.gsp,icon:<DollarOutlined/>,count:has?pricedCount:null,metric:has?{label:'有效报价',value:pricedCount}:null}
   ];
 }
 
@@ -182,8 +105,8 @@ export function deriveFeedStages(entries: FeedEntry[]): FunnelStage[] {
     },
     {
       key: 'ad-auction',
-      label: '广告竞价',
-      sub: 'eCPM / GSP · 频控 FrequencyCap',
+      label: '返回广告',
+      sub: '仅统计最终列表',
       accent: ACCENTS.ad,
       icon: <DollarOutlined />,
       count: has ? adCount : null,

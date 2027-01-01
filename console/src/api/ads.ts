@@ -1,3 +1,4 @@
+import { ClientError } from './errors';
 import { advertiserId } from './advertiserIds';
 import { forwardObservation } from './observations';
 import { http } from './client';
@@ -12,6 +13,8 @@ export async function getSearchAds(p: {
   const { data } = await http.get<SearchAdsResponse>('/api/search-ads', {
     params: { q: p.q, userId: p.userId, slots: p.slots, scene: p.scene },
   });
+  if (!Number.isSafeInteger(p.userId) || p.userId <= 0 || data?.userId !== p.userId || !Array.isArray(data.ads))
+    throw forwardObservation(data, new ClientError('CONSOLE_USER_DATA_UNAVAILABLE'));
   return forwardObservation(data, {
     ...data,
     ads: data.ads.map((ad) => ({
@@ -32,9 +35,10 @@ function exact(id: number | string, text?: string, zero = false) {
       (typeof id === 'string' || Number.isSafeInteger(id)) &&
       String(id) !== value
     )
-      return '';
+      throw new ClientError('CONSOLE_USER_DATA_UNAVAILABLE');
     return value;
-  } catch {
+  } catch (error) {
+    if(error instanceof ClientError && text!==undefined) throw error;
     return '';
   }
 }

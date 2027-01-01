@@ -13,7 +13,7 @@ import type { FeedEntry, RecommendItem, SponsoredAd, StructuredQuery } from '../
 describe('deriveRecStages', () => {
   it('returns null counts for an empty result (funnel at rest)', () => {
     const stages = deriveRecStages([]);
-    expect(stages.map((s) => s.count)).toEqual([null, null, null]);
+    expect(stages.map((s) => s.count)).toEqual([null, null]);
   });
 
   it('counts distinct recall channels and item totals', () => {
@@ -21,12 +21,12 @@ describe('deriveRecStages', () => {
       { itemId: 1, score: 0.9, recallFrom: ['VECTOR', 'HOT'], reason: 'r' },
       { itemId: 2, score: 0.5, recallFrom: ['HOT'], reason: 'r' },
     ];
-    const [recall, rank, rerank] = deriveRecStages(items);
+    const [recall, rank] = deriveRecStages(items);
     expect(recall.count).toBe(2); // distinct channels: VECTOR + HOT
     expect(recall.metric?.value).toBe(2); // item count
     expect(rank.count).toBe(2);
     expect(rank.metric?.value).toBe('0.900'); // max score, fixed(3)
-    expect(rerank.count).toBe(2);
+    expect(deriveRecStages(items)).toHaveLength(2);
   });
 });
 

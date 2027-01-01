@@ -18,6 +18,16 @@ import { useScopedIdentity } from '../../hooks/useScopedIdentity';
 import { SANDBOX_RECONCILIATION_ENABLED } from '../../config/sandboxActions';
 import type { ExposureIdentity } from '../../api/exposure';
 
+function rate(row: AdReportRow, key:'ctr'|'cvr') {
+ const n=key==='ctr'?row.impressions:row.clicks;
+ return Number.isSafeInteger(n)&&n>0&&Number.isFinite(row[key])?+(row[key]*100).toFixed(2):null;
+}
+function rateLabel(row: AdReportRow,key:'ctr'|'cvr'){
+ const n=key==='ctr'?row.impressions:row.clicks;
+ const v=rate(row,key);
+ return n===0?'无样本':v===null?'未知':v.toFixed(2)+'%';
+}
+
 export default function AdvertiserReport() {
   const { id } = useParams();
   const advertiserId = id ?? '';
@@ -104,10 +114,10 @@ function LegacyAdvertiserReport({
             曝光 {r.impressions} · 点击 {r.clicks} · 转化 {r.conversions}
           </span>
           <span>
-            花费 {r.spend?.toFixed(2)} · eCPM {r.ecpm?.toFixed(2)}
+            花费 {r.spend?.toFixed(2)} · eCPM {r.impressions===0?'无样本':r.ecpm?.toFixed(2)??'未知'}
           </span>
           <span>
-            CTR {(r.ctr * 100).toFixed(2)}% · CVR {(r.cvr * 100).toFixed(2)}%
+            CTR {rateLabel(r,'ctr')} · CVR {rateLabel(r,'cvr')}
           </span>
         </div>
       ),
@@ -133,13 +143,13 @@ function LegacyAdvertiserReport({
       title: 'CTR',
       dataIndex: 'ctr',
       width: 90,
-      render: (v: number) => (v * 100).toFixed(2) + '%',
+      render: (_: number,r: AdReportRow) => rateLabel(r,'ctr'),
     },
     {
       title: 'CVR',
       dataIndex: 'cvr',
       width: 90,
-      render: (v: number) => (v * 100).toFixed(2) + '%',
+      render: (_: number,r: AdReportRow) => rateLabel(r,'cvr'),
     },
     { title: 'eCPM', dataIndex: 'ecpm', width: 100, render: (v: number) => v?.toFixed(2) },
   ];
@@ -167,7 +177,7 @@ function LegacyAdvertiserReport({
         type="info"
         showIcon
         message="历史事件统计口径"
-        description="来源为全期 ad_event 聚合，花费沿用旧事件估计口径；没有提供全局消息水位。账户日资金请以单独的 Sandbox 快照为准。"
+        description="来源为全期 ad_event 聚合，花费沿用旧事件估计口径；数据截止时间未知。账户日资金请以单独的 Sandbox 快照为准。"
       />
       <Card title="历史事件统计（全期）" style={{ borderLeft: `3px solid ${ACCENTS.gsp}` }}>
         <div ref={nav.root}>
@@ -202,8 +212,8 @@ function LegacyAdvertiserReport({
               categories={labels}
               yName="%"
               series={[
-                { name: 'CTR%', data: rows.map((r) => +(r.ctr * 100).toFixed(3)) },
-                { name: 'CVR%', data: rows.map((r) => +(r.cvr * 100).toFixed(3)) },
+                { name: 'CTR%', data: rows.map((r) => rate(r,'ctr')) },
+                { name: 'CVR%', data: rows.map((r) => rate(r,'cvr')) },
               ]}
             />
           </CollapsibleCard>
