@@ -11,7 +11,6 @@ import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.mock.mockito.MockBean;
 import org.springframework.test.annotation.DirtiesContext;
 
 import java.util.ArrayList;
@@ -26,7 +25,6 @@ class RecallCapacityProbe extends RecommendIntegrationTest {
     @Autowired RecommendOrchestrator orchestrator;
     @Autowired RecallProperties properties;
     @Autowired com.recsys.common.content.ItemCatalogReader catalog;
-    @MockBean com.recsys.ad.persistence.mapper.sharded.AdCatalogMapper ads;
 
     @Autowired com.recsys.recengine.filter.SeenItemsFilter seen;
 

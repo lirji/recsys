@@ -12,7 +12,6 @@ import com.recsys.recall.RecallProperties;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.boot.test.mock.mockito.MockBean;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -49,7 +48,6 @@ class RecallWindowProbe extends RecommendIntegrationTest {
     @Value("${recsys.behavior.seen-source}") String source;
     @Value("${recsys.cache.rec-ttl-seconds}") int ttl;
     // 排除广告定时刷新对外部 ShardingSphere 数据库的访问。
-    @MockBean com.recsys.ad.persistence.mapper.sharded.AdCatalogMapper ads;
     private record Sample(long uid, String scenario, long target, String key, long expiry) {}
 
     @Test void window() throws Exception {
