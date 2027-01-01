@@ -354,8 +354,19 @@ def capture_personal(lab, data):
     import time
 
     def query(sql, statement):
-        raw = sql('SELECT row_to_json(t) FROM (' + statement + ') t')
-        return [json.loads(line) for line in raw.splitlines()]
+        # json_agg 的内嵌换行不代表 psql 换行分隔的下一条记录。统一为 jsonb 后按完整对象解码。
+        raw = sql('SELECT to_jsonb(t) FROM (' + statement + ') t').strip()
+        decoder = json.JSONDecoder()
+        rows, offset = [], 0
+        while offset < len(raw):
+            row, offset = decoder.raw_decode(raw, offset)
+            require(isinstance(row, dict), '本人采集结果不是对象')
+            rows.append(row)
+            if offset < len(raw):
+                require(raw[offset] in '\r\n', '本人采集结果行分隔错误')
+                while offset < len(raw) and raw[offset] in '\r\n':
+                    offset += 1
+        return rows
 
     deliveries = query(lab.sql, """
         SELECT d.operation_id,d.delivery_id,d.scope,d.scene,d.experiment_version,d.user_id,d.bucket,

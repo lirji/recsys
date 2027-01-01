@@ -128,9 +128,12 @@ class PersonalLedgerTest(unittest.TestCase):
             lab.sql.return_value=json.dumps(dict(self.proof['delivery'][0],**patch))
             self.assertEqual(x.capture_personal(lab,data),dict(blocked=reason))
         lab.sql.side_effect=['\n'.join(map(json.dumps,self.proof['delivery'])),
-                             json.dumps({k:self.proof[k] for k in ('anchors','windows','members')})]
+                             json.dumps({k:self.proof[k] for k in ('anchors','windows','members')})
+                             .replace('}, {', '},\n {')]
         lab.behavior.side_effect=[json.dumps(self.proof['clock']),json.dumps(self.proof['exposure'][0])]
         self.assertEqual(x.capture_personal(lab,data),self.proof)
+        for call in lab.sql.call_args_list + lab.behavior.call_args_list:
+            self.assertTrue(call.args[0].startswith('SELECT to_jsonb(t) FROM ('))
 
     def test_frozen_archive_requires_one_closed_source(self):
         import hashlib
