@@ -238,16 +238,35 @@ def collect(plan, since, root=None, *, bound=False):
     return results
 
 
+def started_process(proc):
+    # macOS Python 启动器和 mvn 脚本会 exec 到实际进程。同一 PID 的早期命令不稳定。
+    # 只在刚启动且仍由本进程持有的子进程上短暂复读。事后检查绝不更新原记录。
+    identity = batch2_resources.process_identity(proc.pid)
+    for _ in range(10):
+        if proc.poll() is not None:
+            break
+        time.sleep(0.025)
+        if proc.poll() is not None:
+            break
+        current = batch2_resources.process_identity(proc.pid)
+        if current:
+            require(not identity or identity['started'] == current['started'], '启动期间 PID 被复用')
+            identity = current
+    return identity
+
+
 def launch(args, log, seconds):
     with log.open('xb') as out:
         proc = subprocess.Popen(args, cwd=PROJECT, env=ENV, stdout=out, stderr=out, start_new_session=True)
         try:
-            identity = batch2_resources.process_identity(proc.pid)
+            identity = started_process(proc)
             if identity:
                 write(log.with_suffix('.process.json'), identity)
             return proc.wait(timeout=seconds)
         except BaseException:
             # 只终止自己创建的进程组，保留未完成状态供 inspect 检查。
+            if proc.poll() is not None:
+                raise
             os.killpg(proc.pid, signal.SIGTERM)
             try:
                 proc.wait(timeout=10)

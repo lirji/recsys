@@ -136,6 +136,14 @@ class GateTest(unittest.TestCase):
         with patch.object(b, 'command', return_value=historical):
             self.assertIn('previous', b.cases_at('a'*40)['08'])
 
+    def test_exec_changes_command_only_at_launch(self):
+        shell = dict(pid=22, started='then', commandSha256='launcher')
+        jvm = dict(shell, commandSha256='java')
+        with patch.object(b.time, 'sleep'), patch.object(b, 'subprocess') as child, \
+                patch.object(b.batch2_resources, 'process_identity', side_effect=[shell, jvm]):
+            child.poll.side_effect = [None, None, 0]
+            self.assertEqual(jvm, b.started_process(child))
+
     def test_interrupted_and_pid_reused(self):
         b.write(self.root / 'build.process.json', dict(pid=21, started='then'))
         with patch.object(b.batch2_resources, 'process_identity', return_value=dict(pid=21, started='now')):
