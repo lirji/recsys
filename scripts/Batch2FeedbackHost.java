@@ -534,21 +534,35 @@ public class Batch2FeedbackHost extends VersionedSeenKafkaRedisTest {
     }
 
     /** 真实提交和回滚都从权威表复读；两条引用中只撤最后一条才推进反馈代。 */
-    static List<Object> revisions() throws Exception {
-        var ds=new DriverManagerDataSource(PG.getJdbcUrl(),PG.getUsername(),PG.getPassword());
+    static List<Map<String,Object>> revisions(DriverManagerDataSource ds) throws Exception {
         var repo=prepare(ds);
         var db=new JdbcTemplate(ds);
-        var rows=new ArrayList<>();
+        var rows=new ArrayList<Map<String,Object>>();
         Runnable read=()->rows.add(db.queryForMap("""
                 SELECT COALESCE((SELECT generation FROM feedback_v1.revision WHERE user_id=910007),0) AS generation,
                        COALESCE((SELECT refs FROM feedback_v1.member WHERE user_id=910007 AND item_id=1),0) AS refs,
-                       (SELECT count(*) FROM user_behavior WHERE user_id=910007 AND item_id=1) AS facts
+                       (SELECT count(*) FROM user_behavior WHERE user_id=910007 AND item_id=1) AS facts,
+                       (SELECT count(*) FROM behavior_event_outbox) AS outbox
                 """));
-        db.execute("ALTER TABLE behavior_event_outbox ADD CONSTRAINT reject_event CHECK(false) NOT VALID");
+        // 仓储脱敏后不透传 PG 异常。只有实际进入发件约束才调用 nextval，序列不随事务回滚。
+        db.execute("CREATE SEQUENCE reject_probe");
+        db.execute("ALTER TABLE behavior_event_outbox ADD CONSTRAINT reject_event CHECK(nextval('reject_probe')=0) NOT VALID");
         var click=new BehaviorEvent(910007L,1L,ActionType.CLICK,1,"feed",null,System.currentTimeMillis(),UUID.randomUUID().toString());
-        assertThrows(org.springframework.dao.DataIntegrityViolationException.class,()->repo.accept(click));
-        read.run();
-        db.execute("ALTER TABLE behavior_event_outbox DROP CONSTRAINT reject_event");
+        try {
+            var failure=assertThrowsExactly(IllegalStateException.class,()->repo.accept(click));
+            assertEquals("行为持久化操作失败，结果可能未知",failure.getMessage());
+            assertNull(failure.getCause());
+            // 仓储事务已结束，DriverManagerDataSource 在独立连接重新读库。
+            read.run();
+            var rejected=db.queryForObject("SELECT CASE WHEN is_called THEN last_value ELSE 0 END FROM reject_probe",Long.class);
+            assertEquals(1L,rejected);
+            rows.getFirst().put("rejected",rejected);
+            assertEquals(0L,rows.getFirst().get("outbox"));
+            assertEquals(0L,rows.getFirst().get("facts"));
+        } finally {
+            db.execute("ALTER TABLE behavior_event_outbox DROP CONSTRAINT reject_event");
+            db.execute("DROP SEQUENCE reject_probe");
+        }
         try(var pool=java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()){
             var go=new java.util.concurrent.CountDownLatch(1);
             var jobs=List.of(1,2).stream().map(k->pool.submit(()->{go.await();return repo.accept(click);})).toList();
@@ -622,7 +636,7 @@ public class Batch2FeedbackHost extends VersionedSeenKafkaRedisTest {
                     report.put("attempts",host.f.jdbc.queryForList("SELECT partition_id,record_offset,status,digest FROM seen_record ORDER BY record_offset"));
                     report.put("next",host.committed(LIVE,0));
                     report.put("after",afterReview());
-                    report.put("revisions",revisions());
+                    report.put("revisions",revisions(new DriverManagerDataSource(PG.getJdbcUrl(),PG.getUsername(),PG.getPassword())));
                 } else report.put(args[1].split(":")[1],host.measure(args[1].split(":")[1],args[1].split(":")[0]));
                 JSON.writeValue(root.resolve("observed.json").toFile(),report);
             } finally {closeClient();}

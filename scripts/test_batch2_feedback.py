@@ -45,6 +45,17 @@ class Feedback(unittest.TestCase):
         with self.assertRaises(ValueError):
             f.validate('late-fill',evidence)
 
+        evidence['after']=dict(A=list(map(str,range(264,348))),B=list(map(str,range(348,432))),
+                               ACalls=1,BCalls=1,turns=40)
+        rows=[dict(generation=g,refs=m,facts=m,outbox=int(n>0)) for n,(g,m) in enumerate(
+              ((0,0),(1,1),(1,2),(1,1),(2,0)))]
+        for change in ({},dict(rejected=0),dict(rejected=2),dict(rejected=1,outbox=1),
+                       dict(rejected=1,facts=1),dict(rejected=1,refs=1),dict(rejected=1,generation=1)):
+            with self.assertRaises(ValueError):
+                f.validate('late-fill',dict(evidence,revisions=[dict(rows[0],**change),*rows[1:]]))
+        rows[0]['rejected']=1
+        self.assertEqual(f.validate('late-fill',dict(evidence,revisions=rows))['applied'],4)
+
     def test_unknown_bypass_cannot_write(self):
         row=dict(status=200,unknown=1,writes=0)
         f.bypassed(row)
