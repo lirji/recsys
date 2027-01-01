@@ -39,6 +39,8 @@ final class FeatureRevisions {
     /** 每页校验连续性。摘要包含所有修订，即便订正尚不可见或属于另一批次。 */
     static FeatureRevisions read(FeatureGenerationMapper mapper, DatasetBuildPlan plan,
                                  long watermark, StringBuilder offsets) throws Exception {
+        // 只有显式零水位才允许空流，未知水位不可当成没有删除。
+        check(watermark >= 0);
         var result = new FeatureRevisions();
         var digest = MessageDigest.getInstance("SHA-256");
         long after = 0;

@@ -145,6 +145,10 @@ public final class DatasetFeaturesJob implements OfflineJob {
             var rows = mapper.samples(id, cutoff, after, 2000);
             if (rows.isEmpty()) break;
             for (var original : rows) {
+                // 截点过滤允许行号跳跃。重复消费同一个游标会放大计数，不能按用户和物品去重。
+                if (original.rowNo() <= after || original.eventSeconds() > cutoff) {
+                    throw new PublicErrorException(ErrorCode.JOB_INPUT_INVALID);
+                }
                 // 即使整页都被删除，源游标也必须越过这一页。
                 after = original.rowNo();
                 var row = revisions.apply(original);
