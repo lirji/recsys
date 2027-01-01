@@ -198,7 +198,7 @@ def estimate(rows, now, expected, source, p=.5):
             require(not r['reserved'], '未知资格活动')
             unknown += 1
             continue
-        if r['mature'] > now:
+        if r['mature'] > r.get('observedAt', now):
             immature += 1
             missing += int(r.get('result') is None)
             continue
@@ -251,6 +251,37 @@ def estimate(rows, now, expected, source, p=.5):
     report.update(validation=n, treatment=treated, control=n-treated, visible=visible, costMicros=cost,
                   estimates=dict(**metrics, expectedCostMicros=expected_cost,
                                  incrementalCostMicros=expected_cost/values[0] if values[0] > 0 else None))
+    return report
+
+
+def trial_users(path):
+    """只接受 23 号独占账本的完整逐人快照，不读取或写入真实预算。"""
+    units = json.loads(path.read_bytes())
+    require(isinstance(units, list) and len(units) == 4000, '试验人数不符')
+    operations, rows = set(), []
+    for u in units:
+        require(u['treatmentBps'] == 5000 and u['pending'] == 0 and u['subject']
+                and u['opportunities'] == 3 and isinstance(u['operations'], list)
+                and len(u['operations']) == 3 and all(u['operations']), '入组概率、机会数或待结算不符')
+        operations.update(u['operations'])
+        arm = None
+        if type(u.get('treatment')) is bool:
+            arm = 'TREATMENT' if u['treatment'] else 'CONTROL'
+        score = u.get('scorePpm')
+        require(score is None or (type(score) is int and abs(score) <= 1000000), '首次评分')
+        require(type(u['nowMs']) is int and 0 < u['firstMs'] < u['matureMs'], '观察窗口')
+        if u.get('result') is not None:
+            require(u['watermarkMs'] <= u['nowMs'], '未来水位')
+        rows.append(dict(user=u['subject'], arm=arm, score=score, validation=u['validation'], observedAt=u['nowMs'],
+                         result=u.get('result'), source=u.get('source'), first=u['firstMs'],
+                         mature=u['matureMs'], occurred=u.get('occurredMs'), watermark=u.get('watermarkMs'),
+                         opportunities=u['opportunities'], reserved=u['reserved'], visible=u['visible'],
+                         charged=u['charged'], released=u['released'], cost=u['costMicros']))
+    require(len(operations) == 12000, '原机会号重复')
+    report = estimate(rows, max(u['nowMs'] for u in units), 4000, 'independent')
+    report.update(inputSha256=digest(path), opportunities=len(operations),
+                  allCostMicros=sum(r['cost'] for r in rows),
+                  controlReserved=sum(r['reserved'] for r in rows if r['arm'] == 'CONTROL'))
     return report
 
 
@@ -312,10 +343,12 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('labs', type=Path)
     parser.add_argument('--item11', type=Path, help='独占实测后传入 11 号证据目录')
+    parser.add_argument('--trial-users', type=Path, help='23 号 trial-users.json')
     args = parser.parse_args()
     labs = args.labs
     print(json.dumps(dict(scope='SYNTHETIC_ONLY', conclusion='WITHHELD', cvr=cvr(labs/'cvr'),
                           hosts=hosts(args.item11, labs/'cvr') if args.item11 else None,
+                          trial=trial_users(args.trial_users) if args.trial_users else None,
                           experiment=experiment(labs/'experiment'),
                           arithmetic=estimate(arithmetic(), 1200, 1600, 'independent'),
                           zero=estimate(arithmetic(False), 1200, 1600, 'independent'),
