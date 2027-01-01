@@ -2,7 +2,6 @@ package com.recsys.adserving.grpc;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.recsys.ad.*;
-import com.recsys.ad.persistence.mapper.addb.AdEventMapper;
 import com.recsys.ad.persistence.mapper.sharded.AdCatalogMapper;
 import com.recsys.common.ad.*;
 import com.recsys.common.constant.RedisKeys;
@@ -78,6 +77,26 @@ class LegacySearchLoopbackTest {
     private LettuceConnectionFactory connection;
     private StringRedisTemplate redis;
     private AdEventLogger logger;
+    private AdOutcomeService outcomes;
+
+    @BeforeAll static void schema() throws Exception {
+        var ds = new DriverManagerDataSource(DB.getJdbcUrl(), DB.getUsername(), DB.getPassword());
+        var db = new JdbcTemplate(ds);
+        db.execute("""
+                CREATE TABLE ad_conversion_fact(event_id text PRIMARY KEY,advertiser_id bigint,user_id bigint,
+                   objective text,conversion_value float8,occurred_at timestamp)
+                """);
+        db.execute("""
+                CREATE TABLE IF NOT EXISTS ad_event(request_id text, query text, user_id bigint,
+                  ad_id bigint, bidword_id bigint, position int, event_type text, pctr float8,
+                  pctr_calib float8, ecpm float8, charged_price numeric, relevance float8,
+                  ad_bucket text, creative_id bigint,id bigserial primary key,
+                  ts timestamp DEFAULT (now() AT TIME ZONE 'Asia/Shanghai'),
+                  CHECK(request_id<>'reject' OR event_type<>'CONVERSION'));
+                """);
+        db.execute(new org.springframework.core.io.ClassPathResource("db/ad-legacy/V001__verified.sql")
+                .getContentAsString(java.nio.charset.StandardCharsets.UTF_8));
+    }
     private final UpliftAssignmentService assignment = mock(UpliftAssignmentService.class);
     private final GuaranteedDeliveryService guaranteed = mock(GuaranteedDeliveryService.class);
     private final CompletableFuture<SearchAdsResponse> auction = new CompletableFuture<>();
@@ -85,19 +104,14 @@ class LegacySearchLoopbackTest {
     @BeforeEach void setup() throws Exception {
         var ds = new DriverManagerDataSource(DB.getJdbcUrl(), DB.getUsername(), DB.getPassword());
         jdbc = new JdbcTemplate(ds);
-        jdbc.execute("""
-                CREATE TABLE IF NOT EXISTS ad_event(request_id text, query text, user_id bigint,
-                  ad_id bigint, bidword_id bigint, position int, event_type text, pctr float8,
-                  pctr_calib float8, ecpm float8, charged_price numeric, relevance float8,
-                  ad_bucket text, creative_id bigint);
-                TRUNCATE ad_event
-                """);
+        jdbc.execute("TRUNCATE ad_event,ad_legacy_v1.verified,ad_legacy_v1.accepted,ad_conversion_fact");
         connection = new LettuceConnectionFactory(CACHE.getHost(), CACHE.getMappedPort(6379));
         connection.afterPropertiesSet();
         redis = new StringRedisTemplate(connection);
         redis.delete(redis.keys("ad:*"));
-        var sql = new SqlSessionTemplate(SpringSqlSessions.create(ds, "classpath*:mapper/ad/addb/AdEventMapper.xml"));
-        logger = new AdEventLogger(sql.getMapper(AdEventMapper.class), mock(AdCatalogMapper.class), redis);
+        var sql = new SqlSessionTemplate(SpringSqlSessions.create(ds, "classpath*:mapper/ad/addb/Ad*Mapper.xml"));
+        outcomes = new AdOutcomeService(sql.getMapper(com.recsys.ad.persistence.mapper.addb.AdConversionFactMapper.class));
+        logger = new AdEventLogger(sql, mock(AdCatalogMapper.class), redis);
     }
 
     @AfterEach void close() {
@@ -140,13 +154,158 @@ class LegacySearchLoopbackTest {
         when(bidding.auction(any(), any(), any(), any(), any(), any(), any(), anyInt(), anyDouble(), any()))
                 .thenReturn(List.of(ad));
         return new AdPipeline(recall, relevance, pacing, bidding, logger, mock(AdCatalogReader.class),
-                mock(RankRouter.class), props, new SimpleMeterRegistry(), mock(AntiFraudService.class),
+                mock(RankRouter.class), props, new SimpleMeterRegistry(), new AntiFraudService(redis,props),
                 mock(AdEmbeddingSimilarity.class), creative, audience, guaranteed,
-                mock(DfmCvrService.class), mock(UpliftService.class), assignment, mock(AdOutcomeService.class));
+                mock(DfmCvrService.class), mock(UpliftService.class), assignment, outcomes);
     }
 
     private int spent() {
         return redis.keys("ad:budget:74000001:*").stream().mapToInt(k -> Integer.parseInt(redis.opsForValue().get(k))).sum();
+    }
+
+    private void historical(String request,String charge) {
+        jdbc.update("""
+                INSERT INTO ad_event(request_id,user_id,ad_id,position,event_type,charged_price)
+                VALUES(?,42,75000003,1,'IMPRESSION',0.70)
+                """,request);
+        jdbc.update("""
+                INSERT INTO ad_legacy_v1.verified
+                SELECT request_id,ad_id,id,74000001,user_id,position,?,70,ts::date,'verified-test'
+                FROM ad_event WHERE request_id=?
+                """,charge,request);
+        redis.opsForValue().set(RedisKeys.adExposure(request,75000003),"74000001;20;1;1;0.70;1;"+charge);
+    }
+
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans={false,true})
+    void durableConversion(boolean rpc) throws Exception {
+        var pipeline=pipeline();
+        var server=NettyServerBuilder.forAddress(new InetSocketAddress("127.0.0.1",0))
+                .addService(new AdServingGrpcService(pipeline,null)).build().start();
+        var channel=ManagedChannelBuilder.forAddress("127.0.0.1",server.getPort()).usePlaintext().build();
+        try {
+            var remote=new GrpcAdServingGateway();
+            ReflectionTestUtils.setField(remote,"stub",AdServingServiceGrpc.newBlockingStub(channel).withDeadlineAfter(30,TimeUnit.SECONDS));
+            com.recsys.recengine.ad.AdServingGateway api=rpc?remote:new InProcessAdServingGateway(pipeline);
+            var controller=new SearchAdsController(new SearchAdsOrchestrator((raw,user)->QUERY,
+                    mock(ExperimentService.class),api,props,mock(TraceIds.class)),mock(FeedOrchestrator.class));
+            var mvc=MockMvcBuilders.standaloneSetup(controller)
+                    .setControllerAdvice(new com.recsys.platform.web.GlobalExceptionHandler())
+                    .defaultRequest(get("/").accept(org.springframework.http.MediaType.APPLICATION_JSON)).build();
+            for(String operation:List.of("click","conversion")) {
+                var request=org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/api/ad/"+operation)
+                        .param("requestId","unverified").param("adId","75000003").param("userId","42");
+                mvc.perform(request).andExpect(status().isForbidden());
+                jdbc.execute("ALTER SCHEMA ad_legacy_v1 RENAME TO offline_legacy");
+                try {
+                    mvc.perform(request).andExpect(status().isForbidden());
+                } finally { jdbc.execute("ALTER SCHEMA offline_legacy RENAME TO ad_legacy_v1"); }
+            }
+            historical("reject","CPA");
+            historical("good","CPA");
+            mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/api/ad/conversion")
+                    .param("requestId","reject").param("adId","75000003").param("userId","42"))
+                    .andExpect(status().isServiceUnavailable())
+                    .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.code")
+                            .value("AD_WRITE_RESULT_UNKNOWN"));
+            System.out.printf("legacy rpc=%s noMigration=403 missingProof=403 eventWrite=503%n",rpc);
+            var failure=assertThrows(RuntimeException.class,()->api.recordConversion("reject",75000003,42),
+                    ()->"unexpected success rpc="+rpc+" cents="+spent()+" outcome="+jdbc.queryForObject(
+                            "SELECT count(*) FROM ad_conversion_fact",Integer.class));
+            System.out.printf("legacy rpc=%s reject=%s cents=%d%n",rpc,failure.getClass(),spent());
+            assertEquals(0,spent());
+            assertEquals(0,jdbc.queryForObject("SELECT count(*) FROM ad_conversion_fact",Integer.class));
+            assertEquals(0,jdbc.queryForObject("SELECT count(*) FROM ad_legacy_v1.accepted",Integer.class));
+            // 先争同一笔再串行重放，覆盖双方都没有读到原受理记录的首写竞争。
+            var barrier=new java.util.concurrent.CyclicBarrier(6);
+            try(var pool=java.util.concurrent.Executors.newFixedThreadPool(6)) {
+                var jobs=java.util.stream.IntStream.range(0,6).mapToObj(i->pool.submit(()->{
+                    barrier.await(5,TimeUnit.SECONDS);
+                    api.recordConversion("good",75000003,42);
+                    return true;
+                })).toList();
+                for(var job:jobs) assertTrue(job.get(15,TimeUnit.SECONDS));
+            }
+            for(int i=0;i<2;i++) api.recordConversion("good",75000003,42);
+            assertEquals(70,spent());
+            assertEquals(1,jdbc.queryForObject("SELECT count(*) FROM ad_event WHERE event_type='CONVERSION'",Integer.class));
+            assertEquals(1,jdbc.queryForObject("SELECT count(*) FROM ad_conversion_fact",Integer.class));
+            assertEquals(1,jdbc.queryForObject("SELECT count(*) FROM ad_legacy_v1.accepted",Integer.class));
+            System.out.printf("legacy rpc=%s simultaneous=6 replay=2 cents=%d accepted=%s%n",rpc,spent(),
+                    jdbc.queryForMap("SELECT * FROM ad_legacy_v1.accepted"));
+        } finally {
+            channel.shutdownNow().awaitTermination(5,TimeUnit.SECONDS);
+            server.shutdownNow().awaitTermination(5,TimeUnit.SECONDS);
+        }
+    }
+
+    @Test void serialAndConcurrentReplay() throws Exception {
+        historical("good","CPA");
+        var api=new InProcessAdServingGateway(pipeline());
+        for(int i=0;i<2;i++) api.recordConversion("good",75000003,42);
+        try(var pool=java.util.concurrent.Executors.newFixedThreadPool(6)) {
+            var jobs=java.util.stream.IntStream.range(0,6).mapToObj(i->
+                    pool.submit(()->api.recordConversion("good",75000003,42))).toList();
+            for(var job:jobs) job.get(5,TimeUnit.SECONDS);
+        }
+        int events=jdbc.queryForObject("SELECT count(*) FROM ad_event WHERE event_type='CONVERSION'",Integer.class);
+        int facts=jdbc.queryForObject("SELECT count(*) FROM ad_conversion_fact",Integer.class);
+        System.out.printf("legacy request=good calls=8 events=%d facts=%d cents=%d%n",events,facts,spent());
+        assertEquals(1,events);
+        assertEquals(1,facts);
+        assertEquals(70,spent());
+        assertEquals(70,jdbc.queryForObject("SELECT sum(spent) FROM ad_legacy_v1.accepted",Integer.class));
+    }
+
+    @Test void staleCacheWrongOwnerOrExistingFactsCannotCreateAnotherCharge() throws Exception {
+        var api=new InProcessAdServingGateway(pipeline());
+        historical("mismatch","CPA");
+        historical("expired","CPA");
+        historical("legacy","CPA");
+        historical("collision","CPA");
+        historical("price","CPA");
+        historical("ambiguous","CPA");
+        jdbc.update("UPDATE ad_event SET ts=ts-interval '3 hours' WHERE request_id='expired'");
+        jdbc.update("UPDATE ad_event SET charged_price=0.69 WHERE request_id='price'");
+        jdbc.update("INSERT INTO ad_event(request_id,user_id,ad_id,event_type) VALUES('legacy',42,75000003,'CONVERSION'),('ambiguous',42,75000003,'IMPRESSION')");
+        jdbc.update("INSERT INTO ad_conversion_fact(event_id) VALUES('attributed:collision:75000003')");
+        redis.opsForValue().set(RedisKeys.adExposure("cache-only",75000003),"74000001;20;1;1;0.70;1;CPA");
+        assertThrows(RuntimeException.class,()->api.recordConversion("mismatch",75000003,43));
+        for(String request:List.of("expired","legacy","collision","price","ambiguous","cache-only","unknown"))
+            assertThrows(RuntimeException.class,()->api.recordConversion(request,75000003,42));
+        assertEquals(0,spent());
+        assertEquals(0,jdbc.queryForObject("SELECT count(*) FROM ad_legacy_v1.accepted",Integer.class));
+        assertEquals(1,jdbc.queryForObject("SELECT count(*) FROM ad_event WHERE event_type='CONVERSION'",Integer.class));
+        // 缓存篡改不影响原始报价。同一用户和广告的第二次核验展示仍可独立结算。
+        historical("next","CPA");
+        redis.opsForValue().set(RedisKeys.adExposure("mismatch",75000003),"999;20;1;1;90;1;CPC");
+        api.recordConversion("mismatch",75000003,42);
+        api.recordConversion("next",75000003,42);
+        assertEquals(140,spent());
+        var key=redis.keys("ad:budget:74000001:*").iterator().next();
+        var pacing=new PacingService(mock(AdCatalogMapper.class),redis,props);
+        ReflectionTestUtils.invokeMethod(pacing,"project",74000001L,key.substring(key.length()-8),70L);
+        assertEquals(140,spent());
+        redis.delete(key);
+        api.recordConversion("next",75000003,42);
+        assertEquals(140,spent());
+    }
+
+    @Test void historicalClickAndConversionChargeOnlyTheirOriginalType() throws Exception {
+        var api=new InProcessAdServingGateway(pipeline());
+        for(var type:List.of("CPM","CPA","CPC")) {
+            historical(type,type);
+            for(int i=0;i<2;i++) {
+                api.recordClick(type,75000003,42);
+                api.recordConversion(type,75000003,42);
+            }
+        }
+        assertEquals(6,jdbc.queryForObject("SELECT count(*) FROM ad_legacy_v1.accepted",Integer.class));
+        assertEquals(List.of("CPA:CONVERSION","CPC:CLICK"),jdbc.queryForList("""
+                SELECT charge||':'||kind FROM ad_legacy_v1.accepted JOIN ad_legacy_v1.verified USING(request_id,ad_id)
+                WHERE spent>0 ORDER BY charge
+                """,String.class));
+        assertEquals(140,spent());
     }
 
     enum Page { FREQUENCY, DUPLICATE, LATE_DUPLICATE, CLIPPED, NO_SLOT, EMPTY, TIMEOUT, FEED, SEARCH }
@@ -262,8 +421,8 @@ class LegacySearchLoopbackTest {
                             // 仅故障夹具模拟旧服务越界写入。保留 ad1 对真实已提交、丢响应的回归。
                             var winners = AdProtoMapper.fromProto(reply.getAdsList());
                             logger.logImpressions(reply.getRequestId(), QUERY.normalized(), 42, winners, "default");
-                            var pacing = new PacingService(mock(AdCatalogMapper.class), redis, props);
-                            for (var ad : winners) pacing.charge(ad.advertiserId(), ad.chargedPrice());
+                            for (var ad : winners) redis.opsForValue().increment(
+                                    RedisKeys.adBudget(ad.advertiserId(),"before-cutover"),Math.round(ad.chargedPrice()*100));
                             await().atMost(Duration.ofSeconds(5)).until(() ->
                                     redis.hasKey(RedisKeys.adExposure(reply.getRequestId(), 75000002))
                                     && jdbc.queryForObject("SELECT count(*) FROM ad_event WHERE request_id=?",

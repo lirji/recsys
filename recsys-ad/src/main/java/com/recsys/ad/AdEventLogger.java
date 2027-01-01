@@ -1,6 +1,15 @@
 package com.recsys.ad;
 
 import com.recsys.common.ad.SponsoredAd;
+import com.recsys.common.error.ErrorCode;
+import com.recsys.common.error.PublicErrorException;
+import com.recsys.ad.persistence.mapper.addb.AdConversionFactMapper;
+import org.mybatis.spring.SqlSessionTemplate;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.jdbc.support.JdbcTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
 import com.recsys.common.constant.RedisKeys;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
@@ -15,16 +24,7 @@ import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-/**
- * 广告计费/曝光日志(ad_event)——审计 + 校准 + 结算的源(docs/05 §3)。
- *
- * <ul>
- *   <li><b>曝光</b>:每次竞得展示按 IMPRESSION 批量落库,带 pctr/pctr_calib/ecpm/charged_price/relevance,
- *       异步 fire-and-forget(不阻塞搜索主链路);同时写短 TTL 归因键供点击回查。</li>
- *   <li><b>点击/转化</b>:反馈接口同步落 CLICK/CONVERSION 行(低 QPS),与曝光按 (request_id, ad_id) 关联,
- *       供离线校准(pctr vs 实际 CTR)与变现报表。</li>
- * </ul>
- */
+/** 曝光诊断允许丢失。历史反馈须由同一 adDb 事务持久受理，禁止用缓存推断资格。 */
 @Component
 public class AdEventLogger {
 
@@ -42,11 +42,22 @@ public class AdEventLogger {
         return t;
     });
 
-    /** 事件与归属Mapper分别绑定广告自有库和分片目录，不能跨源JOIN。 */
-    public AdEventLogger(AdEventMapper events, AdCatalogMapper catalog, StringRedisTemplate redis) {
-        this.events = events;
+    private final TransactionTemplate transactions;
+    private final AdConversionFactMapper facts;
+
+    /** 事件与独立事实由同一投放库会话提供，事务外才允许刷新缓存。 */
+    @Autowired
+    public AdEventLogger(@Qualifier("adDbSqlSessionTemplate") SqlSessionTemplate sessions,
+                         AdCatalogMapper catalog, StringRedisTemplate redis) {
+        this.events = sessions.getMapper(AdEventMapper.class);
         this.catalog = catalog;
         this.redis = redis;
+        this.facts = sessions.getMapper(AdConversionFactMapper.class);
+        var db = sessions.getConfiguration().getEnvironment().getDataSource();
+        transactions = new TransactionTemplate(new JdbcTransactionManager(db));
+        transactions.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        transactions.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
+        transactions.setTimeout(6);
     }
 
     /** 异步记录一次搜索的全部广告曝光。 */
@@ -118,13 +129,45 @@ public class AdEventLogger {
         }
     }
 
-    /** 同步落点击/转化反馈行。event 为 CLICK / CONVERSION。 */
+    /** 旧诊断写入不参与计费，调用者可以明确获知失败。 */
     public void logFeedback(String requestId, long adId, long userId, String event) {
-        try {
-            events.insertFeedback(requestId, adId, userId, event);
-        } catch (Exception e) {
-            log.warn("广告反馈落库失败 req={} ad={} event={}: {}", requestId, adId, event, e.getMessage());
+        if (events.insertFeedback(requestId, adId, userId, event) != 1)
+            throw new IllegalStateException("反馈未落库");
+    }
+
+    record Receipt(AdEventMapper.Legacy qualification, long cents, boolean fresh) {}
+
+    /** 锁定已核验历史曝光。一次事务提交事件、独立事实和受理凭据，失败不应答成功。 */
+    Receipt accept(String requestId, long adId, long userId, boolean conversion, boolean allowed, PacingService pacing) {
+        String kind = conversion ? "CONVERSION" : "CLICK";
+        var receipt = transactions.execute(tx -> {
+            if (!events.legacyReady()) throw new PublicErrorException(ErrorCode.FORBIDDEN);
+            var q = events.lockVerified(requestId, adId, userId);
+            if (q == null) throw new PublicErrorException(ErrorCode.FORBIDDEN);
+            Long prior = events.accepted(q, kind);
+            if (prior != null) return new Receipt(q, prior, false);
+            if (!allowed) throw new PublicErrorException(ErrorCode.FORBIDDEN);
+            Long id = events.feedback(q, kind);
+            if (id == null) throw new PublicErrorException(ErrorCode.CONFLICT);
+            if (conversion && facts.insert("attributed:" + requestId + ":" + adId,
+                    q.advertiserId(), userId, "purchase", 0, java.sql.Timestamp.from(java.time.Instant.now())) != 1) {
+                // 既有事实没有对应受理记录，无法确认历史扣款，留待按原号复核。
+                throw new PublicErrorException(ErrorCode.CONFLICT);
+            }
+            long cents = q.charge().equals(conversion ? "CPA" : "CPC") ? q.cents() : 0;
+            if (events.accept(q, kind, id, cents) != 1) throw new PublicErrorException(ErrorCode.CONFLICT);
+            return new Receipt(q, cents, true);
+        });
+        // 事务提交后派生模拟缓存。丢失确认、缓存故障均可用原请求重建。
+        if (receipt.cents() > 0) {
+            var q = receipt.qualification();
+            try {
+                pacing.project(q.advertiserId(), q.day(), events.projectedCents(q));
+            } catch (RuntimeException unavailable) {
+                log.warn("旧模拟预算待重建 owner={} day={}",q.advertiserId(),q.day());
+            }
         }
+        return receipt;
     }
 
     /** 计费上下文(点击/曝光/转化回查):广告主 + GSP 扣费额 + 计费模式(决定在哪个事件扣)。 */

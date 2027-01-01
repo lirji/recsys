@@ -1,6 +1,8 @@
 package com.recsys.ad;
 
 import com.recsys.common.ad.AdCandidate;
+import com.recsys.common.error.ErrorCode;
+import com.recsys.common.error.PublicErrorException;
 import com.recsys.ad.trade.PilotAuction;
 import com.recsys.common.ad.pilot.CampaignBook.Charge;
 import com.recsys.common.ad.AdRecallContext;
@@ -290,55 +292,36 @@ public class AdPipeline {
         }
     }
 
-    /**
-     * 记录点击 + 计费,带反作弊(去重/频次 + 归因校验)。仅 CPC/OCPC 在此扣预算(A1)。
-     * 逻辑与原 {@code SearchAdsOrchestrator.recordClick} 等价。
-     */
+    /** 反作弊仅判断频次，资格去重由投放库仲裁，失败重试不能被缓存误判为已生效。 */
     public void recordClick(String requestId, long adId, long userId) {
-        AntiFraudService.Verdict verdict = antiFraudService.check(requestId, adId, userId);
-        AdEventLogger.ClickAttribution attr = adEventLogger.readAttribution(requestId, adId);
-        String reason = !verdict.valid() ? verdict.reason() : (attr == null ? "no_impression" : "");
-        boolean valid = reason.isEmpty();
-
-        adEventLogger.logFeedback(requestId, adId, userId, valid ? "CLICK" : "INVALID_CLICK");
-        if (valid) {
-            if (com.recsys.common.ad.BidType.from(attr.bidType()).chargeOnClick()) {
-                pacingService.charge(attr.advertiserId(), attr.chargedPrice());
-                meterRegistry.counter("recsys.ad.revenue.cents")
-                        .increment(Math.round(attr.chargedPrice() * 100));
-            }
-            meterRegistry.counter("recsys.ad.click").increment();
-        } else {
-            meterRegistry.counter("recsys.ad.invalid_click", "reason", reason).increment();
-            log.debug("无效点击拦截 req={} ad={} user={} reason={}", requestId, adId, userId, reason);
-        }
+        boolean allowed = antiFraudService.velocity(userId).valid();
+        feedback(requestId, adId, userId, false, allowed);
     }
 
-    /** 记录转化(advertiser 回传):落 CONVERSION;按转化计费(CPA)在此扣预算(A1)。 */
+    /** 旧回传没有独立订单号，每个已核验资格只受理一次。 */
     public void recordConversion(String requestId, long adId, long userId) {
-        adEventLogger.logFeedback(requestId, adId, userId, "CONVERSION");
-        meterRegistry.counter("recsys.ad.conversion").increment();
-        AdEventLogger.ClickAttribution attr = adEventLogger.readAttribution(requestId, adId);
-        if (attr != null) {
-            // 兼容桥:既有归因转化同时写独立 fact。control/自然转化仍须走 recordOutcome API。
-            try {
-                adOutcomeService.record("attributed:" + requestId + ":" + adId,
-                        attr.advertiserId(), userId, "purchase", 0.0, Instant.now());
-            } catch (Exception e) {
-                log.warn("归因转化写独立 outcome 失败(不影响原计费链) req={} ad={}: {}",
-                        requestId, adId, e.getMessage());
-            }
-        }
-        if (attr != null && com.recsys.common.ad.BidType.from(attr.bidType()).chargeOnConversion()) {
-            pacingService.charge(attr.advertiserId(), attr.chargedPrice());
-            meterRegistry.counter("recsys.ad.revenue.cents")
-                    .increment(Math.round(attr.chargedPrice() * 100));
+        feedback(requestId, adId, userId, true, true);
+    }
+
+    /** 只对已提交的首次受理打点，存储异常保留原号核查，不伪装业务拒绝。 */
+    private void feedback(String requestId, long adId, long userId, boolean conversion, boolean allowed) {
+        try {
+            var receipt = adEventLogger.accept(requestId, adId, userId, conversion, allowed, pacingService);
+            if (!receipt.fresh()) return;
+            meterRegistry.counter(conversion ? "recsys.ad.conversion" : "recsys.ad.click").increment();
+            if (receipt.cents() > 0) meterRegistry.counter("recsys.ad.revenue.cents").increment(receipt.cents());
+        } catch (PublicErrorException known) {
+            throw known;
+        } catch (RuntimeException failure) {
+            throw new PublicErrorException(ErrorCode.AD_WRITE_RESULT_UNKNOWN, failure);
         }
     }
 
     /** 与曝光归因无关的广告主转化事实；control 用户也可回传，eventId 幂等。 */
     public boolean recordOutcome(String eventId, long advertiserId, long userId,
                                  String objective, double value, Instant occurredAt) {
+        if (eventId != null && eventId.startsWith("attributed:"))
+            throw new IllegalArgumentException("独立来源不能占用历史归因号");
         return adOutcomeService.record(eventId, advertiserId, userId, objective, value, occurredAt);
     }
 

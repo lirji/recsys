@@ -24,7 +24,7 @@ import java.util.stream.Collectors;
  * 预算控制 / Pacing(docs/05 §4.7)。
  *
  * <ul>
- *   <li><b>实时熔断</b>:每次计费 {@link #charge} 累加 {@code ad:budget:{adv}:{today}};
+ *   <li><b>实时熔断</b>:保留切换前原日消费，只读合并经核实的独立增量投影。
  *       {@link #overBudget} 把当日花费 ≥ 日预算的广告主挑出,召回后过滤掉。</li>
  *   <li><b>平滑(pacing)</b>:{@link #pacingFactor} 读 {@code ad:pacing:{adv}}(离线/近线 PID 控制器
  *       按"理想花费曲线 vs 实际"产出的折扣系数 ∈ (0,1]),乘到出价上,避免上午花光。缺失=1.0。</li>
@@ -81,7 +81,7 @@ public class PacingService {
         }
         try {
             Map<Long, Double> budgets = dailyBudgets(advertiserIds);
-            String today = LocalDate.now().format(DAY);
+            String today = LocalDate.now(java.time.ZoneId.of("Asia/Shanghai")).format(DAY);
             Set<Long> over = new HashSet<>();
             for (Long adv : advertiserIds) {
                 double budget = budgets.getOrDefault(adv, Double.MAX_VALUE);
@@ -151,26 +151,35 @@ public class PacingService {
         }
     }
 
-    /** 计费扣减:当日花费累加 price(元)。pacing 关闭/Redis 失败时静默(不阻塞返回)。 */
-    public void charge(long advertiserId, double price) {
-        if (!props.getPacing().isEnabled() || price <= 0) {
-            return;
-        }
-        try {
-            String key = RedisKeys.adBudget(advertiserId, LocalDate.now().format(DAY));
-            // 用整数分计数避免浮点累加误差
-            Long after = redis.opsForValue().increment(key, Math.round(price * 100));
-            if (after != null && after == Math.round(price * 100)) {
-                redis.expire(key, BUDGET_TTL); // 首次创建时设 TTL
-            }
-        } catch (Exception e) {
-            log.debug("预算扣减失败 adv={} price={}: {}", advertiserId, price, e.getMessage());
+    // 同一日只追加非负分，因此累计本身就是单调版本。按十进制串比较，避免 Lua 浮点丢失大整数。
+    private static final org.springframework.data.redis.core.script.DefaultRedisScript<Long> PROJECT =
+            new org.springframework.data.redis.core.script.DefaultRedisScript<>("""
+                    local prior=redis.call('GET',KEYS[1])
+                    local value=ARGV[1]
+                    if prior and (#prior>#value or (#prior==#value and prior>=value)) then return 0 end
+                    redis.call('SET',KEYS[1],value,'EX',ARGV[2])
+                    return 1
+                    """,Long.class);
+
+    /** 原日原号投影隔离于旧累加器，重放不覆盖更晚到达的已提交版本。 */
+    void project(long advertiserId,String day,long cents) {
+        if (props.getPacing().isEnabled() && cents > 0) {
+            redis.execute(PROJECT,List.of(RedisKeys.adBudget(advertiserId,"verified-"+day)),
+                    Long.toString(cents),Long.toString(BUDGET_TTL.toSeconds()));
         }
     }
 
     private double spent(long advertiserId, String day) {
         String v = redis.opsForValue().get(RedisKeys.adBudget(advertiserId, day));
-        return v == null ? 0.0 : Long.parseLong(v) / 100.0; // 分 → 元
+        String verified = redis.opsForValue().get(RedisKeys.adBudget(advertiserId, "verified-"+day));
+        long opening = v == null ? 0 : Long.parseLong(v);
+        long delta = verified == null ? 0 : Long.parseLong(verified);
+        try {
+            return Math.addExact(opening, delta) / 100.0;
+        } catch (ArithmeticException overflow) {
+            // 篡改或异常期初不能把溢出解释为负消费并放行。
+            return Double.POSITIVE_INFINITY;
+        }
     }
 
     private Map<Long, Double> dailyBudgets(Collection<Long> advertiserIds) {

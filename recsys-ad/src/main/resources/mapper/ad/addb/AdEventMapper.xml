@@ -17,4 +17,43 @@
     <insert id="insertFeedback">
         INSERT INTO ad_event(request_id,user_id,ad_id,event_type) VALUES(#{requestId},#{userId},#{adId},#{event})
     </insert>
+    <select id="legacyReady" resultType="boolean" useCache="false" flushCache="true">
+        SELECT to_regclass('ad_legacy_v1.verified') IS NOT NULL AND to_regclass('ad_legacy_v1.accepted') IS NOT NULL
+    </select>
+    <select id="lockVerified" resultType="com.recsys.ad.persistence.mapper.addb.AdEventMapper$Legacy" useCache="false" flushCache="true">
+        SELECT v.request_id AS "requestId",v.ad_id AS "adId",v.advertiser_id AS "advertiserId",v.user_id AS "userId",
+               v.charge,v.cents,to_char(v.budget_day,'YYYYMMDD') AS day
+        FROM ad_legacy_v1.verified v JOIN ad_event e ON e.id=v.impression_id
+        WHERE v.request_id=#{requestId} AND v.ad_id=#{adId} AND v.user_id=#{userId}
+          AND e.request_id=v.request_id AND e.ad_id=v.ad_id AND e.user_id=v.user_id
+          AND e.event_type='IMPRESSION' AND e.position=v.position_no AND e.ts::date=v.budget_day
+          AND e.charged_price::numeric*100=v.cents
+          AND NOT EXISTS (SELECT 1 FROM ad_event x WHERE x.request_id=v.request_id AND x.ad_id=v.ad_id
+                          AND x.event_type='IMPRESSION' AND x.id&lt;&gt;e.id)
+        FOR UPDATE OF v,e
+    </select>
+    <select id="accepted" resultType="java.lang.Long" useCache="false" flushCache="true">
+        SELECT spent FROM ad_legacy_v1.accepted
+        WHERE request_id=#{q.requestId} AND ad_id=#{q.adId} AND kind=#{kind}
+    </select>
+    <select id="feedback" resultType="java.lang.Long" affectData="true" flushCache="true">
+        INSERT INTO ad_event(request_id,user_id,ad_id,event_type)
+        SELECT v.request_id,v.user_id,v.ad_id,#{kind}
+        FROM ad_legacy_v1.verified v JOIN ad_event e ON e.id=v.impression_id
+        WHERE v.request_id=#{q.requestId} AND v.ad_id=#{q.adId}
+          AND e.ts &lt;= (clock_timestamp() AT TIME ZONE 'Asia/Shanghai')
+          AND e.ts + interval '2 hours' &gt; (clock_timestamp() AT TIME ZONE 'Asia/Shanghai')
+          AND NOT EXISTS (SELECT 1 FROM ad_event x WHERE x.request_id=v.request_id AND x.ad_id=v.ad_id
+                          AND x.event_type=#{kind})
+        RETURNING id
+    </select>
+    <insert id="accept">
+        INSERT INTO ad_legacy_v1.accepted(request_id,ad_id,kind,event_id,spent)
+        VALUES(#{q.requestId},#{q.adId},#{kind},#{id},#{spent})
+    </insert>
+    <select id="projectedCents" resultType="long" useCache="false" flushCache="true">
+        SELECT COALESCE(SUM(a.spent),0)::bigint
+        FROM ad_legacy_v1.verified v JOIN ad_legacy_v1.accepted a USING(request_id,ad_id)
+        WHERE v.advertiser_id=#{q.advertiserId} AND v.budget_day=to_date(#{q.day},'YYYYMMDD')
+    </select>
 </mapper>
