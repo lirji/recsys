@@ -672,3 +672,165 @@ def verify_sessions(mode,rows):
                 for (i,a),(j,b) in zip(expected,row['ranking'])),'分值或顺序错误')
     require(len(set(device_refs.values()))==2,'会话复用')
     return 'MEASURED','SERVICE_ONLY_NO_BROWSER_SESSION'
+
+
+def merge_extension(stage,result,extension):
+    """只增加图片事实和带域前缀的版本引用，不覆盖交付/会话证据。"""
+    from batch2_windows import digest
+    if stage in ('seed','delta','read'):
+        key='restored' if stage=='read' else 'expected'
+        extra=extension[key]
+        require(extra and all(row['key'].startswith('41/') for row in extra),'增量键跨域')
+        result[key]=result[key]+extra
+    if stage in ('seed','replay'):
+        result['refs'].update({'41/'+k:v for k,v in extension['refs'].items()})
+    if stage in ('delta','replay'):
+        result['watermarks']={k:digest([result['watermarks'][k],extension['watermarks'][k]])
+                              for k in ('revocation','deletion')}
+    if stage=='delta':
+        result['commits']=sorted(result['commits']+extension['commits'],key=lambda r:r['atMs'])
+    require(not extension.get('offsets') and not extension.get('resumed') and not extension.get('faults'),
+            '图片域产生了未登记的独立来源')
+    return result
+
+
+def frozen_natural(ctx):
+    """两模式的 15 运行号不能相同，拒绝自行挑选旧目录或信任新写入的摘要。"""
+    base=ctx['data']/'isolated'
+    index=base/'natural-inputs.json'
+    require(index.is_file() and index==index.resolve(),'NATURAL_SOURCE_BINDINGS_MISSING')
+    bindings=json.loads(index.read_bytes())
+    require(set(bindings)=={'in-process','grpc'} and len({item['runId'] for item in bindings.values()})==2,
+            'NATURAL_SOURCE_REUSED')
+    pin=bindings[ctx['mode']]
+    run=str(uuid.UUID(pin['runId']))
+    folder=base/run
+
+    def load(name,expected):
+        path=folder/(name+'.json')
+        require(path.resolve()==path and path.is_file(),'自然域输入越界')
+        raw=path.read_bytes()
+        require(sha256(raw).hexdigest()==expected,'自然域实链输入漂移')
+        return json.loads(raw)
+    info=load('feed',pin['feedSha256'])
+    flow=load('flow-joins',info['flowSha256'])
+    source=load('natural',info['naturalSha256'])
+    require(info['runId']==source['runId']==run and source['flowSha256']==info['flowSha256']
+            and info['contextRef']==flow['ui']['view']['operationId'],'自然域批次不匹配')
+    verify_flow(flow)
+    tables=source['tables']
+    require(set(tables)==set(NATURAL_TABLES+BEHAVIOR_TABLES) and all(tables.values())
+            and all(row['traffic']=='ISOLATED' for row in tables['personal_receipt_v1.exposure']),
+            '缺少隔离原文或混入非隔离流量')
+    assert_recovery_rows(tables)
+    return info,flow,tables
+
+
+def natural_init(ctx,sql):
+    info,flow,tables=frozen_natural(ctx)
+    state=ctx['state']
+    extended=ctx['phase']=='extended'
+    projection=dict(subject=info['subject'],source=info['source'],view=flow['ui']['view'],
+                    click=flow['ui']['click']['commandId'],extended=extended)
+    if extended:
+        projection.update(device=secrets.token_hex(32),open=str(uuid.uuid4()),close=str(uuid.uuid4()))
+    with (ctx['root']/'natural-source.json').open('x') as out:
+        json.dump(projection,out)
+    state.update(projection=projection,run=info['runId'],revoke=str(uuid.uuid4()))
+    schema=(PROJECT/'recsys-offline/sql/01_schema.sql').read_text()
+    sql("CREATE TABLE app_user(user_id bigint PRIMARY KEY); COMMENT ON TABLE app_user IS '恢复来源'; "
+        "COMMENT ON COLUMN app_user.user_id IS '合成用户'; INSERT INTO app_user VALUES(7);"+
+        schema[schema.index('CREATE TABLE IF NOT EXISTS user_behavior'):])
+    install(sql,'recsys-user','preferences')
+    install(sql,'recsys-rec-engine','personal-delivery',1)
+    install(sql,'recsys-behavior','behavior-events')
+    install(sql,'recsys-behavior','personal-receipt',2 if extended else 1)
+    # 仅替换本次空库迁移自动生成的空来源。历史原始主键、摘要及外键按生成顺序导入。
+    require(sql('SELECT count(*) FROM behavior_event_outbox')=='0','目标库已存在行为')
+    statements=['BEGIN','TRUNCATE behavior_event_source CASCADE']
+    for table in NATURAL_TABLES+BEHAVIOR_TABLES:
+        body=json.dumps(tables[table],allow_nan=False).encode().hex()
+        statements.append(f"INSERT INTO {table} SELECT * FROM json_populate_recordset(NULL::{table},"
+                          f"convert_from(decode('{body}','hex'),'UTF8')::json)")
+    statements+=["SELECT setval(pg_get_serial_sequence('user_behavior','id'),max(id)) FROM user_behavior",'COMMIT']
+    sql(';'.join(statements))
+    click,=[r for r in flow['fact']['receipt'] if r['kind']=='CLICK']
+    state['independent']=dict(delivery=info['deliveryId'],receipt=click['receipt_id'],event=click['event_id'],
+                              observed=click['observed_ms'],wire=click['wire_payload_sha256'],behavior=click['behavior_id'],
+                              item=click['item_id'],subject=info['subject'])
+
+
+def natural_observe(stage,ctx):
+    """可单独复验的历史回查、撤权、35 服务层及 41 图片恢复，缺双版本时不得签发兼容结论。"""
+    from batch2_windows import digest,joint_step
+    state=ctx.get('state',{})
+    cls='com.recsys.platform.batch2.Batch2PersonalHost'
+    if stage=='cleanup':
+        return joint_step(stage,ctx,'natural',MODULES,cls)
+    pg=ctx.get('pg',{})
+    require(ctx.get('domain')=='natural' and ctx.get('shards')==[pg] and pg.get('PGUSER')=='writer_natural'
+            and pg.get('PGDATABASE')=='natural' and pg.get('PGHOST')=='127.0.0.1' and pg.get('PGPORT','').isdigit()
+            and set(pg)=={'PGUSER','PGDATABASE','PGHOST','PGPORT','PGPASSWORD'},'非独占自然域')
+    order=[('seed','old'),('delta','old'),('replay','new'),('read','new'),('replay','return'),('read','return')]
+    pos=state.get('pos',0)
+    require(pos<len(order) and order[pos]==(stage,ctx['site']),'自然域阶段错序')
+
+    def sql(statement):
+        return subprocess.run(['psql','-XAtq','-v','ON_ERROR_STOP=1'],env=dict(pg,PATH=os.environ['PATH']),
+                              input=statement,text=True,capture_output=True,check=True,timeout=60).stdout.strip()
+    if stage=='seed':
+        natural_init(ctx,sql)
+    if stage in ('delta','replay'):
+        changed=sql("UPDATE preferences_v1.preference_head SET enabled=false WHERE enabled RETURNING user_id")
+        require(changed==('' if ctx['site']=='return' else '7'),'撤权对象不符')
+        revoked_ms=time.time_ns()//1000000
+    observed=joint_step(stage,ctx,'natural',MODULES,cls)
+    row,=records("""SELECT e.delivery_id AS delivery,f.receipt_id AS receipt,f.event_id AS event,
+        f.observed_ms AS observed,b.id AS behavior,o.wire_payload_sha256 AS wire,b.item_id AS item,
+        e.subject,h.enabled FROM personal_receipt_v1.fact f
+        JOIN personal_receipt_v1.exposure e USING(scope,exposure_id)
+        JOIN personal_delivery_v1.delivery_snapshot s USING(scope,delivery_id,exposure_id,receipt_ref,item_id)
+        JOIN preferences_v1.preference_head h USING(scope,subject,source,user_id)
+        JOIN user_behavior b ON b.id=f.behavior_id AND b.action='CLICK' AND b.item_id=e.item_id
+        JOIN behavior_event_outbox o ON o.event_id=f.event_id AND o.behavior_id=b.id
+        WHERE f.kind='CLICK' AND o.status='PUBLISHED'""",sql)
+    seed=stage=='seed'
+    expected=[dict(key='15/'+state['run'],fields=dict(state['independent'],enabled=seed))]
+    actual=[dict(key='15/'+state['run'],fields=row)]
+    require(row['delivery']==observed['delivery'] and row['receipt']==observed['receipt'] if seed else
+            observed['delivery']==observed['receipt']=='FORBIDDEN','回查未按授权状态处理')
+    session=[]
+    if ctx['phase']=='extended':
+        if seed:
+            state['session']=observed['session']
+        session=records("SELECT session_ref AS ref,generation,closed FROM personal_receipt_v1.session_owner",sql)
+        one,=session
+        key='35/'+state['session']
+        expected.append(dict(key=key,fields=dict(ref=state['session'],generation=1 if seed else 2,closed=not seed)))
+        actual.append(dict(key=key,fields=one))
+    require(expected==actual,'自然域恢复读数与原始事实不符')
+    marks=dict(revocation=digest(records('SELECT subject,source,enabled FROM preferences_v1.preference_head WHERE NOT enabled',sql)),
+               deletion=digest(session+records('SELECT item_id FROM personal_delivery_v1.content_grant WHERE NOT enabled ORDER BY item_id',sql)))
+    refs=dict(migration=digest(records('SELECT version,script_sha256 FROM behavior_event_schema_history ORDER BY version',sql)),
+              configVersion=digest(records('SELECT version,traffic,ratio,duration_ms,ttl_ms FROM personal_delivery_v1.policy',sql)),
+              eventVersion=digest(records('SELECT event_type,schema_version FROM behavior_event_outbox ORDER BY event_id',sql)))
+    if seed:
+        return dict(expected=expected,offsets=[],refs=refs)
+    if stage=='delta':
+        commits=[dict(commitId=state['revoke'],atMs=revoked_ms)]
+        if session:
+            commits.append(dict(commitId=state['projection']['close'],atMs=observed['closedMs']))
+        return dict(expected=expected,commits=commits,watermarks=marks)
+    if stage=='replay':
+        return dict(watermarks=marks,refs=refs)
+    return dict(restored=actual,resumed=[],faults=[])
+
+
+def recovery_step(stage,ctx):
+    result=natural_observe(stage,ctx)
+    if ctx.get('phase')=='extended' and (stage!='cleanup' or 'images' in ctx.get('state',{})):
+        import batch2_images
+        child=dict(ctx,root=ctx['root']/'images',state=ctx['state'].setdefault('images',{}))
+        result=merge_extension(stage,result,batch2_images.recovery_step(stage,child))
+    # 版本材料由正式交接提供。只有独立事实时交由联合恢复的版本校验明确拒绝。
+    return result

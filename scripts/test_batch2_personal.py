@@ -55,5 +55,21 @@ class Personal(unittest.TestCase):
             p.assert_recovery_rows({'data':[{'Authorization':'Bearer ignored'}]})
 
 
+    def test_no_recovery_cross_role_or_fabricated_versions(self):
+        self.assertEqual({}, p.recovery_step('cleanup',{}))
+        with self.assertRaises(ValueError):
+            p.recovery_step('seed',dict(domain='natural',shards=[],pg={}))
+        with self.assertRaises(ValueError):
+            p.merge_extension('seed',dict(expected=[],refs={}),dict(expected=[dict(key='35/b')],offsets=[],refs={}))
+
+    def test_extension_evidence_stays_separate(self):
+        base=dict(expected=[dict(key='15/x')],commits=[dict(atMs=5)],watermarks={'revocation':'a','deletion':'b'})
+        image=dict(expected=[dict(key='41/x')],commits=[dict(atMs=4)],watermarks={'revocation':'c','deletion':'d'})
+        result=p.merge_extension('delta',base,image)
+        self.assertEqual([4,5],[c['atMs'] for c in result['commits']])
+        self.assertEqual(['15/x','41/x'],[r['key'] for r in result['expected']])
+        self.assertEqual(64,len(result['watermarks']['revocation']))
+
+
 if __name__=='__main__':
     unittest.main()
