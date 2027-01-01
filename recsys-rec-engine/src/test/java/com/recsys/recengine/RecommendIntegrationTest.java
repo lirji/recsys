@@ -65,8 +65,30 @@ class RecommendIntegrationTest {
     static final GenericContainer<?> REDIS =
             new GenericContainer<>(DockerImageName.parse("redis:7-alpine")).withExposedPorts(6379);
 
+    private static final String SECRET = java.util.UUID.randomUUID().toString();
+
+    @org.springframework.boot.test.mock.mockito.MockBean
+    com.lrj.authz.protocol.AuthzEngine authz;
+
+    /** 沿用真实内部认证和对象校验，只有隔离测试的操作员可调用种子请求。 */
+    org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder authorizedGet(String path) {
+        return get(path).header("X-Internal-Auth", com.recsys.platform.security.InternalToken.mint(
+                "operator", "ADMIN", "edge", 60, java.time.Instant.now().getEpochSecond(), SECRET));
+    }
+
+    @Test void anonymousOrdinaryAndRevokedUsersCannotReadSeed() throws Exception {
+        mockMvc.perform(get("/api/recommend?userId=1")).andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/api/recommend?userId=1").header("X-Internal-Auth",
+                com.recsys.platform.security.InternalToken.mint("operator", "USER", "edge", 60,
+                        java.time.Instant.now().getEpochSecond(), SECRET))).andExpect(status().isForbidden());
+        org.mockito.Mockito.reset(authz);
+        mockMvc.perform(authorizedGet("/api/recommend?userId=1")).andExpect(status().isForbidden());
+    }
+
     @DynamicPropertySource
     static void props(DynamicPropertyRegistry r) {
+        r.add("recsys.security.internal-secret", () -> SECRET);
+        r.add("recsys.integration.scope", () -> "recommend-integration");
         r.add("spring.datasource.url", POSTGRES::getJdbcUrl);
         r.add("spring.datasource.username", POSTGRES::getUsername);
         r.add("spring.datasource.password", POSTGRES::getPassword);
@@ -105,6 +127,10 @@ class RecommendIntegrationTest {
 
     @BeforeEach
     void seed() {
+        for (String action : List.of("deliver", "diagnose", "override")) {
+            org.mockito.Mockito.when(authz.check(org.mockito.Mockito.any(), org.mockito.Mockito.eq(action),
+                    org.mockito.Mockito.any(), org.mockito.Mockito.any())).thenReturn(true);
+        }
         jdbc.execute("TRUNCATE item, item_embedding, app_user, user_behavior, user_embedding "
                 + "RESTART IDENTITY CASCADE");
         String[] cats = {"Action", "Drama", "Comedy", "SciFi"};
@@ -227,7 +253,7 @@ class RecommendIntegrationTest {
 
     @Test void queryCannotPopulateOrdinaryKey() throws Exception {
         for (String route : List.of("/api/search","/api/recommend","/api/feed")) {
-            mockMvc.perform(get(route).param("userId","887766").param("q","Movie").param("scene","search")
+            mockMvc.perform(authorizedGet(route).param("userId","887766").param("q","Movie").param("scene","search")
                     .param("size","3")).andExpect(status().isOk());
             assertThat(redis.hasKey(com.recsys.common.constant.RedisKeys.recommendResult(887766,"search",3,null))).isFalse();
         }
@@ -248,13 +274,13 @@ class RecommendIntegrationTest {
         var executions = countMetric("recsys.rank");
         var keys = redis.keys("*");
         org.mockito.Mockito.clearInvocations(embedding, adCatalog);
-        mockMvc.perform(get("/api/recommend?userId=887767&recallChannels=SEMANTIC"))
+        mockMvc.perform(authorizedGet("/api/recommend?userId=887767&recallChannels=SEMANTIC"))
                 .andExpect(status().isServiceUnavailable());
         List<RecommendItem> previews = new ArrayList<>();
         for (String route : List.of("recommend?explain=true","recommend?rankStrategy=onnx",
                 "recommend?recallChannels=HOT","recommend?rerankStrategy=v1&explain=true",
                 "search?q=Movie&explain=true")) {
-            String json = mockMvc.perform(get("/api/" + route).param("userId", Long.toString(user))
+            String json = mockMvc.perform(authorizedGet("/api/" + route).param("userId", Long.toString(user))
                             .param("size", "5")).andExpect(status().isOk())
                     .andReturn().getResponse().getContentAsString();
             var preview = objectMapper.readValue(json, RecommendResponse.class);
@@ -289,7 +315,7 @@ class RecommendIntegrationTest {
     }
 
     RecommendResponse recommend(long userId, int size) throws Exception {
-        String json = mockMvc.perform(get("/api/recommend")
+        String json = mockMvc.perform(authorizedGet("/api/recommend")
                         .param("userId", String.valueOf(userId))
                         .param("size", String.valueOf(size)))
                 .andExpect(status().isOk())
