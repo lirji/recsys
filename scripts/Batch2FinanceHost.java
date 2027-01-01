@@ -256,6 +256,13 @@ public final class Batch2FinanceHost {
             if(issued.qualificationRef()==null) throw new IllegalStateException("未签发跨日资格");
         }
 
+        Extension extension;
+        public void extend() throws Exception {extension=new Extension(current);}
+        public void replayExtension() {if(extension!=null) extension.replay(current);}
+        public Map<String,Object> extension(boolean expected) {
+            return extension==null?Map.of():expected?extension.expected():extension.read(current);
+        }
+
         public void connect(PostgreSQLContainer<?> db) throws Exception {
             current=new PilotFixture(db,lab.f.scope);
         }
@@ -283,6 +290,61 @@ public final class Batch2FinanceHost {
             if(!receipt.accepted()) throw new IllegalStateException("跨日核对失败");
             return Map.of("name","midnight","trigger",start,"observed",frozen,"disabled",restored,"recovered",
                 Map.of("atMs",System.currentTimeMillis(),"qualification",read()));
+        }
+    }
+    /** 增量恢复单独保留首分、独立阴性与渠道已收但本地未知的充值。 */
+    public static final class Extension {
+        final String trial=UUID.randomUUID().toString(),model=digest(trial);
+        final String subject=digest("trial-user");
+        final UUID command;
+        final TrialAssignmentService.Candidate candidate;
+        final TrialAssignmentService.Observation outcome;
+        final boolean treatment,validation;
+
+        public Extension(PilotFixture f) throws Exception {
+            long now=f.ledger.sql.now();
+            f.jdbc.update("""
+                INSERT INTO ad_trial_v1.policy(scope,trial,source,advertiser_id,objective,outcome_source,approval,traffic,
+                salt,model_sha,start_ms,end_ms,horizon_ms,treatment_bps,validation_bps,tolerance_bps,minimum_arm,
+                admission,observation,review)
+                VALUES(?,?, 'app',7,'visit','independent','test','ISOLATED',?,?,?,?,1000,5000,5000,500,200,true,true,true)
+                """,f.scope,trial,digest("salt"),model,now-1000,now+300000);
+            candidate=new TrialAssignmentService.Candidate(trial,"app",7,subject,UUID.randomUUID(),18,digest("slot"),model,22000);
+            var service=new TrialAssignmentService(f.store);
+            var a=service.enter(candidate);
+            if(a.arm()==TrialAssignmentService.Arm.UNKNOWN) throw new IllegalStateException();
+            treatment=a.arm()==TrialAssignmentService.Arm.TREATMENT;
+            validation=a.validation();
+            var top=f.apply(Action.TOP_UP,"7",null);
+            command=top.commandId();
+            f.approve(top);
+            if(f.funds.dispatch(7,command,LOSE_ACK).state()!=State.UNKNOWN) throw new IllegalStateException();
+            outcome=new TrialAssignmentService.Observation(trial,subject,UUID.randomUUID(),false,null,a.matureMs(),digest("no-visit"));
+            Thread.sleep(Math.max(0,10+a.matureMs()-f.ledger.sql.now()));
+            service.observe("independent",7,"visit",outcome);
+        }
+
+        public void replay(PilotFixture f) {
+            var service=new TrialAssignmentService(f.store);
+            if((service.enter(candidate).arm()==TrialAssignmentService.Arm.TREATMENT)!=treatment) throw new IllegalStateException();
+            service.observe("independent",7,"visit",outcome);
+            if(f.funds.dispatch(7,command).state()!=State.POSTED) throw new IllegalStateException();
+        }
+
+        public Map<String,Object> expected() {
+            return Map.of("trial",trial,"score",22000,"treatment",treatment,"validation",validation,"result",false,
+                "command",command.toString(),"state","POSTED","amount",7000000);
+        }
+
+        public Map<String,Object> read(PilotFixture f) {
+            return f.jdbc.queryForMap("""
+                SELECT p.trial,p.score_ppm AS score,p.treatment,p.validation,y.result,c.command_id AS command,c.state,c.amount
+                FROM ad_trial_v1.participant p JOIN ad_trial_v1.outcome y USING(scope,trial,subject)
+                JOIN ad_trial_v1.opportunity o USING(scope,trial,subject)
+                JOIN finance_v1.command c USING(scope)
+                JOIN isolated_channel_v1.result r ON r.command_id=c.command_id AND r.scope=c.scope
+                WHERE p.scope=? AND p.trial=? AND p.subject=? AND o.operation_id=? AND y.observation_id=? AND c.command_id=?
+                """,f.scope,trial,subject,candidate.id().toString(),outcome.id().toString(),command.toString());
         }
     }
 }

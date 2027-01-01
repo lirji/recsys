@@ -77,7 +77,7 @@ public final class Batch2BillingRecovery extends BillingRecoveryPostgresKafkaTes
     String prefix(ChargeMode m) {return table(m).replace("_outbox","");}
     BudgetAccount account() {return snapshots.inspect(new BillingReconciliation.Scope(1,day)).account();}
 
-    void install(Endpoint db) throws Exception {
+    void install(Endpoint db,boolean extended) throws Exception {
         f=new ConversionEventsFixture(db);
         schema=f.jdbc.queryForObject("SELECT current_schema()",String.class);
         for(String path:List.of(PreparationRepository.CONVERSION_MIGRATION,ReconciliationRepository.MIGRATION,
@@ -94,6 +94,7 @@ public final class Batch2BillingRecovery extends BillingRecoveryPostgresKafkaTes
         snapshots=new ReconciliationService(new ReconciliationRepository(f.cpm.sessions),ReconciliationConfiguration.transactions(f.ds));
         day=f.cpm.today();
         pilot=new Batch2FinanceHost.CrossDay(db);
+        if(extended) pilot.extend();
         try(var admin=Admin.create(Map.of("bootstrap.servers",KAFKA.bootstrap()))) {
             for(var m:ChargeMode.values()) {
                 var topic=topic(m);
@@ -145,22 +146,46 @@ public final class Batch2BillingRecovery extends BillingRecoveryPostgresKafkaTes
         }
     }
 
+    long expiresAtMs;
+
+    /** 按签发原号读取三类有效资格，不含故意过期的组。新站不得变更截止。 */
+    long deadline() {
+        long earliest=Long.MAX_VALUE;
+        for(var m:ChargeMode.values()) {
+            String quote=m==ChargeMode.IMPRESSION?"ad_cpm_quote":prefix(m)+"_quote";
+            long value=f.jdbc.queryForObject("SELECT floor(extract(epoch FROM expires_at)*1000)::bigint FROM "
+                +quote+" WHERE quote_id=?",Long.class,active.get(m));
+            earliest=Math.min(earliest,value);
+        }
+        return earliest;
+    }
+
+    static void ensureLive(long now,long deadline) {
+        if(now>=deadline) throw new IllegalStateException("BillingQualificationExpired");
+    }
+
     void finish(ChargeMode mode) {
         var token=tokens.get(mode);
         var cmd=UUID.randomUUID();
         if(mode==ChargeMode.IMPRESSION) {
             var request=new ImpressionReceipt.Command(cmd,"admin",token,1000,5000,true);
             var start=sample("request",cmd);
+            ensureLive(System.currentTimeMillis(),expiresAtMs);
             f.cpm.receipt.accept(request);
             var visible=sample("charges",account().chargedAmount());
             var check=sample("receipt",cmd);
+            ensureLive(System.currentTimeMillis(),expiresAtMs);
             var replay=f.cpm.receipt.accept(request);
             fault("lost_response",start,visible,check,sample("originalLedger",replay.ledgerId()));
         } else if(mode==ChargeMode.CLICK) {
+            ensureLive(System.currentTimeMillis(),expiresAtMs);
             f.clicks.settlement.accept(new ClickSettlement.Command(cmd,"admin",token,ClickSettlement.Kind.VISIBLE,1000,5000,true));
+            ensureLive(System.currentTimeMillis(),expiresAtMs);
             f.clicks.settlement.accept(new ClickSettlement.Command(UUID.randomUUID(),"admin",token,ClickSettlement.Kind.CLICK,0,0,false));
         } else {
+            ensureLive(System.currentTimeMillis(),expiresAtMs);
             f.settlement.acceptVisible(new ConversionSettlement.VisibleCommand(cmd,"admin",token,1000,5000,true));
+            ensureLive(System.currentTimeMillis(),expiresAtMs);
             f.settlement.acceptAuthorizedConversion(new ConversionSettlement.ConversionCommand(1,UUID.randomUUID(),"operator",token,Instant.now().minusMillis(100)));
         }
         var expiredResult=service.recover(command(mode,BillingRecovery.Action.EXPIRE,expired.get(mode)));
@@ -292,6 +317,8 @@ public final class Batch2BillingRecovery extends BillingRecoveryPostgresKafkaTes
                 "state",expected?(timeout?"RELEASED":"CAPTURED"):o.get("after"))));
         }
         rows.add(Map.of("key","pilot","fields",expected?pilot.expected():pilot.read()));
+        var ext=pilot.extension(expected);
+        if(!ext.isEmpty()) rows.add(Map.of("key","trial-finance","fields",ext));
         return rows;
     }
 
@@ -299,9 +326,11 @@ public final class Batch2BillingRecovery extends BillingRecoveryPostgresKafkaTes
         var db=new Endpoint(input.path("shards").get(0));
         switch(input.get("stage").asText()) {
             case "seed" -> {
-                install(db);
+                install(db,input.path("phase").asText().equals("extended"));
+                expiresAtMs=deadline();
+                ensureLive(System.currentTimeMillis(),expiresAtMs);
                 return Map.of("expected",inventory(false),"offsets",positions,"refs",refs(),"broker",KAFKA.getContainerId(),
-                    "pid",ProcessHandle.current().pid());
+                    "expiresAtMs",expiresAtMs,"pid",ProcessHandle.current().pid());
             }
             case "delta" -> {
                 var id=UUID.fromString(json.readTree(event(ChargeMode.CLICK,captured.get(ChargeMode.CLICK)).payload())
@@ -319,12 +348,15 @@ public final class Batch2BillingRecovery extends BillingRecoveryPostgresKafkaTes
                 pilot.connect(db);
                 if(service.recover(delta).status()!=BillingRecovery.Status.ALREADY_TERMINAL) throw new IllegalStateException();
                 if(input.path("site").asText().equals("new")) {
+                    if(deadline()!=expiresAtMs) throw new IllegalStateException("资格期限变更");
                     var observed=sample("pending",pendingCount());
                     for(var mode:ChargeMode.values()) finish(mode);
                     var disabled=sample("resuming",pendingCount());
                     for(var mode:ChargeMode.values()) drain(mode);
                     fault("before_send",before,observed,disabled,sample("backlog",pendingCount()));
                     failures.add(pilot.finish());
+                    pilot.replayExtension();
+                    ensureLive(System.currentTimeMillis(),expiresAtMs);
                 }
                 return Map.of("watermarks",marks(),"refs",refs());
             }

@@ -53,7 +53,10 @@ def launch(key, root, resources, emit, modules, name):
             if mod == modules[0]:
                 child = os.pathsep.join(paths)
         cp = os.pathsep.join(p for p in dict.fromkeys(paths) if len(modules)==1 or '/test-support/' not in p)
-        subprocess.run(['javac','-proc:none','-cp',cp,'-d',str(directory),str(host)], env=env,
+        sources=[host]
+        if host.name=='Batch2UpliftHost.java':
+            sources.append(host.with_name('Batch2TradeHost.java'))
+        subprocess.run(['javac','-proc:none','-cp',cp,'-d',str(directory),*map(str,sources)], env=env,
                        timeout=90, stdout=log, stderr=subprocess.STDOUT, check=True)
         cmd = ['java','-Xmx768m','-Dsurefire.test.class.path='+child,'-cp',cp,name,key,str(directory),tag,str(resources['data'])]
         proc = subprocess.Popen(cmd, env=env, cwd=PROJECT/modules[0], stdout=subprocess.PIPE,
