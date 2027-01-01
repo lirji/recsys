@@ -44,3 +44,10 @@ class Feedback(unittest.TestCase):
                           for n in range(5)])
         with self.assertRaises(ValueError):
             f.validate('late-fill',evidence)
+
+    def test_unknown_bypass_cannot_write(self):
+        row=dict(status=200,unknown=1,writes=0)
+        f.bypassed(row)
+        for change in (dict(unknown=0),dict(writes=1)):
+            with self.assertRaises(ValueError):
+                f.bypassed(dict(row,**change))

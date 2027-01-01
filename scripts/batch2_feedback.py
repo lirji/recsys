@@ -70,6 +70,10 @@ def validate_matrix(records,issued):
     return len(records)
 
 
+def bypassed(row):
+    require(row['status']==200 and row['unknown']>0 and row['writes']==0,'未知状态漏报或写回缓存')
+
+
 def validate(mode, evidence):
     if mode=='late-fill':
         ids=evidence['A']+evidence['B']
@@ -116,10 +120,21 @@ def validate(mode, evidence):
                         and r['outbox']['status']=='PUBLISHED','发件与位点不一致')
                 offsets[part]+=1
             if mode=='unknown':
-                require([p['status'] for p in r['bad']]==[503,503] and [p['items'] for p in r['recovered']]==[[2,3,4]]*2,
+                bypassed(r['compat'])
+                require(all(p['unknown']>0 and p['writes']==0 for p in r['bad'])
+                        and [p['status'] for p in r['bad']]==[503,503] and [p['items'] for p in r['recovered']]==[[2,3,4]]*2,
                         '未知当空集或恢复缺失')
         result[source]=dict(cold=latency(rows[:1]),warm=latency(rows[1:]),next=offsets,
                             same=(len(rows)-1)//2,cross=len(rows)//2)
+        if mode=='unknown' and source=='replica':
+            recovery=rows[-1]['loss']
+            for key in ('missingSet','missingMetadata'):
+                require(len(recovery[key])==2 and all(p['status']==503 and p['unknown']>0 and p['writes']==0
+                        for p in recovery[key]),'副本缺损仍可读')
+            require(recovery['positions']==[r['next'],r['next']+1] and recovery['members']==['1','21']
+                    and recovery['generation']==1,'副本重放未追平')
+            require(rows[-1]['pressure']==['FeedbackCacheProbe.run','boundsWaitersAndDoesNotShareDeliveryIds',
+                    'leaderFailureReleasesAllSlots','invalidationStormLeavesRoomForColdUsers'],'缺占位与等待断言')
         if mode=='fresh-page':
             result[source]['boundaries']=validate_matrix(rows[-1]['matrix'],issued)
     return result
