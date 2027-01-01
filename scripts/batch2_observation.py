@@ -105,11 +105,38 @@ def http(endpoint):
         return data
 
 
+def monitor_network(app):
+    """本地 Docker 默认池可能耗尽。由守护进程原子核验 /28 是否空闲，禁止接管已有网络。"""
+    from batch2 import local_docker
+
+    if os.getenv('DOCKER_CONFIG'):
+        raise ValueError('拒绝 Docker 配置覆盖')
+    local_docker()
+    require(re.fullmatch('[a-f0-9]{14}', app.nonce) and app.label == 'recsys.authorized=' + app.nonce)
+    app.name = 'rx19-' + app.nonce
+    # 从 10.224.0.0/12 内按本轮标签选择起点。仅地址重叠可重试，其他错误立即停止。
+    for attempt in range(8):
+        slot = (int(app.nonce, 16) + attempt) % 65536
+        subnet = f'10.{224 + slot // 4096}.{slot // 16 % 256}.{slot % 16 * 16}/28'
+        result = subprocess.run(
+            ['docker', '--host', 'unix:///var/run/docker.sock', 'network', 'create', '--driver', 'bridge',
+             '--subnet', subnet, '--label', app.label, app.name],
+            text=True, capture_output=True, timeout=30, check=False,
+        )
+        if result.returncode:
+            if 'overlap' in result.stderr.lower():
+                continue
+            raise RuntimeError('监控独占网络创建失败')
+        network = result.stdout.strip()
+        require(re.fullmatch('[0-9a-f]{64}', network))
+        app.stack.callback(app.remove, 'network', network)
+        return network
+    raise RuntimeError('监控独占子网冲突')
+
+
 def pair(app, lab, instrumented):
     """Tempo 仅用本轮独占地址，Prometheus 只读本批两个目标，禁止启用共享告警和外部写出。"""
-    app.name = 'rx19-' + app.nonce
-    network = run('docker', 'network', 'create', '--label', app.label, app.name)
-    app.stack.callback(app.remove, 'network', network)
+    network = monitor_network(app)
     tempo, otlp, prom = port(), port(), port()
     config = app.directory / 'tempo.yml'
     config.write_bytes((ROOT / 'docker/monitoring/tempo.yaml').read_bytes())
