@@ -36,7 +36,7 @@
         SELECT spent FROM ad_legacy_v1.accepted
         WHERE request_id=#{q.requestId} AND ad_id=#{q.adId} AND kind=#{kind}
     </select>
-    <select id="feedback" resultType="java.lang.Long" affectData="true" flushCache="true">
+    <select id="feedback" resultType="java.lang.Long" affectData="true" useCache="false" flushCache="true">
         INSERT INTO ad_event(request_id,user_id,ad_id,event_type)
         SELECT v.request_id,v.user_id,v.ad_id,#{kind}
         FROM ad_legacy_v1.verified v JOIN ad_event e ON e.id=v.impression_id
