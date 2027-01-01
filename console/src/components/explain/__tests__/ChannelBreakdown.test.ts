@@ -38,7 +38,7 @@ describe('deriveChannelStats', () => {
     expect(stats[2]).toEqual({ channel: 'I2I', rawCount: 20, contribution: 10, survived: 0 });
   });
 
-  it('includes channels present only in items.recallFrom (rawCount 0) via union', () => {
+  it('includes channels present only in items.recallFrom (unknown rawCount) via union', () => {
     const explain = {
       stages: [],
       channelRecall: [{ channel: 'VECTOR', rawCount: 10 }],
@@ -47,11 +47,11 @@ describe('deriveChannelStats', () => {
     } as unknown as RecommendExplain;
     const stats = deriveChannelStats(explain, [item(1, ['VECTOR', 'COLD'])]);
     const cold = stats.find((s) => s.channel === 'COLD');
-    expect(cold).toEqual({ channel: 'COLD', rawCount: 0, contribution: 0, survived: 1 });
+    expect(cold).toEqual({ channel: 'COLD', rawCount: null, contribution: null, survived: 1 });
   });
 
   it('counts survival at most once per item even with duplicate recallFrom entries', () => {
     const stats = deriveChannelStats(null, [item(1, ['HOT', 'HOT'])]);
-    expect(stats).toEqual([{ channel: 'HOT', rawCount: 0, contribution: 0, survived: 1 }]);
+    expect(stats).toEqual([{ channel: 'HOT', rawCount: null, contribution: null, survived: 1 }]);
   });
 });

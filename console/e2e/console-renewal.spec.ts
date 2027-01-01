@@ -45,6 +45,7 @@ test('同参重跑、物料独立恢复、追踪返回不重放', async ({ page 
   await page.goBack();
   await expect(page.getByText('恢复的物料')).toBeVisible();
   expect(runs).toBe(2);
+  await expect(page.getByText("历史 (2)")).toBeVisible();
   expect(lookups).toBe(2);
 });
 
