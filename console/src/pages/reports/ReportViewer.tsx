@@ -16,6 +16,8 @@ import PageHeader from '../../components/PageHeader';
 import { useAuth } from '../../hooks/useAuth';
 import { queryKeys } from '../../api/queryKeys';
 
+import { features } from '../../config/features';
+const ReleaseReports = lazy(() => import('./ReleaseReports'));
 const ReportCompare = lazy(() => import('../../components/reports/ReportCompare'));
 
 type Visualization = ComponentType<{ table: ReportTable }>;
@@ -41,6 +43,12 @@ const panels: Record<VizCategory, ReturnType<typeof reportPanel> | undefined> = 
 
 export default function ReportViewer() {
   const { category = 'other' } = useParams();
+  if (category === 'release-audit' && features.quality && features.jobRuns)
+    return (
+      <Suspense fallback={<ChartSkeleton height={260} />}>
+        <ReleaseReports />
+      </Suspense>
+    );
   return <CategoryReports category={category} key={category} />;
 }
 
@@ -62,6 +70,7 @@ function CategoryReports({ category }: { category: string }) {
 
   const panel = panels[vizCategoryOf(selected)];
   const View = panel?.View;
+  const updated = filesOfCat.find((f) => f.fileName === selected)?.modifiedAt;
   const fileQuery = useQuery({
     queryKey: queryKeys.reportFile(selected),
     queryFn: () => {
@@ -110,6 +119,20 @@ function CategoryReports({ category }: { category: string }) {
   return (
     <Space direction="vertical" size={16} style={{ width: '100%' }}>
       {heading}
+      {features.quality && selected && (
+        <div className="quality-filename">
+          <strong>{selected}</strong>
+          <span>
+            文件更新 {updated ? new Date(updated).toLocaleString() : '未知'} ·
+            未提供生成作业和执行结果
+          </span>
+          {category === 'data-quality' && (
+            <Link to={'/data-quality?file=' + encodeURIComponent(selected)}>
+              核对数据水位与异常
+            </Link>
+          )}
+        </div>
+      )}
       {!fileAllowed ? (
         <Alert type="warning" showIcon message="文件不在当前分类索引中，请重新选择。" />
       ) : null}

@@ -515,3 +515,11 @@ body {
     min-height: var(--control-touch);
   }
 }
+
+.quality-filename {
+  min-width: 0;
+  display: grid;
+  gap: var(--gap-hint);
+  overflow-wrap: anywhere;
+}
+.obs-grid strong.quality-date { font-size: var(--font-section); }

@@ -26,6 +26,7 @@ export type VersionReceipt = {
   resultRef?: string;
   version?: string;
   expectedVersion?: string;
+  slot?: string;
 };
 
 function endpoint(resource: CommandResource) {
@@ -35,6 +36,7 @@ function endpoint(resource: CommandResource) {
   return `/api/console/incidents/${encodeURIComponent(identifier(resource.id))}/actions`;
 }
 
+const storage = 'recsys.ops.pending.v1';
 const receipts = new Map<string, VersionReceipt>();
 const listeners = new Set<() => void>();
 export function lastCommand(resource: CommandResource) {
@@ -54,8 +56,36 @@ function notify() {
 }
 onExposureRevoked(() => {
   receipts.clear();
+  try {
+    sessionStorage.removeItem(storage);
+  } catch {
+    /* 存储不可用仍清除内存 */
+  }
   notify();
 });
+
+// 仅在当前标签保留未决号。组织、主体、对象和控制通道共同决定槽位，不落令牌或表单。
+async function pendingSlot(identity: ExposureIdentity, path: string) {
+  const bytes = new TextEncoder().encode(JSON.stringify([identity.scope, path]));
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  if (identity.epoch !== exposureEpoch()) throw new CanceledError();
+  return Array.from(new Uint8Array(digest)).join('-');
+}
+function pendingEntries() {
+  const entries = object(JSON.parse(sessionStorage.getItem(storage) ?? '{}'));
+  requireData(Object.keys(entries).length <= 64);
+  return entries;
+}
+export async function restoreCommand(identity: ExposureIdentity, resource: CommandResource) {
+  const path = endpoint(resource);
+  const slot = await pendingSlot(identity, path);
+  const id = pendingEntries()[slot];
+  if (id != null) {
+    requireData(validCommandId(id));
+    if (!receipts.has(path)) setReceipt(path, { id, state: 'UNCERTAIN', slot });
+  }
+  return true;
+}
 
 // 只保存原编号、状态和版本，不保留草稿、动作原因或操作者。未决操作不被较新的结果挤掉。
 function setReceipt(path: string, result: VersionReceipt) {
@@ -63,6 +93,20 @@ function setReceipt(path: string, result: VersionReceipt) {
     const settled = [...receipts].find(([, value]) => !isOutstanding(value));
     if (!settled) throw new ClientError('CONFLICT');
     receipts.delete(settled[0]);
+  }
+  const slot = result.slot;
+  if (slot) {
+    try {
+      const entries = pendingEntries();
+      if (result.state === 'SENDING') {
+        if (entries[slot] || Object.keys(entries).length >= 64) throw new ClientError('CONFLICT');
+        entries[slot] = result.id;
+      } else if (!isOutstanding(result) && entries[slot] === result.id) delete entries[slot];
+      sessionStorage.setItem(storage, JSON.stringify(entries));
+    } catch {
+      if (result.state === 'SENDING') throw new ClientError('SERVICE_UNAVAILABLE');
+      // 已发出时保留内存回执，不能把存储故障误报成服务端拒绝。
+    }
   }
   receipts.set(path, result);
   notify();
@@ -143,7 +187,7 @@ export async function queryVersionCommand(
     isOutstanding(previous) &&
     previous.state !== 'SENDING'
   )
-    setReceipt(path, { ...result, expectedVersion: previous.expectedVersion });
+    setReceipt(path, { ...result, slot: previous.slot, expectedVersion: previous.expectedVersion });
   return result;
 }
 
@@ -180,6 +224,10 @@ export async function submitVersionCommand(
     requireData(body.assigneeId === undefined && body.targetVersion === undefined);
     validateJobIntent(resource.id, jobAction, body.expectedVersion, body.changes);
   }
+  const slot =
+    features.quality && resource.kind !== 'experiment'
+      ? await pendingSlot(identity, path)
+      : undefined;
   if (isOutstanding(receipts.get(path))) throw new ClientError('CONFLICT');
   if (!globalThis.crypto?.randomUUID || typeof globalThis.structuredClone !== 'function')
     throw new ClientError('SERVICE_UNAVAILABLE');
@@ -189,6 +237,7 @@ export async function submitVersionCommand(
   const save = (receipt: VersionReceipt) =>
     setReceipt(path, {
       ...receipt,
+      slot,
       ...(jobAction ? { jobAction } : {}),
       expectedVersion: body.expectedVersion,
     });

@@ -28,16 +28,18 @@ test('真实 PKCE 登录、归因、原号重试和撤权', async ({ page }) => 
   await page.goto('/me/feed');
   await page.locator('#oidc-tenant').fill(process.env.CASDOOR_ORG!);
   stage('discovery');
-  const discovery = page.waitForResponse(
-    (r) => r.url() === issuer + '/.well-known/openid-configuration',
-    { timeout: 20000 },
-  );
-  // 跳转到身份服务后浏览器可回收原页面的响应体，收到发现文档时立即读取并核验。
-  const [metadata] = await Promise.all([
-    discovery.then((r) => accepted(r, 'discovery')),
+  // 浏览器跳转后会回收原页面响应体。独立直读同一发现地址验证签发者，
+  // 登录请求仍须在浏览器中实际成功，随后核对跳转域、PKCE 与令牌签发者。
+  const endpoint = issuer + '/.well-known/openid-configuration';
+  const document = await page.request.get(endpoint, { maxRedirects: 0 });
+  expect(document.ok()).toBe(true);
+  expect((await document.json()).issuer).toBe(issuer);
+  const [discovery] = await Promise.all([
+    page.waitForResponse((r) => r.url() === endpoint, { timeout: 20000 }),
     page.getByRole('button', { name: '使用统一身份登录' }).click(),
   ]);
-  expect(metadata.issuer).toBe(issuer);
+  stage('discovery-' + discovery.status());
+  expect(discovery.ok()).toBe(true);
   await page.waitForURL((url) => url.origin === issuer, { waitUntil: 'commit', timeout: 20000 });
   const url = new URL(page.url());
   expect(url.searchParams.get('code_challenge_method')).toBe('S256');

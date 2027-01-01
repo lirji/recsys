@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import { Alert, Button, Card, Empty, Input, Modal, Space, Spin, Tag } from 'antd';
-import { Link, useParams } from 'react-router-dom';
+import { features } from '../../config/features';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import PageHeader from '../../components/PageHeader';
 import ScopedPanel from '../../components/ScopedPanel';
@@ -28,9 +29,15 @@ onExposureRevoked(() => {
     /* 禁止写入时仍可查看 */
   }
 });
+function useDigest() {
+  const [params] = useSearchParams();
+  const digest = params.get('digest');
+  return features.quality && digest && /^[a-f0-9]{64}$/.test(digest) ? digest : null;
+}
 type Props = { kind: Kind; identity: ExposureIdentity };
 const opts = { gcTime: 0, retry: false, refetchOnWindowFocus: false, refetchOnReconnect: false };
 export default function Registry({ kind }: { kind: Kind }) {
+  const digest = useDigest();
   const { id, version } = useParams();
   try {
     if (id || version) {
@@ -45,11 +52,13 @@ export default function Registry({ kind }: { kind: Kind }) {
       <PageHeader
         title={kind === 'features' ? '特征管理' : '模型管理'}
         description="隔离环境 · 仅核对执行证据，操作不会切换线上流量"
-        extra={id && <Link to={'/' + kind}>返回版本目录</Link>}
+        extra={
+          id && <Link to={'/' + kind + (digest ? '?digest=' + digest : '')}>返回版本目录</Link>
+        }
       />
       <ScopedPanel>
         {(identity) => (
-          <div key={JSON.stringify([identity, kind, id, version])}>
+          <div key={JSON.stringify([identity, kind, id, version, digest])}>
             {id && version ? (
               <Version kind={kind} resource={id} version={version} identity={identity} />
             ) : (
@@ -63,12 +72,13 @@ export default function Registry({ kind }: { kind: Kind }) {
 }
 
 function Directory({ kind, identity }: Props) {
+  const digest = useDigest();
   const [stack, set] = useState(['']);
   const cursor = stack.at(-1)!;
   const q = useQuery({
     ...opts,
-    queryKey: ['registry', kind, identity, cursor],
-    queryFn: ({ signal }) => list(kind, cursor, identity, signal),
+    queryKey: ['registry', kind, identity, cursor, digest],
+    queryFn: ({ signal }) => list(kind, cursor, identity, signal, digest ?? undefined),
   });
   if (q.isError)
     return (
@@ -83,10 +93,16 @@ function Directory({ kind, identity }: Props) {
   return (
     <Card title="版本目录" extra={<Button onClick={() => q.refetch()}>刷新</Button>}>
       <div className="pilot-stack">
-        {!rows.length && <Empty description="暂无登记版本" />}
+        {digest && (
+          <div className="command-detail">
+            按制品摘要查找 {digest} · 摘要相同不能证明已加载。
+            <Link to={'/' + kind}>清除摘要筛选</Link>
+          </div>
+        )}
+        {!rows.length && <Empty description={digest ? '未找到对应的登记制品' : '暂无登记版本'} />}
         {rows.map((r) => (
           <div className="obs-line" key={path(kind, r)}>
-            <Link to={path(kind, r)}>
+            <Link to={path(kind, r) + (digest ? '?digest=' + digest : '')}>
               {r.resource} / {r.version}
             </Link>
             <span>
@@ -110,6 +126,7 @@ function Directory({ kind, identity }: Props) {
 }
 
 function Version({ kind, resource, version, identity }: Props & Pick<Row, 'resource' | 'version'>) {
+  const digest = useDigest();
   const [blocked, block] = useState(false);
   const q = useQuery({
     ...opts,
@@ -148,6 +165,25 @@ function Version({ kind, resource, version, identity }: Props & Pick<Row, 'resou
             负责人 {owner} · 消费方 {consumers.join('、')}
           </span>
           <span className="mono">清单 {r.digest}</span>
+          {digest && (
+            <Tag>
+              {artifacts.some(
+                (a) =>
+                  a.name === (kind === 'models' ? 'model' : 'generation') && a.digest === digest,
+              )
+                ? '制品摘要匹配'
+                : '未匹配巡检摘要'}
+            </Tag>
+          )}
+          {features.readiness && kind === 'models' && (
+            <Link to="/diagnosis">对照引擎当前就绪与回退</Link>
+          )}
+          {features.quality && (
+            <span>
+              预期 {members.length} 个成员 · 收到 {proof?.probes.length ?? 0} 份探针 ·{' '}
+              {fresh ? '按本次读取核验' : '未确认时效'}
+            </span>
+          )}
           {dependency && (
             <>
               <Link to={path('features', dependency)}>
@@ -213,7 +249,15 @@ function Version({ kind, resource, version, identity }: Props & Pick<Row, 'resou
             kind={kind}
             identity={identity}
             row={r}
-            command={command}
+            command={
+              digest &&
+              !artifacts.some(
+                (a) =>
+                  a.name === (kind === 'models' ? 'model' : 'generation') && a.digest === digest,
+              )
+                ? null
+                : command
+            }
             revoke={() => block(true)}
             refresh={() => q.refetch()}
           />

@@ -5,6 +5,8 @@ export function consoleFeatures(keys = '', build = '', rate = '') {
   const sampleRate = /^(0(\.\d+)?|1(\.0+)?)$/.test(rate) ? Number(rate) : 0;
   const buildId = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,47}$/.test(build) ? build : '';
   return {
+    quality: has('data-quality'),
+    tuning: has('tuning-history'),
     operations: has('operations'),
     operationWrites: has('operations') && has('operation-writes'),
     business: has('business'),

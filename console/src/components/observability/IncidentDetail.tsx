@@ -1,3 +1,4 @@
+import { Link } from 'react-router-dom';
 import { useEffect, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Alert, Button, Select, Spin, Tag, Timeline } from 'antd';
@@ -22,7 +23,7 @@ import {
   type VersionReceipt,
 } from '../../api/versionCommands';
 import { exposureEpoch } from '../../exposure/identity';
-import { useVersionReceipt } from '../../hooks/useVersionReceipt';
+import { useCommandRecovery, useVersionReceipt } from '../../hooks/useVersionReceipt';
 import CommandReceipt from '../CommandReceipt';
 import IncidentLogs from './IncidentLogs';
 
@@ -66,9 +67,10 @@ export default function IncidentDetail({
   }, []);
   const active = () => mounted.current && identity.epoch === exposureEpoch();
   const data = query.isSuccess && !denied ? query.data : undefined;
+  const recovery = useCommandRecovery(identity, resource);
   const pending = isOutstanding(recent);
   const stale = recent?.state === 'COMPLETED' && data?.version === recent.expectedVersion;
-  const locked = pending || busy || query.isFetching || stale;
+  const locked = !recovery.ready || pending || busy || query.isFetching || stale;
   const refresh = async (result?: VersionReceipt) => {
     setProposal(undefined);
     setTarget(undefined);
@@ -126,6 +128,9 @@ export default function IncidentDetail({
     return <Alert type="warning" showIcon message="当前无权查看此事件，请关闭详情并刷新事件列表" />;
   return (
     <div className="command-detail">
+      {recovery.failed && (
+        <Alert type="warning" message="无法恢复本标签未决号，暂停新操作，请按原号核对" />
+      )}
       <div className="catalog-links">
         <strong className="mono">{selected.incidentId}</strong>
         <Button loading={query.isFetching} disabled={busy} onClick={() => void refresh()}>
@@ -148,6 +153,25 @@ export default function IncidentDetail({
             <span>处理人 {data.assigneeLabel ?? '未分配'}</span>
           </div>
           <span>{data.summary}</span>
+          {features.quality && (
+            <div className="obs-line">
+              <span>影响线索 · {sourceNames[data.source]}，时窗重叠不能证明因果</span>
+              {features.series && (
+                <Link
+                  to={
+                    '/observability?tab=history&range=15m&end=' +
+                    Math.floor(data.lastSeenAt / 1000) * 1000
+                  }
+                >
+                  末次信号前 15 分钟
+                </Link>
+              )}
+              <Link to={'/diagnosis?source=' + data.source + '&observed=' + data.lastSeenAt}>
+                复核当前诊断
+              </Link>
+              {data.source === 'data-quality' && <Link to="/data-quality">查看质量历史</Link>}
+            </div>
+          )}
           <div className="action-note">
             首次 {time(data.openedAt)} · 末次信号 {time(data.lastSeenAt)}
           </div>

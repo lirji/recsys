@@ -1,3 +1,4 @@
+import { Versions } from '../reports/ReleaseReports';
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Alert, Button, Empty, Select, Spin, Tag, Typography } from 'antd';
@@ -234,6 +235,16 @@ function Run({ identity, id }: { identity: ExposureIdentity; id: string }) {
             创建于 {time(run.createdAt)} {run.finishedAt && ' · 结束于 ' + time(run.finishedAt)}
           </span>
         </div>
+        {features.quality && (
+          <>
+            <Versions run={run} />
+            <div className="obs-line">
+              <Link to={'/reports/release-audit?run=' + run.runId}>查看巡检文件</Link>
+              <Link to="/alerts?source=data-quality">查看当前质量告警</Link>
+              <span>仅按时间窗核对，不能据此认定原因。执行器暂停后先按原号查询回执。</span>
+            </div>
+          </>
+        )}
         {run.failureCode && (
           <Alert type="error" showIcon message={failureMessage(run.failureCode)} />
         )}
@@ -265,11 +276,14 @@ function Run({ identity, id }: { identity: ExposureIdentity; id: string }) {
           <h2>步骤与检查点</h2>
           <span>按依赖顺序展示已提交分区</span>
         </div>
-        {steps.map((step) => (
+        {steps.map((step, index) => (
           <article className="job-record" key={step.step}>
             <div className="obs-line">
               <Status state={step.state} />
               <b>{stepLabel(step.step)}</b>
+              {features.quality && index > 0 && (
+                <span>前序 {stepLabel(steps[index - 1].step)}</span>
+              )}
               <span>
                 已提交 {step.committed} / {step.parts}
               </span>{' '}
@@ -332,7 +346,9 @@ export default function JobDetail() {
         title="运行详情"
         accent={ACCENTS.rank}
         extra={
-          source === '/ops' ? (
+          source === '/reports/release-audit' ? (
+            <Button onClick={() => navigate(-1)}>返回巡检文件</Button>
+          ) : source === '/ops' ? (
             <Button onClick={() => navigate(-1)}>返回作业列表</Button>
           ) : (
             <Link to="/ops">返回作业列表</Link>

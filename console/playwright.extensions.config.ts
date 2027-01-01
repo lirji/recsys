@@ -18,7 +18,7 @@ export default defineConfig({
       CONSOLE_ISOLATED: 'true',
       VITE_AUTH_MODE: 'legacy',
       VITE_CONSOLE_FEATURES:
-        'recall-decision,registry,registry-writes,traces,trace-assistant,trace-evidence,series,vitals,experience-read,experience-send,incidents,incident-actions,catalog-commands,catalog-writes,catalog-pages,ad-reviews,daily-reports,business,experiment-history,experiment-versions,experiment-commands,readiness,job-runs,job-commands,pilot-campaigns,pilot-campaign-writes,pilot-simulation,pilot-simulation-writes,pilot-conversions,pilot-finance,pilot-finance-writes',
+        'data-quality,tuning-history,recall-decision,registry,registry-writes,traces,trace-assistant,trace-evidence,series,vitals,experience-read,experience-send,incidents,incident-actions,catalog-commands,catalog-writes,catalog-pages,ad-reviews,daily-reports,business,experiment-history,experiment-versions,experiment-commands,readiness,job-runs,job-commands,pilot-campaigns,pilot-campaign-writes,pilot-simulation,pilot-simulation-writes,pilot-conversions,pilot-finance,pilot-finance-writes',
       VITE_EXPERIENCE_SAMPLE_RATE: '1',
       VITE_CONSOLE_BUILD: 'fixture-v1',
     },

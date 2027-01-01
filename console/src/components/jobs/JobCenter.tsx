@@ -287,7 +287,13 @@ function Center({ identity, legacy }: { identity: ExposureIdentity; legacy: Reac
         title="作业与质量"
         accent={ACCENTS.rank}
         description="核对数据版本、检查点和当前质量，按原号追踪每次操作。"
-        extra={features.readiness && <Link to="/diagnosis">查看模型就绪情况</Link>}
+        extra={
+          <div className="obs-line">
+            {features.quality && <Link to="/data-quality">数据质量中心</Link>}
+            {features.tuning && <Link to="/ops?tab=tuning">热配置</Link>}
+            {features.readiness && <Link to="/diagnosis">查看模型就绪情况</Link>}
+          </div>
+        }
       />
       <Tabs
         className="job-tabs"

@@ -171,6 +171,16 @@ export const NAV_DESTINATIONS: NavDestination[] = [
     roles: ['ADMIN', 'ADVERTISER'],
   },
   // —— 数据与模型(MLOps):离线评测/报表/模型/质量 ——
+  ...(features.quality
+    ? [
+        {
+          path: '/data-quality',
+          label: '数据质量中心',
+          group: '数据与模型',
+          roles: ['ADMIN'],
+        } satisfies NavDestination,
+      ]
+    : []),
   {
     path: '/reports',
     label: '评测 / 报表',
@@ -220,9 +230,19 @@ export const NAV_DESTINATIONS: NavDestination[] = [
         { path: '/models', label: '模型管理', group: '数据与模型', roles: ['ADMIN'] },
       ] satisfies NavDestination[])
     : []),
+  ...(features.tuning
+    ? [
+        {
+          path: '/ops?tab=tuning',
+          label: '热配置',
+          group: '平台运维',
+          roles: ['ADMIN'],
+        } satisfies NavDestination,
+      ]
+    : []),
   {
     path: '/ops',
-    label: '热配置 / 作业',
+    label: features.tuning ? '作业中心' : '热配置 / 作业',
     group: '数据与模型',
     keywords: 'ops tuning jobs nacos redis zuoye',
     roles: ['ADMIN'],

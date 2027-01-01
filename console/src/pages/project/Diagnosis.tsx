@@ -69,6 +69,13 @@ export default function Diagnosis() {
           </Button>
         }
       />
+      {features.quality && (
+        <div className="obs-line">
+          <Link to="/data-quality">核对质量检查</Link>
+          {features.jobRuns && <Link to="/reports/release-audit?state=FAILED">排查失败作业</Link>}
+          <span>当前检查不能还原历史请求，缺少采样或版本证据时无法归因。</span>
+        </div>
+      )}
       {features.readiness && <Readiness />}
       {source && (
         <div className="obs-line">

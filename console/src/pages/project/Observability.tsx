@@ -133,6 +133,19 @@ export default function Observability() {
           </Space>
         }
       />
+      {features.quality && (
+        <div className="obs-line">
+          <span>只读查询与体验上报独立。未采样或追踪已过期时无法判断调用原因。</span>
+          {sample && tab === 'live' && (
+            <span>
+              指标观测于 {new Date(sample.checkedAt).toLocaleString()} ·{' '}
+              {Date.now() - sample.checkedAt > 30000
+                ? '超过两个刷新周期，需复核'
+                : '按观测时刻解读'}
+            </span>
+          )}
+        </div>
+      )}
       <Tabs
         activeKey={tab}
         onChange={(key) => setParams(key === 'live' ? {} : { tab: key })}

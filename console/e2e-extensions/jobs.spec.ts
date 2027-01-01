@@ -250,6 +250,10 @@ test('预检必须先收到原号成功回执，运行失联不重发，历史�
   await page.getByRole('button', { name: '确认提交' }).click();
   await expect(page.getByText(/未收到可核验/)).toBeVisible();
   await expect(page.getByRole('button', { name: '开始运行' })).toBeDisabled();
+  await page.reload();
+  await page.getByRole('tab', { name: '已登记计划' }).click();
+  await expect(page.getByText(commandId, { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: '开始运行' })).toBeDisabled();
   await page.getByRole('tab', { name: '我的回执' }).click();
   await expect(page.getByText(commandId, { exact: true })).toBeVisible();
   await expect(page.getByRole('link', { name: '查看运行' })).toHaveAttribute(
@@ -316,4 +320,28 @@ test('部署就绪、清单外实例和实际采用分开显示', async ({ page 
   await expect(page.getByText('尚未全部就绪')).toBeVisible();
   await expect(page.getByText('572')).toBeVisible();
   await screens(page, 'readiness');
+});
+
+test('巡检文件导出前撤权，清除已显示的数据且不生成下载', async ({ page }) => {
+  let reads = 0,
+    downloads = 0;
+  page.on('download', () => downloads++);
+  await page.route('**/api/console/jobs/' + id, (r) =>
+    ++reads === 1
+      ? r.fulfill({
+          json: {
+            ...detail,
+            run: { ...run, state: 'SUCCEEDED', failureCode: null },
+            metrics: [quality],
+          },
+        })
+      : r.fulfill({ status: 403, json: {} }),
+  );
+  await page.goto('/reports/release-audit?run=' + id);
+  await expect(page.getByText('STALE', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: '导出 CSV' }).click();
+  await expect(page.getByText('重新读取')).toBeVisible();
+  await expect(page.getByText('STALE', { exact: true })).toHaveCount(0);
+  expect(reads).toBe(2);
+  expect(downloads).toBe(0);
 });

@@ -12,7 +12,7 @@ import {
 } from '../../api/versionCommands';
 import { features } from '../../config/features';
 import { exposureEpoch } from '../../exposure/identity';
-import { useVersionReceipt } from '../../hooks/useVersionReceipt';
+import { useCommandRecovery, useVersionReceipt } from '../../hooks/useVersionReceipt';
 import CommandReceipt from '../CommandReceipt';
 
 export function Status({ state }: { state: string }) {
@@ -85,11 +85,12 @@ function Operation({
 }: Props & { action?: JobAction; control?: boolean }) {
   const resource: CommandResource = { kind: 'job', id: plan.planId, control };
   const receipt = useVersionReceipt(resource);
+  const recovery = useCommandRecovery(identity, resource);
   const pending = isOutstanding(receipt);
   const [confirmation, setConfirmation] = useState<JobAction>();
   const [failure, setFailure] = useState('');
   const [open, setOpen] = useState(false);
-  const ready = action && allowed.includes(action) && !pending;
+  const ready = recovery.ready && action && allowed.includes(action) && !pending;
   const handlers = useRef({ reload, restrict });
   useEffect(() => {
     handlers.current = { reload, restrict };
@@ -148,6 +149,9 @@ function Operation({
   if (!action && !receipt && !open) return null;
   return (
     <div className="command-detail">
+      {recovery.failed && (
+        <Alert type="warning" message="无法恢复本标签未决号，暂停新操作，请按原号核对" />
+      )}
       <div className="catalog-links">
         {action && allowed.includes(action) && (
           <Button
@@ -213,7 +217,7 @@ export function Controls(props: Props) {
     : 'expired' in p && (p.state === 'FAILED' || (p.state === 'RUNNING' && p.expired))
       ? 'RESUME'
       : undefined;
-  if (!features.jobCommands) return null;
+  if (!features.jobCommands && !features.quality) return null;
   return (
     <>
       <Operation {...props} action={action} />

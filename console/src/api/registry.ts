@@ -60,8 +60,11 @@ export async function list(
   cursor: string,
   identity: ExposureIdentity,
   signal: AbortSignal,
+  artifact?: string,
 ) {
-  const page = object(await scopedGet('/api/console/' + kind, identity, signal, { cursor }));
+  const page = object(
+    await scopedGet('/api/console/' + kind, identity, signal, { cursor, artifact }),
+  );
   const rows = array(page.rows, 25).map(row);
   const last = rows.at(-1);
   const next = page.cursor == null ? null : text(page.cursor);
@@ -144,6 +147,9 @@ export async function detail(
     proof.guardrails &&
     members.length > 0 &&
     members.length === proof.probes.length &&
+    new Set(members).size === members.length &&
+    new Set(proof.probes.map((x) => x.member)).size === members.length &&
+    proof.revision === r.revision &&
     members.every((id) =>
       proof.probes.some(
         (x) =>

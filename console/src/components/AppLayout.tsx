@@ -82,6 +82,8 @@ const NAV_ICON: Record<string, ReactNode> = {
   '/observability': <ApiOutlined />,
   '/diagnosis': <MedicineBoxOutlined />,
   '/alerts': <AlertOutlined />,
+  '/data-quality': <BarChartOutlined />,
+  '/ops?tab=tuning': <ControlOutlined />,
   '/ops': <ControlOutlined />,
   '/recommend': <ThunderboltOutlined />,
   '/search': <SearchOutlined />,
@@ -416,13 +418,19 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   // 高亮当前路由:取一级路径(/advertiser/123/ads 也高亮 /advertiser)。
   const selectedKey = useMemo(() => {
     const p = location.pathname;
+    if (
+      features.tuning &&
+      p === '/ops' &&
+      new URLSearchParams(location.search).get('tab') === 'tuning'
+    )
+      return '/ops?tab=tuning';
     const match = menuItems
       .flatMap((g) => g.children)
       .map((c) => c.key)
       .filter((k) => p === k || p.startsWith(k + '/'))
       .sort((a, b) => b.length - a.length)[0];
     return match ?? '';
-  }, [location.pathname, menuItems]);
+  }, [location.pathname, location.search, menuItems]);
 
   const [openKeys, setOpenKeys] = useState<string[]>([]);
   useEffect(() => {

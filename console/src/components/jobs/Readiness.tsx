@@ -62,14 +62,22 @@ function Evidence({ identity }: { identity: ExposureIdentity }) {
         <div>
           实际采用
           <br />
-          <strong>{w?.requested ? w.adopted : '—'}</strong>
+          <strong>{w?.adopted ?? '—'}</strong>
         </div>
         <div>
           回退
           <br />
-          <strong>{w?.requested ? w.fallback : '—'}</strong>
+          <strong>{w?.fallback ?? '—'}</strong>
         </div>
       </div>
+      {features.quality && (
+        <div className="action-note">
+          加载、采用与回退分别核对。成员缺失或证据过期时不能据此放量。
+          {features.registry && w && (
+            <Link to={'/models?digest=' + w.rank}>核对执行窗口模型摘要</Link>
+          )}
+        </div>
+      )}
       {members.length ? (
         <table className="job-table" aria-label="实例就绪证据">
           <thead>

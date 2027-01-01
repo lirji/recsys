@@ -14,6 +14,7 @@ import {
 import { toApiError } from '../../api/errors';
 import PageHeader from '../../components/PageHeader';
 import { ChartSkeleton } from '../../components/Skeletons';
+import { eventWindow } from '../../api/quality';
 import IncidentList from '../../components/observability/IncidentList';
 import { features } from '../../config/features';
 import { ACCENTS } from '../../theme/tokens';
@@ -197,12 +198,33 @@ export default function Alerts() {
                     </div>
                     <span>{a.message}</span>
                     <div className="catalog-links">
+                      {features.quality && a.source === 'data-quality' && (
+                        <Link to="/data-quality">核对异常分布</Link>
+                      )}
+                      {features.series && features.quality && (
+                        <Link
+                          to={
+                            '/observability?tab=history&range=15m&end=' +
+                            Math.floor(a.ts / 1000) * 1000
+                          }
+                        >
+                          同窗指标
+                        </Link>
+                      )}
                       <Link to={diagnosis(a)}>查看诊断</Link>
                       {a.source === 'data-quality' && (
                         <Link to="/reports/data-quality">质量报表</Link>
                       )}
                       {features.incidents && (
-                        <Link to={'/alerts?tab=incidents&source=' + a.source}>同源事件</Link>
+                        <Link
+                          to={
+                            features.quality
+                              ? eventWindow(a.ts, a.source)
+                              : '/alerts?tab=incidents&source=' + a.source
+                          }
+                        >
+                          同源事件
+                        </Link>
                       )}
                     </div>
                   </div>

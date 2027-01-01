@@ -264,6 +264,7 @@ test('响应丢失与未查到原号时继续互斥，重开只查原号，完�
     .first()
     .click();
   await expect(drawer).toHaveCount(0);
+  await page.reload();
   await page.getByRole('button', { name: '查看事件 inc-1' }).click();
   await expect(drawer).toContainText(writes[0]);
   await expect(claim).toBeDisabled();

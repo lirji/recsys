@@ -1,7 +1,9 @@
 import { useQuery } from '@tanstack/react-query';
 import { Alert, Button, Card, Col, List, Row, Tag, Typography } from 'antd';
 import { InboxOutlined } from '@ant-design/icons';
-import { Link } from 'react-router-dom';
+import { features } from '../../config/features';
+import { Input, Select, Space } from 'antd';
+import { Link, useSearchParams } from 'react-router-dom';
 import { getReportIndex, vizCategoryOf } from '../../api/report';
 import { toApiError } from '../../api/client';
 import { ChartSkeleton } from '../../components/Skeletons';
@@ -27,7 +29,23 @@ const kb = (n: number) => (n < 1024 ? `${n}B` : `${(n / 1024).toFixed(1)}KB`);
 
 export default function ReportsIndex() {
   const query = useQuery({ queryKey: queryKeys.reportIndex(), queryFn: getReportIndex });
-  const files = query.data ?? [];
+  const [params, set] = useSearchParams();
+  const filter = (key: string) => params.get(key) ?? '';
+  const change = (key: string, value: string) => {
+    const next = new URLSearchParams(params);
+    if (value) next.set(key, value);
+    else next.delete(key);
+    set(next, { replace: true });
+  };
+  const files = (query.data ?? []).filter(
+    (f) =>
+      !features.quality ||
+      ((!filter('category') || filter('category') === vizCategoryOf(f.fileName)) &&
+        f.fileName.includes(filter('q').trim()) &&
+        (!filter('date') ||
+          (f.modifiedAt > 0 &&
+            new Date(f.modifiedAt).toISOString().slice(0, 10) === filter('date')))),
+  );
   // 用前端派生分类分组,与 ReportViewer 的 dispatch 口径一致(隐藏类型也各自成组)。
   const byCat = (c: string) => files.filter((f) => vizCategoryOf(f.fileName) === c);
 
@@ -52,12 +70,46 @@ export default function ReportsIndex() {
       <Typography.Paragraph type="secondary">
         按文件类型查看明细，可比较的类型支持按时间查看趋势。
       </Typography.Paragraph>
+      {features.quality && (
+        <Space wrap>
+          <Select
+            aria-label="文件类型"
+            value={filter('category')}
+            options={[
+              { value: '', label: '全部类型' },
+              ...CATS.map((c) => ({ label: c.label, value: c.key })),
+            ]}
+            onChange={(v) => change('category', v)}
+          />
+          <Input
+            allowClear
+            placeholder="筛选文件名"
+            value={filter('q')}
+            onChange={(e) => change('q', e.target.value)}
+          />
+          <label>
+            更新日（UTC）
+            <Input
+              type="date"
+              value={filter('date')}
+              onChange={(e) => change('date', e.target.value)}
+            />
+          </label>
+          <Button onClick={() => set({})}>清除筛选</Button>
+          <Link to="/data-quality">质量检查历史</Link>
+          {features.jobRuns && <Link to="/reports/release-audit">按生成状态查发布巡检</Link>}
+        </Space>
+      )}
       {files.length === 0 ? (
         <EmptyState
           icon={<InboxOutlined />}
           accent={ACCENTS.rank}
-          title="暂无可读取的报表"
-          description="先跑 eval / ab-report / ad-report / data-quality 等离线作业生成 CSV。"
+          title={params.size ? '没有匹配的文件' : '暂无可读取的报表'}
+          description={
+            params.size
+              ? '调整文件类型、文件名或更新日期。'
+              : '先跑 eval / ab-report / ad-report / data-quality 等离线作业生成 CSV。'
+          }
         />
       ) : (
         <Row gutter={[16, 16]}>
@@ -76,8 +128,11 @@ export default function ReportsIndex() {
                   dataSource={byCat(c.key)}
                   renderItem={(f) => (
                     <List.Item>
-                      <Link to={`/reports/${c.key}?file=${encodeURIComponent(f.fileName)}`}>
-                        {f.timestamp}
+                      <Link
+                        className="quality-filename"
+                        to={`/reports/${c.key}?file=${encodeURIComponent(f.fileName)}`}
+                      >
+                        {features.quality ? f.fileName : f.timestamp}
                       </Link>
                       <Typography.Text type="secondary" style={{ fontSize: 12 }}>
                         {kb(f.sizeBytes)}

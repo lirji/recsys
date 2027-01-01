@@ -57,6 +57,7 @@ const AdvertiserDetail = lazyPage(() => import('./pages/adv/AdvertiserDetail'));
 const AdList = lazyPage(() => import('./pages/adv/AdList'));
 const AdDetail = lazyPage(() => import('./pages/adv/AdDetail'));
 const AdvertiserReport = lazyPage(() => import('./pages/adv/AdvertiserReport'));
+const Quality = lazyPage(() => import('./pages/project/Quality'));
 const ReportsIndex = lazyPage(() => import('./pages/reports/ReportsIndex'));
 const ReportViewer = lazyPage(() => import('./pages/reports/ReportViewer'));
 
@@ -360,6 +361,14 @@ export default function AppRoutes() {
             }
           />
 
+          <Route
+            path="/data-quality"
+            element={
+              <RequireRole roles={['ADMIN']}>
+                {features.quality ? <Quality /> : <RouteStatus kind="closed" />}
+              </RequireRole>
+            }
+          />
           <Route
             path="/reports"
             element={
