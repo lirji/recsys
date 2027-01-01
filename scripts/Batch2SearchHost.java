@@ -161,6 +161,7 @@ public final class Batch2SearchHost {
         for(String name:List.of("conflict","gap","wrong")) reject.put(name,reject(name));
         String inactive=unavailable();
         compareAll();
+        db.execute("ANALYZE item; ANALYZE search_alias; ANALYZE search_v2.gram; ANALYZE search_v2.document");
         var batches=db.queryForList("SELECT count(*) FROM search_v2.document WHERE generation='g1' GROUP BY revision ORDER BY revision",Long.class);
         int max=db.queryForObject("SELECT max(n) FROM (SELECT count(*) n FROM search_alias WHERE generation='g1' GROUP BY item_id) t",Integer.class);
         db.update("UPDATE search_v2.dictionary SET active=(generation='g1')");
