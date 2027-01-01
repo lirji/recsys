@@ -1,4 +1,6 @@
 import unittest
+from copy import deepcopy
+import batch2_search as search
 from random import Random
 
 from batch2_search import ARMS, audit_splits, blind_pool, evaluate, score
@@ -75,6 +77,88 @@ class CompareTest(unittest.TestCase):
                 (dict(items=['x']), dict(items=['a','a']), dict(snapshot='old'), dict(status='error'))]:
             with self.assertRaises(ValueError):
                 evaluate(self.queries, rows)
+
+
+class DictionaryTest(unittest.TestCase):
+    def test_transaction_and_stale_read(self):
+        pins = search.dictionary_inputs()
+        full = dict(revision=2, digest=pins['last'], documents=501, words=533, deleted=0, cleared=0)
+        after = dict(revision=3, digest=pins['delta'], documents=501, words=531, deleted=1, cleared=3)
+        ranks = [[1], [1], [], [2], []]
+        evidence = [
+            dict(target='a'*64, inputs=pins, inactive='IllegalStateException', batchSizes=[500, 1],
+                 maxWords=32, reject=dict.fromkeys(['overflow','tooManyWords','gap','wrong','conflict'],
+                                                 'PublicErrorException'),
+                 full=full, retry=dict(full), ranks=ranks),
+            dict(trigger=1, sqlState='57P01'), dict(after=dict(full), ranks=ranks),
+            dict(trigger=0), dict(changed=after, retry=dict(after), ranks=[[], [], [], [], [1]],
+                                oldBatch='PublicErrorException', revoked='IllegalStateException',
+                                oldDigest=pins['old'])]
+        rows = [dict(binding=dict(case='dictionary'), data=d) for d in evidence]
+        self.assertEqual('PASS', search.verify_case({}, rows)[0])
+        for index, field, replacement in [(0,'inputs',{}), (0,'maxWords',31), (1,'sqlState','08006'),
+                                          (2,'after',after), (2,'ranks',[]), (3,'trigger',1),
+                                          (4,'retry',full), (4,'ranks',ranks), (4,'oldBatch','ACCEPTED')]:
+            broken = deepcopy(rows)
+            broken[index]['data'][field] = replacement
+            self.assertEqual('FAIL', search.verify_case({}, broken)[0])
+
+
+class HoldoutTest(unittest.TestCase):
+    def test_independent_coverage_and_pin(self):
+        docs, labels = search.independent()
+        train = search.training_terms()
+        audit = audit_splits(train=train[:500],tune=train[500:],holdout=labels)
+        self.assertEqual(dict(families=320,uniqueQueries=360),audit['holdout'])
+        self.assertEqual([40]*9, list(search.Counter(q['group'] for q in labels).values()))
+        self.assertEqual(search.POOL_PINS['independent'],
+                         (search.digest(docs),search.digest(search.public_truth(labels))))
+        labels[0]['aliases'].append(train[0]['aliases'][-1])
+        with self.assertRaises(ValueError):
+            audit_splits(train=train,holdout=labels)
+
+    def test_status_and_missing_arm(self):
+        labels = [dict(queryId='h1',itemIds=['1'],group='en',exact=True),
+                  dict(queryId='h2',itemIds=[],group='none',exact=False)]
+        rows = [dict(queryId=q['queryId'],arm=a,items=[],status='timeout',us=700000)
+                for q in labels for a in ARMS[:2]]
+        result = search.summarize_pool(labels,rows,ARMS[:2])[0]
+        self.assertEqual((2,0,1,0,0.),tuple(result[k] for k in
+                         ('timeout','empty','exactMiss','successPositive','allndcg10')))
+        for bad in (rows[:-1],rows+rows[:1],[dict(rows[0],items=['1']),*rows[1:]]):
+            with self.assertRaises(ValueError):
+                search.summarize_pool(labels,bad,ARMS[:2])
+
+
+class SuggestionTest(unittest.TestCase):
+    @staticmethod
+    def verify(case,*data):
+        return search.verify_case({},[dict(binding=dict(case=case),data=row) for row in data])[0]
+
+    def test_component_requires_explicit_submit(self):
+        ready = dict(transport='fixture',browser='chromium')
+        actual = dict(composing=[0,0,0],debounce=[0,0,0],selected=[True,1,0,0],undo=True,
+                      latest=True,blur=0,beforeSubmit=[4,0,0],submitted=[['SEARCH',True,10]],
+                      editable=[True,True,0],switched=[0,5,1,1])
+        self.assertEqual('PASS',self.verify('ime',ready,actual))
+        for change in (dict(latest=False),dict(composing=[1,0,0]),dict(selected=[True,1,1,0]),
+                       dict(beforeSubmit=[4,1,0]),dict(switched=[1,5,1,1])):
+            self.assertEqual('FAIL',self.verify('ime',ready,dict(actual,**change)))
+
+    def test_rate_crossing_and_authority(self):
+        def window(n):
+            return [dict(elapsed=420,counter=str(n+1),statuses=[200]*n+[429])]
+        docs, cases = search.suggestion_inputs()
+        self.assertEqual(8,len(cases))
+        ready = dict(target='a'*64,postgres='b'*64,transport='MockMvc',snapshot=search.digest(docs),
+                     initial=200,reset=200,revoked=403,switched=503,withdrawn=503,preference=503,inFlight=503,
+                     afterRace=dict(deliveries=0,snapshots=0,attempts=0),slots=2,stillBusy=2,timeoutMs=450,
+                     timeout=[503,503],exhausted=503,suggestionWindow=window(8),deliveryWindow=window(4))
+        other = [dict(clientRunning=False),dict(status=503),dict(clientRunning=True),dict(status=200)]
+        self.assertEqual('PASS',self.verify('race',ready,*other))
+        for change in (dict(revoked=200),dict(switched=200),dict(stillBusy=0),dict(inFlight=200),
+                       dict(deliveryWindow=[dict(window(4)[0],elapsed=1020)]),dict(suggestionWindow=window(7))):
+            self.assertEqual('FAIL',self.verify('race',dict(ready,**change),*other))
 
 
 if __name__ == '__main__':
