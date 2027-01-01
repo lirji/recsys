@@ -25,6 +25,10 @@ MODULES = {
     'seen': 'batch2_feedback',
     'features': 'batch2_windows',
 }
+# 其他域可能启动 Flink 等慢宿主。有效待结资格最后签发，恢复后优先续办。
+SEED_ORDER = tuple(d for d in MODULES if d != 'billing') + ('billing',)
+REPLAY_ORDER = ('billing',) + SEED_ORDER[:-1]
+BILLING_TTL_MS = 300_000
 EXTRA = {'billing': ('23/', '45/'), 'natural': ('35/', '41/')}
 STEPS = ('inventory', 'fence', 'restore', 'resume', 'recheck')
 REQUIRED = {
@@ -60,6 +64,34 @@ def hooks():
 
 def now():
     return time.time_ns() // 10**6
+
+
+class BillingQualificationExpired(ValueError):
+    """已进实测，过期按失败记录，不能退回前置缺失。"""
+
+
+def check_billing_window(start, seed, at):
+    # 旧宿主没有返回有效组最早到期时间，保守地把编译和启动耗时计入有效期。
+    # 故意到期释放的短报价不属于有效待结组。禁止在恢复时刷新资格。
+    end = natural(seed.get('expiresAtMs', start + BILLING_TTL_MS))
+    check(0 < natural(start) <= natural(at) and end <= at + BILLING_TTL_MS, 'billing_clock')
+    if at >= end:
+        raise BillingQualificationExpired('billing_qualification_expired')
+    return end
+
+
+def replay_billing(record, callback, ctx):
+    """只对第一次续办的有效组检查时间窗，失效后禁止触发该组的扣费。"""
+    seed = record['inventory']['billing']['seed']
+    start = record['billingSeedMs']
+    record['billingReplayMs'] = now()
+    check_billing_window(start, seed, record['billingReplayMs'])
+    try:
+        return callback('replay', ctx)
+    finally:
+        # 即使宿主在窗口内启动后中断，也要保留过期原因。
+        record['billingCompletedMs'] = now()
+        check_billing_window(start, seed, record['billingCompletedMs'])
 
 
 def canonical(value):
@@ -396,7 +428,7 @@ def capture(mode, step, root, resources, callbacks, extended):
 
         old = create_site('old')
         contexts = {}
-        for d in MODULES:
+        for d in SEED_ORDER:
             folder = root / d
             folder.mkdir(mode=0o700)
             ctx = {
@@ -416,7 +448,11 @@ def capture(mode, step, root, resources, callbacks, extended):
             stack.callback(callbacks[d], 'cleanup', ctx)
             for pg in ctx['shards']:
                 psql(pg, 'CREATE TABLE rx13_write(id int primary key)')
+            if d == 'billing':
+                record['billingSeedMs'] = now()
             record['inventory'][d] = {'seed': callbacks[d]('seed', ctx)}
+        billing = record['inventory']['billing']['seed']
+        check_billing_window(record['billingSeedMs'], billing, now())
         probe(old, 1)
         record['writers'].append(['old'])
         timeline('seed')
@@ -437,10 +473,12 @@ def capture(mode, step, root, resources, callbacks, extended):
         new = create_site('new')
         restore(new, snapshots)
         guard(old)
-        for d, ctx in contexts.items():
+        for d in REPLAY_ORDER:
+            ctx = contexts[d]
             bind(ctx, new, 'new')
             doc = record['inventory'][d]
-            applied = callbacks[d]('replay', ctx)
+            applied = (replay_billing(record, callbacks[d], ctx)
+                       if d == 'billing' else callbacks[d]('replay', ctx))
             check(
                 applied['watermarks'] == doc['delta']['watermarks'] and applied['refs'] == doc['seed']['refs'],
                 'metadata_drift',
@@ -463,7 +501,9 @@ def capture(mode, step, root, resources, callbacks, extended):
         timeline('return-fence')
         back = create_site('return')
         restore(back, reverse)
-        for d, ctx in contexts.items():
+        # 反向回切只复核已结算义务，不重新使用已消费的资格。
+        for d in REPLAY_ORDER:
+            ctx = contexts[d]
             bind(ctx, back, 'return')
             doc = record['inventory'][d]
             check(callbacks[d]('replay', ctx) == doc['replay'], 'return_metadata_drift')
@@ -520,7 +560,12 @@ def validate_capture(record, mode, step, extended):
         'milestone_order',
     )
     check(record['faultMs'] == timeline[1]['atMs'], 'fault_clock')
+    billing = record['inventory']['billing']['seed']
+    check_billing_window(record['billingSeedMs'], billing, timeline[0]['atMs'])
     if level >= 2:
+        check(timeline[2]['atMs'] <= record['billingReplayMs'] <= record['billingCompletedMs']
+              <= record['readyMs'], 'billing_order')
+        check_billing_window(record['billingSeedMs'], billing, record['billingCompletedMs'])
         check(record['readyMs'] == timeline[3]['atMs'], 'restore_clock')
     if level >= 3:
         check(

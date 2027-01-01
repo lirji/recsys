@@ -3,7 +3,7 @@
 from copy import deepcopy
 from pathlib import Path
 from unittest import TestCase, main
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import batch2_recovery as recovery
 import batch2_snapshot as snapshot
@@ -21,6 +21,30 @@ class SnapshotTest(TestCase):
             'commits': [{'commitId': '1', 'atMs': 10}],
             'watermarks': {k: snapshot.checksum(k) for k in ('revocation', 'deletion')},
         }
+
+    def test_billing_seed_last_and_replay_first(self):
+        self.assertEqual(snapshot.SEED_ORDER[-1], 'billing')
+        self.assertEqual(snapshot.REPLAY_ORDER[0], 'billing')
+        for order in (snapshot.SEED_ORDER, snapshot.REPLAY_ORDER):
+            self.assertCountEqual(order, snapshot.MODULES.keys())
+
+    def test_billing_expiry_blocks_callback(self):
+        for seed, at in [({}, 300010), ({'expiresAtMs': 110}, 110), ({'expiresAtMs': 110}, 111)]:
+            callback = Mock()
+            record = {'billingSeedMs': 10, 'inventory': {'billing': {'seed': seed}}}
+            with patch.object(snapshot, 'now', return_value=at), self.assertRaises(snapshot.BillingQualificationExpired):
+                snapshot.replay_billing(record, callback, {})
+            callback.assert_not_called()
+
+    def test_billing_expiry_during_replay(self):
+        record = {'billingSeedMs': 10, 'inventory': {'billing': {'seed': {}}}}
+        callback = Mock(return_value='ok')
+        with patch.object(snapshot, 'now', side_effect=[300008, 300009]):
+            self.assertEqual(snapshot.replay_billing(record, callback, {}), 'ok')
+        with patch.object(snapshot, 'now', side_effect=[300009, 300010]), self.assertRaises(snapshot.BillingQualificationExpired):
+            snapshot.replay_billing(record, callback, {})
+        with self.assertRaises(ValueError):
+            snapshot.check_billing_window(10, {'expiresAtMs': 300021}, 20)
 
     def test_each_domain(self):
         for domain in snapshot.MODULES:
