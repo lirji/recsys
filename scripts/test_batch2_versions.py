@@ -12,6 +12,18 @@ class VersionTests(unittest.TestCase):
             with self.subTest(scores=scores):
                 self.assertFalse(v.rule_scores_match(scores))
 
+    def test_report_launch_is_local_and_uses_only_test_database(self):
+        # 轻量契约检查不启动数据库。provider=none 会使完整离线上下文缺少 EmbeddingClient。
+        fixture = (v.PROJECT / 'recsys-rec-engine/src/test/java/com/recsys/recengine/experiment'
+                   / 'ExperimentWindowIT.java').read_text()
+        launch = fixture.split('private static Object report(', 1)[1].split('var child=pb.start()', 1)[0]
+        self.assertIn('pb.environment().clear()', launch)
+        self.assertIn('"EMBEDDING_PROVIDER","local"', launch)
+        self.assertIn('"-Duser.home="+work', launch)
+        for name in ('PG_JDBC_URL','PG_DS1_JDBC_URL'):
+            self.assertIn('"'+name+'",pg.getJdbcUrl()', launch)
+        self.assertNotIn('GEMINI_API_KEY', launch)
+
     def test_bucket_boundaries(self):
         for layer in ('rank','recall'):
             self.assertEqual({v.bucket(u,layer) for u in range(1,1001)},set(range(100)))
