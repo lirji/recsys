@@ -1,3 +1,9 @@
+# 独立任务 · 2027-01-01 控制台 C 阶段
+
+从 B 的 3351195a 独立分支 feat/console-c 继续。后端 6e84db45，前端 9d66f358，隔离联调 b470c3f2，宿主隔离 ccef664d。当前处于分支验证，不具备合入或部署结论。范围、开关、验证限制、D 公共文件与 E/F 联调见 [CONSOLE_C.md](docs/plans/recsys-upgrade/CONSOLE_C.md)。本机证据在 ~/Downloads/recsys-C-3351。未进入其他阶段。
+
+---
+
 # 独立任务 · 2027-01-01 控制台 B 阶段
 
 基线 `e29fa7f6`，分支 `feat/console-b`。后端 `f5a2377f`、控制台 `9e76871d`、隔离联调 `707c2d52`、预览隔离与网关测试 `6a195bd2`。本地分段验证通过，条件跳过与复验、默认关闭的功能、演示种子和回退见 [CONSOLE_B.md](docs/plans/recsys-upgrade/CONSOLE_B.md)。C、D 从含此记录的远程 main 同一提交起步。未启动后续阶段。用户追加要求为交付后更新本机 Docker 9095 栈并另起独立 B 演示，保留原栈配置和共享数据。
