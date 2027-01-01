@@ -10,10 +10,18 @@ import re
 import subprocess
 import time
 
+import batch2_catalog
+import batch2_cvr
 import batch2_experiment
+import batch2_feedback
 import batch2_identity
+import batch2_observation
+import batch2_personal
 import batch2_recall
+import batch2_recovery
 import batch2_versions
+import batch2_windows
+import check_isolated_feed_load
 
 identity = batch2_identity
 
@@ -22,10 +30,18 @@ SOURCES = [REGISTRY, 'scripts/batch2_scenarios.py', 'scripts/batch2_identity.py'
            'scripts/test-authorized-flow.py', 'scripts/check_local_authz.py']
 # 只从当前代码装配固定适配器，计划中的名称不参与模块加载。
 ADAPTERS = {
+    'batch2_catalog': batch2_catalog,
+    'batch2_cvr': batch2_cvr,
     'batch2_experiment': batch2_experiment,
+    'batch2_feedback': batch2_feedback,
     'batch2_identity': batch2_identity,
+    'batch2_observation': batch2_observation,
+    'batch2_personal': batch2_personal,
     'batch2_recall': batch2_recall,
+    'batch2_recovery': batch2_recovery,
     'batch2_versions': batch2_versions,
+    'batch2_windows': batch2_windows,
+    'check_isolated_feed_load': check_isolated_feed_load,
 }
 # 驱动入口之外实际参与试验的测试宿主也必须可从原提交定位。
 ENGINE_TEST = 'recsys-rec-engine/src/test/java/com/recsys/recengine/'
@@ -33,9 +49,25 @@ EXTRA_SOURCES = {
     'batch2_identity': ['scripts/Batch2IdentityHost.java', 'scripts/test_batch2_identity.cjs'],
     'batch2_recall': ['scripts/check_local_recall.py', ENGINE_TEST+'RecallCohortIT.java',
                       ENGINE_TEST+'LocalIndexesIT.java'],
-    'batch2_observation': ['scripts/ops1_window.py', 'scripts/ops1_capture.py',
+    'batch2_catalog': ['scripts/Batch2CatalogHost.java', 'scripts/batch2_ad_host.py',
+                       'scripts/Batch2CatalogRecovery.java'],
+    'batch2_personal': ['scripts/Batch2PersonalHost.java', 'scripts/test_batch2_personal.cjs',
+                        'scripts/check_rank_rehearsal.py', ENGINE_TEST+'personal/SessionRankingIT.java'],
+    'batch2_windows': ['scripts/Batch2WindowsHost.java'] + [
+        'recsys-streaming/src/test/java/com/recsys/streaming/reliable/'+name+'.java'
+        for name in ('FeatureFixture', 'FeatureWireTest', 'FeatureRecoveryTest')],
+    'batch2_feedback': ['scripts/Batch2FeedbackHost.java', ENGINE_TEST+'FeedbackCacheProbe.java',
+                        ENGINE_TEST+'CandidateMultiInstanceIT.java', ENGINE_TEST+'filter/seen/SeenRecoveryFixture.java',
+                        ENGINE_TEST+'filter/seen/VersionedSeenKafkaRedisTest.java'],
+    'batch2_recovery': ['scripts/batch2_snapshot.py'],
+    'check_isolated_feed_load': ['scripts/Batch2ColdProbe.java', 'scripts/Batch2Pressure.java',
+                                 'scripts/check_batch2_mixed.py', 'scripts/batch2_mixed_background.py',
+                                 'scripts/check_rank_rehearsal.py'],
+    'batch2_observation': ['scripts/Batch2GrpcClient.java', 'scripts/Batch2GrpcServer.java',
+                           'scripts/ops1_window.py', 'scripts/ops1_capture.py',
                            'scripts/ops1_incident.py', 'scripts/check_rank_rehearsal.py'],
-    'batch2_cvr': ['scripts/check_cvr_rollout.py', 'scripts/check-cvr-shard.sql',
+    'batch2_cvr': ['recsys-ad-serving/src/test/java/com/recsys/ad/IsolatedCvrHostsIT.java',
+                   'scripts/check_cvr_rollout.py', 'scripts/check-cvr-shard.sql',
                    'recsys-offline/train/train_dfm.py',
                    'recsys-offline/src/test/java/com/recsys/offline/CvrSnapshotParityIT.java',
                    'recsys-ad-serving/src/test/java/com/recsys/ad/CvrScoringProcessIT.java'],
@@ -116,10 +148,10 @@ def preflight(b, plan):
                 require(interpreter.is_absolute() and interpreter.is_file() and os.access(interpreter,os.X_OK),
                         '缺少召回参考解释器')
                 resources['rankPython'] = str(interpreter)
-            if set(plan['items']) & {'19', '20'}:
+            if set(plan['items']) & {'08', '15', '19', '20', '35'}:
                 resources.update(release=str(data/'release'), bge=str(data/'bge'),
                                  pin='cd5c37cb0d73c783517b47f9ca5d7cf3b8767a7e8b6e3bb39cbc578f7c12bc6a')
-            if '14' in plan['items']:
+            if set(plan['items']) & {'14', '15', '35'}:
                 resources.update(identity.inputs(b.command))
             return resources
         except (OSError, ValueError, subprocess.SubprocessError):
@@ -187,8 +219,14 @@ def live(b, resources, rows):
 def prerequisite(spec, resources, statuses):
     if not spec or (spec['driver'] not in DRIVERS and spec['driver'] not in ADAPTERS):
         return 'NO_DRIVER'
-    if any(statuses.get(k) != 'PASS' for k in spec['requires']):
-        return 'MISSING_DEPENDENCY'
+    for key in spec['requires']:
+        result = statuses.get(key, {})
+        # 08 内部在功能硬断言成功后可继续采样，未批准的容量阈值仍不计通过。
+        if (spec['driver'] == 'check_isolated_feed_load' and key.startswith('08/')
+                and result.get('status') == 'MEASURED' and result.get('reason') == 'FUNCTIONAL_CHECKS_PASS'):
+            continue
+        if result.get('status') != 'PASS':
+            return 'MISSING_DEPENDENCY'
     return resources.get('blocked')
 
 
@@ -318,7 +356,7 @@ def execute(b, root, plan, resources):
             emit('closed', dict(pending=pending))
         result = derive(b, directory, plan, key, bound, resources, statuses)
         b.write(directory/'result.json', result)
-        statuses[key] = result['status']
+        statuses[key] = result
     b.write(root/'summary.json', summarize(b, root, plan))
 
 
@@ -329,10 +367,12 @@ def summarize(b, root, plan):
     catalog = b.cases_at(plan['revision'])
     status = {i+'/'+c: 'NOT_RUN' for i, cases in catalog.items() for c in cases}
     attempts = {}
+    verified = {}
     for key in ordered(plan):
         directory = path_for(root, key)
-        result = derive(b, directory, plan, key, binding(b, root, plan, key), resources, status)
+        result = derive(b, directory, plan, key, binding(b, root, plan, key), resources, verified)
         require(b.read(directory/'result.json') == result, '结果与原始事件不一致')
+        verified[key] = result
         status[key] = result['status']
         attempts[key] = dict(reason=result['reason'], sha256=b.digest(directory/'result.json'))
     totals = Counter(status.values())

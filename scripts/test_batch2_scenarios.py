@@ -18,6 +18,16 @@ class ScenariosTest(unittest.TestCase):
         self.plan = s.frozen(b, b.scenario_plan(['14'], 'all', self.root.name, 'b'*40))
         self.resources = dict(blocked='IDENTITY_INPUTS_MISSING')
 
+    def test_capacity_requires_verified_functional_checks(self):
+        spec = dict(driver='check_isolated_feed_load', requires=['08/cold'])
+        result = dict(status='MEASURED', reason='FUNCTIONAL_CHECKS_PASS')
+        prior = {'08/cold': result}
+        self.assertIsNone(s.prerequisite(spec, {}, prior))
+        self.assertEqual('MISSING_DEPENDENCY', s.prerequisite(dict(spec, driver='batch2_cvr'), {}, prior))
+        for key, value in [('status', 'FAIL'), ('reason', 'LATENCY_ONLY')]:
+            changed = {'08/cold': dict(result, **{key: value})}
+            self.assertEqual('MISSING_DEPENDENCY', s.prerequisite(spec, {}, changed))
+
     def test_all_and_missing_prerequisite(self):
         with patch.object(b, 'cases_at', return_value=b.CASES):
             s.execute(b, self.root, self.plan, self.resources)

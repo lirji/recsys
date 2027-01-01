@@ -20,6 +20,120 @@
       ]
     }
   },
+  "07": {
+    "delay": {
+      "driver": "batch2_feedback",
+      "fault": null,
+      "requires": [
+        "07/fresh-page"
+      ]
+    },
+    "fresh-page": {
+      "driver": "batch2_feedback",
+      "fault": null,
+      "requires": []
+    },
+    "late-fill": {
+      "driver": "batch2_feedback",
+      "fault": "late-writer",
+      "requires": [
+        "07/fresh-page"
+      ]
+    },
+    "unknown": {
+      "driver": "batch2_feedback",
+      "fault": "source-unavailable",
+      "requires": [
+        "07/fresh-page"
+      ]
+    }
+  },
+  "08": {
+    "cold": {
+      "driver": "check_isolated_feed_load",
+      "fault": null,
+      "requires": []
+    },
+    "engine": {
+      "driver": "check_isolated_feed_load",
+      "fault": null,
+      "requires": [
+        "08/cold"
+      ]
+    },
+    "gateway": {
+      "driver": "check_isolated_feed_load",
+      "fault": null,
+      "requires": [
+        "08/engine"
+      ]
+    },
+    "mixed": {
+      "driver": "check_isolated_feed_load",
+      "fault": "slow-cold",
+      "requires": [
+        "08/gateway"
+      ]
+    },
+    "overload": {
+      "driver": "check_isolated_feed_load",
+      "fault": "saturation",
+      "requires": [
+        "08/mixed"
+      ]
+    }
+  },
+  "10": {
+    "freeze": {
+      "driver": "batch2_cvr",
+      "fault": null,
+      "requires": []
+    },
+    "lineage": {
+      "driver": "batch2_cvr",
+      "fault": null,
+      "requires": [
+        "10/freeze"
+      ]
+    },
+    "reject": {
+      "driver": "batch2_cvr",
+      "fault": "CVR_SOURCE",
+      "requires": [
+        "10/lineage"
+      ]
+    }
+  },
+  "11": {
+    "bundle": {
+      "driver": "batch2_cvr",
+      "fault": null,
+      "requires": [
+        "11/train"
+      ]
+    },
+    "hosts": {
+      "driver": "batch2_cvr",
+      "fault": null,
+      "requires": [
+        "11/bundle"
+      ]
+    },
+    "reject-online": {
+      "driver": "batch2_cvr",
+      "fault": "UNAPPROVED_MODEL",
+      "requires": [
+        "11/hosts"
+      ]
+    },
+    "train": {
+      "driver": "batch2_cvr",
+      "fault": null,
+      "requires": [
+        "10/reject"
+      ]
+    }
+  },
   "12": {
     "guard": {
       "driver": "batch2_experiment",
@@ -48,6 +162,41 @@
       ]
     }
   },
+  "13": {
+    "fence": {
+      "driver": "batch2_recovery",
+      "fault": null,
+      "requires": [
+        "13/inventory"
+      ]
+    },
+    "inventory": {
+      "driver": "batch2_recovery",
+      "fault": null,
+      "requires": []
+    },
+    "recheck": {
+      "driver": "batch2_recovery",
+      "fault": null,
+      "requires": [
+        "13/resume"
+      ]
+    },
+    "restore": {
+      "driver": "batch2_recovery",
+      "fault": null,
+      "requires": [
+        "13/fence"
+      ]
+    },
+    "resume": {
+      "driver": "batch2_recovery",
+      "fault": "writer-fence",
+      "requires": [
+        "13/restore"
+      ]
+    }
+  },
   "14": {
     "revoke": {
       "driver": "batch2_identity",
@@ -60,6 +209,76 @@
       "driver": "batch2_identity",
       "fault": null,
       "requires": []
+    }
+  },
+  "15": {
+    "read-path": {
+      "driver": "batch2_personal",
+      "fault": "pause-seen",
+      "requires": [
+        "15/visible-click"
+      ]
+    },
+    "recover-receipt": {
+      "driver": "batch2_personal",
+      "fault": "receipt-loss",
+      "requires": [
+        "15/visible-click"
+      ]
+    },
+    "restart": {
+      "driver": "batch2_personal",
+      "fault": "process-exit",
+      "requires": [
+        "15/visible-click"
+      ]
+    },
+    "visible-click": {
+      "driver": "batch2_personal",
+      "fault": null,
+      "requires": []
+    }
+  },
+  "17": {
+    "fanout": {
+      "driver": "batch2_catalog",
+      "fault": "SHARD_OFFLINE",
+      "requires": [
+        "17/owner"
+      ]
+    },
+    "owner": {
+      "driver": "batch2_catalog",
+      "fault": null,
+      "requires": [
+        "17/topology"
+      ]
+    },
+    "topology": {
+      "driver": "batch2_catalog",
+      "fault": null,
+      "requires": []
+    }
+  },
+  "19": {
+    "collect": {
+      "driver": "batch2_observation",
+      "fault": null,
+      "requires": []
+    },
+    "compare": {
+      "driver": "batch2_observation",
+      "fault": null,
+      "requires": [
+        "19/collect"
+      ]
+    },
+    "incident": {
+      "driver": "batch2_observation",
+      "fault": "membership",
+      "requires": [
+        "19/compare"
+      ]
     }
   },
   "20": {
@@ -88,6 +307,49 @@
       "requires": [
         "20/publish"
       ]
+    }
+  },
+  "22": {
+    "oracle": {
+      "driver": "batch2_windows",
+      "fault": null,
+      "requires": []
+    },
+    "restore": {
+      "driver": "batch2_windows",
+      "fault": "checkpoint",
+      "requires": [
+        "22/window"
+      ]
+    },
+    "switch": {
+      "driver": "batch2_windows",
+      "fault": null,
+      "requires": [
+        "22/window"
+      ]
+    },
+    "window": {
+      "driver": "batch2_windows",
+      "fault": null,
+      "requires": []
+    }
+  },
+  "35": {
+    "close": {
+      "driver": "batch2_personal",
+      "fault": "revoke",
+      "requires": []
+    },
+    "device": {
+      "driver": "batch2_personal",
+      "fault": null,
+      "requires": []
+    },
+    "gain": {
+      "driver": "batch2_personal",
+      "fault": null,
+      "requires": []
     }
   }
 }
