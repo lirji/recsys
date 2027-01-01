@@ -181,11 +181,16 @@ public final class Batch2FinanceHost {
     }
 
     /** 两份不同时间点的物理备份，独立按 schema 恢复，不能由凭证生成渠道证明。 */
-    void restore(PostgreSQLContainer<?> target,String schema) throws Exception {
+    byte[] backup(String schema) throws Exception {
         String path="/tmp/"+schema+".dump";
         var dump=source.execInContainer("pg_dump","-U",source.getUsername(),"-Fc","-n",schema,"-f",path,source.getDatabaseName());
         if(dump.getExitCode()!=0) throw new IllegalStateException(dump.getStderr());
-        byte[] archive=source.copyFileFromContainer(path,s->s.readAllBytes());
+        return source.copyFileFromContainer(path,s->s.readAllBytes());
+    }
+
+    /** 渠道触发器依赖账本的 guard 函数，快照采集顺序与还原顺序必须分开。 */
+    void restore(PostgreSQLContainer<?> target,String schema,byte[] archive) throws Exception {
+        String path="/tmp/"+schema+".dump";
         target.copyFileToContainer(Transferable.of(archive),path);
         var load=target.execInContainer("pg_restore","-U",target.getUsername(),"--exit-on-error","-d",target.getDatabaseName(),path);
         if(load.getExitCode()!=0) throw new IllegalStateException(load.getStderr());
@@ -204,10 +209,10 @@ public final class Batch2FinanceHost {
         f.approve(unsent);
         emit("ready",f,"paid",paid.commandId(),"unsent",unsent.commandId());
         try(var newerChannel=database();var newerBook=database()) {
-            restore(newerChannel,"finance_v1");
-            restore(newerBook,"isolated_channel_v1");
+            restore(newerChannel,"finance_v1",backup("finance_v1"));
+            byte[] earlierChannel=backup("isolated_channel_v1");
             var lost=f.funds.dispatch(id,paid.commandId(),LOSE_ACK);
-            restore(newerChannel,"isolated_channel_v1");
+            restore(newerChannel,"isolated_channel_v1",backup("isolated_channel_v1"));
             var copy=freeze(newerChannel);
             emit("fault",copy,"fault","RESTORE_SKEW","effective",lost.state()==State.UNKNOWN,
                  "lost",lost,"original",f.balance());
@@ -220,16 +225,18 @@ public final class Batch2FinanceHost {
             emit("observed",copy,"retry",retry,"blocked",open);
             f.funds.dispatch(id,paid.commandId());
             f.funds.dispatch(id,unsent.commandId(),DECLINE);
-            restore(newerBook,"finance_v1");
+            restore(newerBook,"finance_v1",backup("finance_v1"));
+            restore(newerBook,"isolated_channel_v1",earlierChannel);
             var reverse=freeze(newerBook);
             reverse.time.set(end(d));
             var blocked=reverse.funds.closeDay(id,d);
             var gaps=reverse.jdbc.queryForList("SELECT command_id,state FROM finance_v1.command WHERE target IS NULL");
-            copy.jdbc.update("UPDATE finance_v1.account SET dispatching=true WHERE scope=?",f.scope);
             emit("disabled",copy,"effective",!copy.balance().dispatching(),
                  "reverse",Map.of("blocked",blocked,"gaps",gaps,"balance",reverse.balance(),
                  "result",reverse.jdbc.queryForList("SELECT * FROM isolated_channel_v1.result"),
                  "journal",reverse.jdbc.queryForList("SELECT * FROM finance_v1.journal")));
+            // 两侧冻结证据采集完毕后，才为可恢复的一侧重新开启派发。
+            copy.jdbc.update("UPDATE finance_v1.account SET dispatching=true WHERE scope=?",f.scope);
             copy.funds.drain(10);
             copy.funds.closeDay(id,d);
             copy.time.set(end(d+1));
