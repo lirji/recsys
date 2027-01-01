@@ -55,6 +55,26 @@ def boundary(phase,ttl,remaining):
     return True
 
 
+def probes(row,phase):
+    # 仅动作前的越窗样本可重采。保留原页复核，最终读仍须独立通过原边界。
+    boundary(phase,row['ttl'],row['remaining'])
+    missed=row.get('missed',[])
+    require(len(missed)<=2,'TTL 重采超限')
+    pages=[]
+    for miss,following in zip(missed,missed[1:]+[row]):
+        ttl,remaining=miss['ttl'],miss['remaining']
+        require(ttl>0 and miss['expired']==-2 and (remaining==-2 or remaining>=0) and
+                ((phase=='edge' and remaining<=0) or
+                 (phase=='middle' and (remaining==-2 or ttl/2-remaining>=120))),'重采原因不符')
+        a,b=miss['first'],miss['second']
+        require(all(a[k]==b[k]==row['first'][k] for k in ('pid','generation','cache'))
+                and b['hits']==a['hits']+1 and b['calls']==a['calls'],'重采前缓存或代次错误')
+        fresh=following['first']
+        require(fresh['calls']>b['calls'] and fresh['hits']==b['hits'],'过期后没有真实重读')
+        pages.append((a,b))
+    return pages
+
+
 def validate_matrix(records,issued):
     phases={'strict':('hit','middle','edge','expired'),'candidate':('hit','middle','edge','expired'),'disabled':('bypass',)}
     cases=[(mode,phase,action) for mode in phases for phase in phases[mode]
@@ -63,7 +83,7 @@ def validate_matrix(records,issued):
     for i,(row,case) in enumerate(zip(records,cases)):
         mode,phase,action=case
         require((row['profile'],row['phase'],row['action'])==case,'边界用例错位')
-        boundary(phase,row['ttl'],row['remaining'])
+        missed=probes(row,phase)
         first,second,later,again=(row[k] for k in ('first','second','later','again'))
         require(first['pid']==second['pid']==again['pid']!=later['pid'],'未跨实例读取')
         require(second['hits']-first['hits']==int(mode!='disabled') and
@@ -73,8 +93,10 @@ def validate_matrix(records,issued):
                 '反馈代错误')
         if action=='duplicate':
             require(row['retry']=='DUPLICATE' and row['old']['generation']+1==first['generation'],'重投不幂等')
-        for slot in ('first','second','later','again')+(('old',) if action=='duplicate' else ()):
-            page=row[slot]
+        slots=('first','second','later','again')+(('old',) if action=='duplicate' else ())
+        pages=[(slot,row[slot]) for slot in slots]
+        pages.extend(('missed',page) for pair in missed for page in pair)
+        for slot,page in pages:
             replaced=(action=='duplicate' and slot!='old') or (action=='click' and slot in ('later','again'))
             ids=set(page['exposures'])
             require(page['user']==830001+i and page['status']==200 and page['items']==([2,3,4] if replaced else [1,2,3])
@@ -166,6 +188,9 @@ def validate(mode, evidence):
                     'leaderFailureReleasesAllSlots','invalidationStormLeavesRoomForColdUsers'],'缺占位与等待断言')
         if mode=='fresh-page':
             result[source]['boundaries']=validate_matrix(rows[-1]['matrix'],issued)
+            misses=sum(len(sample.get('missed',[])) for sample in rows[-1]['matrix'])
+            if misses:
+                result[source]['missedWindows']=misses
     return result
 
 

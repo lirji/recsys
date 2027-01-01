@@ -202,6 +202,18 @@ public class Batch2FeedbackHost extends VersionedSeenKafkaRedisTest {
         assertEquals(event.action()==ActionType.IMPRESSION?"NO_EFFECT":"APPLIED",f.jdbc.queryForMap(query,id).get("status"));
     }
 
+    /** 只观察实际 PTTL。远离窗口时减少轮询，临界区留出调度余量，禁止改写过期时间。 */
+    static long awaitTtl(StringRedisTemplate redis,String key,long remaining,long target) throws InterruptedException {
+        long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(6);
+        while(remaining>target){
+            assertNotEquals(-1L,remaining,"缓存键没有到期时间");
+            assertTrue(System.nanoTime()<deadline,"等待 TTL 超时");
+            Thread.sleep(Math.min(250,Math.max(1,remaining-target-40)));
+            remaining=redis.getExpire(key,TimeUnit.MILLISECONDS);
+        }
+        return remaining;
+    }
+
     /** 每个边界用独立用户。以实际剩余时间唤醒，不能从配置反推键尚未过期。 */
     List<Object> matrix(String source,BehaviorEventRepository repo,BehaviorEventRelay relay,
                         StringRedisTemplate redis,Engine strictA,Engine strictB) throws Exception {
@@ -230,20 +242,46 @@ public class Batch2FeedbackHost extends VersionedSeenKafkaRedisTest {
                                     old.path("exposures").get(0).asText());
                             apply(repo,relay,replica,previous);
                         }
-                        var first=a.read(user);
-                        var second=a.read(user);
-                        record.put("first",first);
-                        record.put("second",second);
-                        var key=second.path("cache").asText();
-                        long ttl=disabled?-2:redis.getExpire(key,TimeUnit.MILLISECONDS);
-                        record.put("ttl",ttl);
-                        long target=switch(phase){case "middle" -> ttl/2;case "edge" -> 90;case "expired" -> -2;default -> ttl;};
-                        long remaining=ttl;
-                        while(remaining>target){
-                            Thread.sleep(Math.min(50,Math.max(1,remaining-target-20)));
-                            remaining=redis.getExpire(key,TimeUnit.MILLISECONDS);
+                        // 反馈前才允许重采。保留越窗原页，等键自然过期后同用户重读，不重发预置点击。
+                        var missed=new ArrayList<Map<String,Object>>();
+                        record.put("missed",missed);
+                        com.fasterxml.jackson.databind.JsonNode first;
+                        while(true){
+                            first=a.read(user);
+                            var second=a.read(user);
+                            var key=second.path("cache").asText();
+                            long ttl=disabled?-2:redis.getExpire(key,TimeUnit.MILLISECONDS);
+                            assertTrue(disabled || ttl>0,"二读后无有效缓存");
+                            long target=switch(phase){
+                                case "middle" -> ttl/2;
+                                case "edge" -> 90;
+                                case "expired" -> -2;
+                                default -> ttl;
+                            };
+                            long remaining=awaitTtl(redis,key,ttl,target);
+                            assertNotEquals(-1L,remaining,"缓存键没有到期时间");
+                            var sample=new TreeMap<String,Object>();
+                            sample.put("first",first);
+                            sample.put("second",second);
+                            sample.put("ttl",ttl);
+                            sample.put("remaining",remaining);
+                            boolean skipped=switch(phase){
+                                case "edge" -> remaining<=0;
+                                case "middle" -> remaining==-2 || ttl/2.0-remaining>=120;
+                                default -> false;
+                            };
+                            if(!skipped){
+                                record.putAll(sample);
+                                break;
+                            }
+                            if(missed.size()==2){
+                                record.putAll(sample);
+                                JSON.writeValue(root.resolve("missed-window.json").toFile(),record);
+                                throw new AssertionError("三次均越过采样窗口，未提交反馈");
+                            }
+                            sample.put("expired",awaitTtl(redis,key,remaining,-2));
+                            missed.add(sample);
                         }
-                        record.put("remaining",remaining);
                         if(previous!=null)record.put("retry",repo.accept(previous).name());
                         else {
                             var kind=action.equals("all")?ActionType.LIKE:action.equals("click")?ActionType.CLICK:ActionType.IMPRESSION;
