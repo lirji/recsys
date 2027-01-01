@@ -32,7 +32,7 @@ import java.util.function.ToLongFunction;
  * owner + platform 归属元组(见 {@link #onAdvertiserCreated})。
  *
  * <p>失败姿态:enforce 下 deny→403、判权依赖故障→503(fail-closed,不静默放行);
- * shadow 下一律放行只记日志。写归属后的判读带最近写 ZedToken(防量化快照漏读刚建的归属)。
+ * shadow 下一律放行只记日志。强制模式按最新关系判权，影子模式可携带最近写入的 ZedToken。
  */
 public class AdvertiserAuthz {
 
@@ -331,7 +331,7 @@ public class AdvertiserAuthz {
         return engine;
     }
 
-    /** 判读带最近一次归属写入的 ZedToken:刚建的广告主立刻可被创建者读到(防量化快照漏读)。 */
+    /** 强制模式即时核验撤权，旧影子模式沿用归属写入的 ZedToken。 */
     private Consistency consistency() {
         // 试点期间旧详情与新列表、写入、回查都要立即识别撤权。
         if (mode == Mode.ENFORCE || strictHeaders || pagesEnabled) return Consistency.fullyConsistent();
