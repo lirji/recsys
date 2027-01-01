@@ -94,8 +94,10 @@ final class SearchPipeline {
             sem=s.await();
             vis=v.await();
         }
-        if(Thread.currentThread().isInterrupted() || !lex.usable() && !sem.usable() && !vis.usable()) throw unavailable();
+        requireBudget(deadline);
+        if(!lex.usable() && !sem.usable() && !vis.usable()) throw unavailable();
         if(image!=null) image.check.run();
+        requireBudget(deadline);
         boolean explicitYear=text && SearchRelevanceScorer.requiresYear(query);
         if(explicitYear && !lex.usable()) throw unavailable();
         var selected=lex.usable()?lex.value().selected:Map.<Long,Phrase>of();
@@ -106,9 +108,12 @@ final class SearchPipeline {
                 vis.usable()?vis.value():List.of());
 
         // 在批量读取标题和调用模型前做授权交集。目录变化时不使用旧标题解释新内容。
+        requireBudget(deadline);
         var allowed=person.eligible(fused.stream().map(Candidate::itemId).toList());
         var ids=fused.stream().map(Candidate::itemId).filter(allowed::contains).toList();
+        requireBudget(deadline);
         Map<Long,Item> live=ids.isEmpty()?Map.of():content.requiredItems(ids);
+        requireBudget(deadline);
         var filtered=fused.stream().filter(c->{
             if(!allowed.contains(c.itemId()) || explicitYear && c.lexicalRank()==0) return false;
             var item=live.get(c.itemId());
@@ -135,7 +140,7 @@ final class SearchPipeline {
         }:null)) {
             order=task.await();
         }
-        if(Thread.currentThread().isInterrupted()) throw unavailable();
+        requireBudget(deadline);
         var ranked=order.usable()?order.value():filtered;
         var ranks=new LinkedHashMap<Long,Candidate>();
         var items=new ArrayList<RecommendItem>();
@@ -151,8 +156,14 @@ final class SearchPipeline {
         var scoring=new RankRouter.Decision(List.of(),wanted,served,wanted.equals(served)?"ok":"degraded",artifact);
         var response=new RecommendResponse(person.preferences().userId(),"search",List.copyOf(items),null);
         var result=new NaturalCandidates(response,"search-isolated",experiment,scoring);
+        requireBudget(deadline);
         return new Decision(result,head,image,lex.status().name(),sem.status().name(),vis.status().name(),order.status().name(),
                 sem.usable()?vectors.version:null,vis.usable()?image.version:null,model,Map.copyOf(ranks));
+    }
+
+    /** 同步的授权、目录与图片复核也消耗总预算。返回后超时则拒绝，不再发起下一次读取或交付。 */
+    private static void requireBudget(long deadline) {
+        if(Thread.currentThread().isInterrupted() || System.nanoTime()>=deadline) throw unavailable();
     }
 
     /** 签发前与实际来源再核对，撤销后不把旧引用带入新交付。 */

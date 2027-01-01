@@ -1,5 +1,6 @@
 package com.recsys.recengine.personal;
 
+import com.recsys.common.error.ErrorCode;
 import com.recsys.common.personal.PersonalIdentity;
 import com.recsys.platform.web.PublicHttpException;
 import com.recsys.recall.LocalPaletteEncoder;
@@ -129,5 +130,28 @@ class ImageQueryServiceTest {
             assertThat(images.read(P,command).state()).isEqualTo("DELETED");
             assertThat(images.storedVectors()).isZero();
         }
+    }
+
+    @Test void invalidLengthNeverReservesCommandAndDeletedReferenceStaysDead() {
+        var id=UUID.randomUUID();
+        var sample=index.examples().getFirst();
+        byte[] bytes=Base64.getDecoder().decode(sample.data());
+        // 这里验证服务层流式读取上限。网关另有更小的 192 KiB 请求限制。
+        var oversized=new ByteArrayInputStream(new byte[LocalPaletteEncoder.MAX_BYTES+2]);
+        assertThatThrownBy(()->images.put(P,id,sample.mediaType(),-1,oversized))
+                .isInstanceOfSatisfying(PublicHttpException.class,e->assertThat(e.errorCode()).isEqualTo(ErrorCode.PAYLOAD_TOO_LARGE));
+        assertThat(oversized.available()).isOne();
+        assertThatThrownBy(()->images.put(P,id,sample.mediaType(),bytes.length+1,new ByteArrayInputStream(bytes)))
+                .isInstanceOfSatisfying(PublicHttpException.class,e->assertThat(e.errorCode()).isEqualTo(ErrorCode.BAD_REQUEST));
+        var accepted=images.put(P,id,sample.mediaType(),-1,new ByteArrayInputStream(bytes));
+        var ref=UUID.fromString(accepted.imageRef());
+        var selected=images.resolve(P,ref);
+        var removed=images.remove(P,id);
+        assertThat(removed.state()).isEqualTo("DELETED");
+        assertThat(removed.imageRef()).isNull();
+        assertThat(submit(id,0)).isEqualTo(removed);
+        assertThatThrownBy(selected.check()::run).isInstanceOf(PublicHttpException.class);
+        assertThatThrownBy(()->images.resolve(P,ref)).isInstanceOf(PublicHttpException.class);
+        assertThat(images.storedVectors()).isZero();
     }
 }
