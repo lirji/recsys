@@ -1,3 +1,9 @@
+# 独立任务 · 2027-01-01 控制台 B 阶段
+
+基线 `e29fa7f6`，分支 `feat/console-b`。后端 `f5a2377f`、控制台 `9e76871d`、隔离联调 `707c2d52`、预览隔离与网关测试 `6a195bd2`。本地分段验证通过，条件跳过与复验、默认关闭的功能、演示种子和回退见 [CONSOLE_B.md](docs/plans/recsys-upgrade/CONSOLE_B.md)。C、D 从含此记录的远程 main 同一提交起步。未启动后续阶段。用户追加要求为交付后更新本机 Docker 9095 栈并另起独立 B 演示，保留原栈配置和共享数据。
+
+---
+
 # 独立任务 · 2027-01-01 控制台 A 阶段
 
 基线 `8c07dcc2`，分支 `feat/console-phase-a`，实现与测试至 `03aa1791`。A1–A5 本地隔离验收通过，权限矩阵、恢复规则、分段验证、跳过项与回退见 [CONSOLE_A.md](docs/plans/recsys-upgrade/CONSOLE_A.md)。B 未启动。目标部署未改动。下方历史任务保持原状。
