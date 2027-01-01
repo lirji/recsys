@@ -87,6 +87,24 @@ class AdapterTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.run_fixture()
 
+    def test_oversized_evidence_requires_bound_directory(self):
+        def verify(spec, rows, directory):
+            data = (directory/'proof').read_text()
+            return ('PASS' if data == 'frozen' else 'FAIL', 'SNAPSHOT')
+
+        def write(key, directory, resources, emit):
+            (directory/'proof').write_text('frozen')
+            Fixture.run_case(key, directory, resources, emit)
+
+        from types import SimpleNamespace
+        module = SimpleNamespace(SCENARIOS=Fixture.SCENARIOS, run_case=write, verify_case=verify)
+        self.plan['jobs']['04/cohort']['driver'] = 'batch2_cvr'
+        with patch.dict(s.ADAPTERS, batch2_cvr=module, clear=True):
+            self.assertEqual('PASS', self.run_fixture())
+            (self.root/'04/cohort/1/proof').write_text('changed')
+            with self.assertRaises(ValueError):
+                s.summarize(b, self.root, self.plan)
+
     def test_no_empty_driver(self):
         with patch.object(Fixture,'run_case',return_value=None):
             with self.assertRaises(ValueError):

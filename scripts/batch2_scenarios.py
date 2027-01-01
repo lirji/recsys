@@ -23,7 +23,13 @@ EXTRA_SOURCES = {
     'batch2_identity': ['scripts/Batch2IdentityHost.java', 'scripts/test_batch2_identity.cjs'],
     'batch2_recall': ['scripts/check_local_recall.py', ENGINE_TEST+'RecallCohortIT.java',
                       ENGINE_TEST+'LocalIndexesIT.java'],
-    'batch2_versions': [ENGINE_TEST+'experiment/ExperimentWindowIT.java'],
+    'batch2_observation': ['scripts/ops1_window.py', 'scripts/ops1_capture.py',
+                           'scripts/ops1_incident.py', 'scripts/check_rank_rehearsal.py'],
+    'batch2_cvr': ['scripts/check_cvr_rollout.py', 'scripts/check-cvr-shard.sql',
+                   'recsys-offline/train/train_dfm.py',
+                   'recsys-offline/src/test/java/com/recsys/offline/CvrSnapshotParityIT.java',
+                   'recsys-ad-serving/src/test/java/com/recsys/ad/CvrScoringProcessIT.java'],
+    'batch2_versions': ['scripts/check_rank_rehearsal.py', ENGINE_TEST+'experiment/ExperimentWindowIT.java'],
     'batch2_experiment': ['recsys-offline/src/test/java/com/recsys/offline/ExperimentLineageIT.java'],
 }
 SAMPLE_PIN = '18f36df0fe0644a4fe31b5bce3c80a0a5a826607081e2e778dd4ffb765f6bec5'
@@ -100,6 +106,9 @@ def preflight(b, plan):
                 require(interpreter.is_absolute() and interpreter.is_file() and os.access(interpreter,os.X_OK),
                         '缺少召回参考解释器')
                 resources['rankPython'] = str(interpreter)
+            if set(plan['items']) & {'19', '20'}:
+                resources.update(release=str(data/'release'), bge=str(data/'bge'),
+                                 pin='cd5c37cb0d73c783517b47f9ca5d7cf3b8767a7e8b6e3bb39cbc578f7c12bc6a')
             if '14' in plan['items']:
                 resources.update(identity.inputs(b.command))
             return resources
@@ -178,7 +187,7 @@ DRIVERS = {'identity-v1': identity.provision}
 VERIFIERS = {}
 
 
-def observed(spec, rows):
+def observed(spec, rows, directory=None):
     """业务适配器复算原始事件。故障类须同时证明生效、停用及同目标恢复。"""
     module = ADAPTERS.get(spec['driver'])
     validator = module.verify_case if module else VERIFIERS.get(spec['driver'])
@@ -194,7 +203,12 @@ def observed(spec, rows):
                 and rows[1]['data']['effective'] is True
                 and rows[-2]['data']['effective'] is False
                 and rows[-1]['data']['healthy'] is True, '故障未触发、未关闭或恢复目标不符')
-    status, reason = validator(spec, rows)
+    # 训练包、快照独立存储。目录只能由运行号、编号和尝试号定位，事件不得指定外部路径。
+    if spec['driver'] == 'batch2_cvr':
+        require(directory is not None, '缺少训练证据目录')
+        status, reason = validator(spec, rows, directory)
+    else:
+        status, reason = validator(spec, rows)
     require(status in ('PASS','FAIL','MEASURED') and reason, '业务复算结果无效')
     return status, reason
 
@@ -213,7 +227,7 @@ def derive(b, directory, plan, key, bound, resources, statuses):
         return dict(bound, status='FAIL', reason='DRIVER_ERROR', eventsSha256=b.digest(log), exitCode=1)
     if names[-2] != 'blocked':
         require(not required, '未满足前置')
-        status, reason = observed(spec, rows[1:-1])
+        status, reason = observed(spec, rows[1:-1], directory)
         return dict(bound, status=status, reason=reason, eventsSha256=b.digest(log),
                     exitCode={'PASS':0, 'FAIL':1, 'MEASURED':3}[status])
     reason = rows[-2]['data']['reason']

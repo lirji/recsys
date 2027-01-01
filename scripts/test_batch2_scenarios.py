@@ -83,6 +83,8 @@ class ScenariosTest(unittest.TestCase):
                     s.observed(spec, rows[:idx]+rows[idx+1:])
 
     def test_lost_process_or_owned_resources_do_not_seal(self):
+        # 回放旧身份 v1 准备阶段中断，不调用新版双组织登录驱动。
+        self.plan['jobs']['14/two-org']['driver'] = 'identity-v1'
         def interrupted(command, expected, emit):
             emit('intent', dict(owner='a'*14))
             raise KeyboardInterrupt
