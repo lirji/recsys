@@ -48,6 +48,44 @@ class PilotDeliveryPostgresTest {
         assertFalse(d.receive(issued,Kind.RELEASE).accepted());
     }
 
+    /** 同物品在自然列表后部也需剔除广告，禁止先占位挤掉自然结果。 */
+    @Test void duplicateLaterOnPageCannotDisplaceOrganicOrHoldBudget() throws Exception {
+        var d=new DeliveryLab(DB,Charge.CPM,false,2);
+        var context=new Context(List.of(91L,92L,42L),d.context.expiresMs());
+        var view=d.engine.issue(d.user,UUID.randomUUID(),d.request,context);
+        assertEquals(Status.ORGANIC,view.status());
+        assertEquals("0.000000",d.f.balance().held());
+        assertEquals(0,d.count("ad_pilot_v1.qualification"));
+        assertEquals(0,d.count("ad_pilot_v1.outbox"));
+    }
+
+    /** 签发后撤权不得转为有效可见，未展示预占由原资格到期释放。 */
+    @Test void revokedBeforeVisibilityCannotChargeAndOriginalHoldExpires() throws Exception {
+        var d=new DeliveryLab(DB,Charge.CPM,false,2);
+        var id=UUID.randomUUID();
+        var view=d.issue(id);
+        assertEquals(Status.HELD,view.status());
+        d.f.time.addAndGet(1000);
+        d.f.jdbc.update("UPDATE ad_pilot_v1.member SET active=false WHERE scope=?",d.f.scope);
+        assertThrows(PublicErrorException.class,()->d.issue(id));
+        assertThrows(PublicErrorException.class,()->d.receive(view,Kind.VISIBLE));
+        assertEquals(1,d.count("ad_pilot_v1.outbox"));
+        d.f.time.addAndGet(300000);
+        assertEquals(1,d.settlement.expire(10));
+        assertEquals(0,d.settlement.expire(10));
+        assertEquals("0.000000",d.f.balance().held());
+        assertEquals("100.000000",d.f.balance().posted());
+        assertEquals(2,d.count("ad_pilot_v1.outbox"));
+        audit(d,id);
+    }
+
+    private static void audit(DeliveryLab d,UUID id) {
+        System.out.printf("operation=%s qualification=%s balance=%s%n", id, d.f.jdbc.queryForMap("""
+                SELECT ref,ad_id,position_no,charge,day_id,amount,visible_ms,state,settlement
+                FROM ad_pilot_v1.qualification WHERE scope=? AND op_id=?
+                """,d.f.scope,id.toString()),d.f.balance());
+    }
+
     @Test void cpmVisibilityOwnerAndEvidenceAreCheckedBeforeACharge() throws Exception {
         var d=new DeliveryLab(DB,Charge.CPM,false,2);
         var id=UUID.randomUUID();
@@ -58,6 +96,7 @@ class PilotDeliveryPostgresTest {
         assertTrue(view.slots().get(1).sponsored());
         assertEquals("100.000000",d.f.balance().posted());
         assertEquals("2.000000",d.f.balance().held());
+        audit(d,id);
         var forged=new PersonalIdentity(d.f.scope,d.user.subject(),d.source,digest("new-device"));
         for(var other:List.of(forged,d.person(digest("stranger")))) {
             assertThrows(PublicErrorException.class,()->d.engine.operation(other,id));
@@ -90,6 +129,7 @@ class PilotDeliveryPostgresTest {
         assertFalse(d.receive(view,Kind.VISIBLE).accepted());
         assertEquals("98.000000",d.f.balance().posted());
         assertEquals(2,d.count("finance_v1.journal"));
+        audit(d,id);
         assertEquals(3,d.count("ad_pilot_v1.outbox"));
         d.f.jdbc.update("UPDATE ad_pilot_v1.member SET active=false WHERE scope=?",d.f.scope);
         assertThrows(PublicErrorException.class,()->d.engine.operation(d.user,id));
@@ -118,6 +158,7 @@ class PilotDeliveryPostgresTest {
         }
         assertEquals("98.000000",d.f.balance().posted());
         assertEquals(Status.CHARGED,d.engine.receipt(d.user,visible.commandId()).status());
+        audit(d,view.operationId());
         var events=new HashMap<String,byte[]>();
         assertEquals(0,d.settlement.deliver(10,(id,body)->{events.put(id,body);throw new IllegalStateException();}));
         assertEquals(3,events.size());
@@ -144,6 +185,8 @@ class PilotDeliveryPostgresTest {
         var ended=d.engine.operation(d.user,first.operationId());
         assertEquals(Status.RELEASED,ended.status());
         assertTrue(ended.slots().isEmpty());
+        audit(d,first.operationId());
+        audit(d,next.operationId());
     }
 
     @Test void failedOutboxRollsBackReservationAndRecoversOriginalPreparation() throws Exception {

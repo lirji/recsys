@@ -101,7 +101,6 @@ class IsolatedCvrHostsIT {
         var service=new SyntheticSession(cfg);
         var auction=mock(BiddingService.class);
         var log=mock(AdEventLogger.class);
-        doCallRealMethod().when(log).logImpressions(any(),any(),eq(42L),eq(List.of()),any());
         var meters=new PrometheusMeterRegistry(PrometheusConfig.DEFAULT);
         var pipeline=new AdPipeline(recall,relevance,pacing,auction,log,mock(AdCatalogReader.class),rank,cfg,meters,
                 mock(AntiFraudService.class),mock(AdEmbeddingSimilarity.class),mock(CreativeSelector.class),targeting,
@@ -139,8 +138,7 @@ class IsolatedCvrHostsIT {
             verify(auction,times(2*repeats)).auction(eq(rows),anyMap(),eq(Map.of(1L,.2,2L,.3)),anyMap(),anyMap(),
                     anyMap(),any(),anyInt(),anyDouble(),any());
             verify(auction,times(repeats)).auction(eq(rows),anyMap(),eq(expected),anyMap(),anyMap(),anyMap(),any(),anyInt(),anyDouble(),any());
-            verify(log,times(3*repeats)).logImpressions(any(),any(),eq(42L),eq(List.of()),any());
-            verifyNoMoreInteractions(log);
+            verifyNoInteractions(log);
             verify(pacing,times(3*repeats)).filterBudget(rows);
             verifyNoMoreInteractions(pacing);
             return expected;

@@ -255,7 +255,7 @@ public class GrpcAdServingGateway implements AdServingGateway {
         return s == null ? "" : s;
     }
 
-    /** 旧搜索会写曝光并扣预算，丢失响应时无法确认执行结果。只熔断和降级，禁止重发。 */
+    /** 只调用纯候选方法。旧端未实现或结果未知时降级，禁止回调旧搜索或重发。 */
     @Override
     @CircuitBreaker(name = "ad-serving-grpc", fallbackMethod = "searchAdsFallback")
     public SearchAdsResponse searchAds(long userId, StructuredQuery sq, int slots,
@@ -269,7 +269,7 @@ public class GrpcAdServingGateway implements AdServingGateway {
                 .setReservePrice(reserve)
                 .setRawQuery(sq != null ? nz(sq.raw()) : "")
                 .build();
-        AdsReply reply = GrpcErrors.call(ErrorCode.RPC_AD_QUERY_FAILED, () -> stub.searchAds(req));
+        AdsReply reply = GrpcErrors.call(ErrorCode.RPC_AD_QUERY_FAILED, () -> stub.searchCandidates(req));
         List<com.recsys.common.ad.SponsoredAd> ads = AdProtoMapper.fromProto(reply.getAdsList());
         return new SearchAdsResponse(
                 reply.getUserId(),

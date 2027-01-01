@@ -39,7 +39,7 @@ class OrdinaryRpcClientErrorTest {
             metadata.put(GrpcErrors.ERROR_CODE, ErrorCode.RPC_USER_WRITE_RESULT_UNKNOWN.code());
             var upstream = Status.fromCode(status).withDescription("private upstream token")
                     .withCause(new IllegalStateException("private cause")).asRuntimeException(metadata);
-            doThrow(upstream).when(ad).searchAds(any());
+            doThrow(upstream).when(ad).searchCandidates(any());
             doThrow(upstream).when(ad).recordClick(any());
             doThrow(upstream).when(ad).recordConversion(any());
             doThrow(upstream).when(ad).recordOutcome(any());

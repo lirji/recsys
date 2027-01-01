@@ -32,7 +32,7 @@ import java.util.stream.Collectors;
  *
  * <p>这是搜索广告编排里 <b>query 理解 / 实验分配之后</b>的整条链路——
  * 广告召回 → 相关性门槛 → 预算过滤 → 智能定向 → pCTR/pCVR(复用排序模型)→ 校准 → oCPC 出价 →
- * eCPM 竞价(含 EE/List-wise)→ GSP 计费 → DCO 创意 → GD 保量 → 曝光埋点 → 结算分流。
+ * eCPM 竞价(含 EE/List-wise)→ GSP 报价 → DCO 创意 → GD 候选。旧 GET 没有可信可见回执，不产生结算资格。
  *
  * <p><b>为什么抽成独立类</b>(微服务化,DDD Shared Kernel):同一份管线被两处复用——
  * 单体回退路径下由 rec-engine 的 {@code InProcessAdServingGateway} 直接调,
@@ -68,7 +68,6 @@ public class AdPipeline {
     private String supplier = "unknown";
     private final DfmCvrService dfmCvrService;
     private final UpliftService upliftService;
-    private final UpliftAssignmentService upliftAssignmentService;
     private final AdOutcomeService adOutcomeService;
 
     public AdPipeline(AdRecallService adRecallService,
@@ -87,7 +86,8 @@ public class AdPipeline {
                       GuaranteedDeliveryService guaranteedDelivery,
                       DfmCvrService dfmCvrService,
                       UpliftService upliftService,
-                      UpliftAssignmentService upliftAssignmentService,
+                      // 保留旧构造签名，候选阶段不再依赖分配写入。
+                      UpliftAssignmentService ignoredLegacyAssignment,
                       AdOutcomeService adOutcomeService) {
         this.adRecallService = adRecallService;
         this.relevanceGate = relevanceGate;
@@ -105,7 +105,6 @@ public class AdPipeline {
         this.guaranteedDelivery = guaranteedDelivery;
         this.dfmCvrService = dfmCvrService;
         this.upliftService = upliftService;
-        this.upliftAssignmentService = upliftAssignmentService;
         this.adOutcomeService = adOutcomeService;
     }
 
@@ -198,13 +197,13 @@ public class AdPipeline {
     }
 
     /**
-     * 执行广告管线。{@code sq} 已由调用方(rec-engine)解析,{@code adBucket}/{@code reserve} 来自实验分配。
+     * 计算搜索和信息流共用的候选。{@code sq} 已由调用方(rec-engine)解析,{@code adBucket}/{@code reserve} 来自实验分配。
      *
      * @param userId   用户 ID
      * @param sq       已解析结构化查询(query 理解单一来源在 rec-engine)
      * @param slots    广告位数(<=0 用配置默认)
      * @param scene    场景
-     * @param adBucket 广告实验分桶名(落 ad_event.ad_bucket 供分桶报表)
+     * @param adBucket 广告实验分桶名（保留旧请求兼容，不写正式分配）
      * @param reserve  保留价(可被实验变体覆盖)
      */
     public SearchAdsResponse run(long userId, StructuredQuery sq, int slots,
@@ -272,16 +271,9 @@ public class AdPipeline {
             // 8.6 GD 保量(有落后合约则置首位、竞价广告让位)
             ads = applyGuaranteedDelivery(userId, ads, wantSlots);
 
-            // A7 随机 opportunity:同步落 assignment 后才允许 control 删除末位广告。
-            // 删除发生在曝光/归因/扣费之前，故 control 不产生任何展示副作用。
-            ads = upliftAssignmentService.collect(requestId, userId, ads, candidates,
-                    rankScores.pcvr(), uplift, adBucket).ads();
-
-            // 9. 曝光埋点(异步,带 ad_bucket + creative_id 归因)+ 结算分流(CPM/OCPM 曝光即扣)
-            adEventLogger.logImpressions(requestId, sq.normalized(), userId, ads, adBucket);
-            chargeImpressionBilled(ads);
-
-            meterRegistry.counter("recsys.ad.fill").increment(ads.size());
+            // 竞得还未经过自然去重、频控与页长裁剪，不能写实验分配、交付或归因。
+            // 受控 FEED 单独由 PilotDeliveryService 签发最终槽并按可见回执结算。
+            meterRegistry.counter("recsys.ad.candidates").increment(ads.size());
             log.debug("广告管线 user={} q=[{}] 候选={} 竞得={} trace={} req={}",
                     userId, sq.normalized(), candidates.size(), ads.size(), traceId, requestId);
             return new SearchAdsResponse(userId, queryStr, requestId, ads, traceId);
@@ -375,7 +367,7 @@ public class AdPipeline {
         return out;
     }
 
-    /** GD 保量:有落后合约则把 GD 广告置首位、其余顺位后移并截断,记一次交付;无则原样返回。 */
+    /** GD 保量:有落后合约则把 GD 广告置首位、其余顺位后移并截断,只计算候选;无则原样返回。 */
     private List<SponsoredAd> applyGuaranteedDelivery(long userId, List<SponsoredAd> ads, int wantSlots) {
         var sel = guaranteedDelivery.select(userId, 1);
         if (sel.isEmpty()) {
@@ -393,7 +385,6 @@ public class AdPipeline {
             }
             out.add(reposition(a, out.size() + 1));
         }
-        guaranteedDelivery.recordDelivery(sel.get().contractId());
         return out;
     }
 
@@ -402,17 +393,6 @@ public class AdPipeline {
         return new SponsoredAd(a.adId(), a.itemId(), a.advertiserId(), a.bidwordId(), a.title(),
                 a.channel(), a.bid(), a.quality(), a.relevance(), a.pctr(), a.pctrCalibrated(),
                 a.ecpm(), a.chargedPrice(), pos, a.creativeId(), a.bidType());
-    }
-
-    /** CPM/OCPM 广告曝光即扣(A1);其余计费模式在各自事件扣,此处跳过。 */
-    private void chargeImpressionBilled(List<SponsoredAd> ads) {
-        for (SponsoredAd a : ads) {
-            if (com.recsys.common.ad.BidType.from(a.bidType()).chargeOnImpression()) {
-                pacingService.charge(a.advertiserId(), a.chargedPrice());
-                meterRegistry.counter("recsys.ad.revenue.cents")
-                        .increment(Math.round(a.chargedPrice() * 100));
-            }
-        }
     }
 
     /** 复用 RankRouter 给候选广告关联 item 打分,得 itemId → 原始 pCTR + pCVR(A6 DFM 去偏 pCVR 可覆盖)。 */
