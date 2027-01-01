@@ -100,6 +100,187 @@ class SyncBehaviorLogPostgresTest {
                 target.queryForList(summary + "behavior_log GROUP BY action ORDER BY action"));
     }
 
+    @Test void fullRefusesUnexpectedEmptySource() {
+        target.execute("INSERT INTO user_behavior(id) VALUES(1)");
+        job.run(new DefaultApplicationArguments());
+        target.execute("DELETE FROM user_behavior");
+        assertThrows(PublicErrorException.class, () -> job.run(new DefaultApplicationArguments("--full")));
+        assertEquals(java.util.List.of(1L), ids());
+    }
+
+    @Test void interruptedFullKeepsHistoricalRowsReadableDuringCopy() throws Exception {
+        target.execute("INSERT INTO user_behavior(id) VALUES(1)");
+        job.run(new DefaultApplicationArguments());
+        target.execute("INSERT INTO user_behavior(id) SELECT generate_series(2,2001)");
+        var reader = jdbc("target_store");
+        var sessions = new SqlSessionTemplate(SpringSqlSessions.create(target.getDataSource(),
+                "classpath*:mapper/offline/primary/**/*.xml"));
+        var crashed = new SyncBehaviorLogJob(sessions) {
+            @Override void afterPageCommitted(com.recsys.offline.persistence.mapper.primary.BehaviorLogMapper.Checkpoint c) {
+                reader.setQueryTimeout(2);
+                assertEquals(1, reader.queryForObject("SELECT count(*) FROM behavior_log", Integer.class));
+                throw new SimulatedExit();
+            }
+        };
+        assertThrows(SimulatedExit.class, () -> crashed.run(new DefaultApplicationArguments("--full")));
+        assertEquals(java.util.List.of(1L), ids());
+    }
+
+    private SyncBehaviorLogJob duringCopy(Runnable fault) throws Exception {
+        var sessions = new SqlSessionTemplate(SpringSqlSessions.create(target.getDataSource(),
+                "classpath*:mapper/offline/primary/**/*.xml"));
+        return new SyncBehaviorLogJob(sessions) {
+            boolean injected;
+            @Override SqlSessionTemplate buildSourceSessions(String name) { return job.buildSourceSessions(name); }
+            @Override void afterPageCommitted(com.recsys.offline.persistence.mapper.primary.BehaviorLogMapper.Checkpoint c) {
+                if (!injected) {
+                    injected = true;
+                    fault.run();
+                }
+            }
+        };
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void snapshotThenCatchupAndReplayFromBackup(boolean remote) throws Exception {
+        var origin = remote ? source : target;
+        var incremental = new DefaultApplicationArguments(remote ? new String[]{"--source-db=isolated"} : new String[0]);
+        var full = new DefaultApplicationArguments(remote ? new String[]{"--source-db=isolated","--full"} : new String[]{"--full"});
+        origin.execute("INSERT INTO user_behavior(id,action) VALUES(2,'CLICK')");
+        job.run(incremental);
+        target.execute("CREATE VIEW live_events AS SELECT * FROM behavior_log; GRANT SELECT ON live_events TO PUBLIC");
+        String dependencies = dependencies();
+        origin.execute("INSERT INTO user_behavior(id) SELECT generate_series(4,1004)");
+        try (var low = origin.getDataSource().getConnection(); var statement = low.createStatement()) {
+            low.setAutoCommit(false);
+            statement.execute("INSERT INTO user_behavior(id,action) VALUES(1,'PLAY')");
+            duringCopy(() -> {
+                try { low.commit(); } catch (java.sql.SQLException e) { throw new AssertionError(e); }
+                jdbc(remote ? "source_store" : "target_store").execute("INSERT INTO user_behavior(id) VALUES(1005)");
+            }).run(full);
+        }
+        assertTrue(target.queryForObject("""
+                SELECT last_complete=3 AND repaired=1 AND copied=2 AND upper_id=1005
+                FROM behavior_sync_checkpoint""", Boolean.class));
+        assertEquals(dependencies, dependencies());
+        var truth = origin.queryForList("SELECT * FROM user_behavior ORDER BY id");
+        assertEquals(truth, target.queryForList("SELECT * FROM live_events ORDER BY id"));
+        assertTrue(target.queryForObject("""
+                SELECT previous_epoch=1 AND upper_id=1004 AND published_at IS NOT NULL
+                    AND (new_summary::jsonb->>'count')::int=1002 AND (old_summary::jsonb->>'count')::int=1
+                FROM behavior_rebuild""", Boolean.class));
+        // 隔离回切演练只使用仍被源保留的旧行，单写者恢复前补入快照和切换后新提交。
+        target.execute("""
+                BEGIN;
+                DELETE FROM behavior_log;
+                INSERT INTO behavior_log SELECT id,user_id,item_id,action,value,scene,bucket,ts,position,exposure_id
+                    FROM behavior_rebuild_row WHERE previous;
+                COMMIT""");
+        assertEquals(java.util.List.of(2L), ids());
+        job.run(incremental);
+        assertEquals(truth, target.queryForList("SELECT * FROM live_events ORDER BY id"));
+    }
+
+    private String dependencies() {
+        return target.queryForObject("""
+                SELECT concat('behavior_log'::regclass::oid, 'live_events'::regclass::oid,relacl,
+                    'idx_behavior_log_user_action'::regclass::oid,'idx_behavior_log_item'::regclass::oid)
+                FROM pg_class WHERE oid='live_events'::regclass""", String.class);
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings={"disconnect","changed","deleted","tamper","stale","lock","write"})
+    void failedPublicationNeverChangesExistingRows(String fault) throws Exception {
+        source.execute("INSERT INTO user_behavior(id,action) VALUES(1,'CLICK')");
+        job.run(new DefaultApplicationArguments("--source-db=isolated"));
+        var full = new DefaultApplicationArguments("--source-db=isolated","--full");
+        var before = target.queryForList("SELECT * FROM behavior_log");
+        source.execute("INSERT INTO user_behavior(id) SELECT generate_series(2,1001)");
+        try (var blocker = target.getDataSource().getConnection(); var stmt = blocker.createStatement()) {
+            blocker.setAutoCommit(false);
+            var failed = duringCopy(() -> {
+                switch (fault) {
+                    case "disconnect" -> assertEquals(1,sourceAdmin.queryForList("""
+                            SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+                            WHERE application_name='sync-source_store' AND state='idle in transaction'""").size());
+                    case "changed" -> jdbc("source_store").execute("UPDATE user_behavior SET value=1 WHERE id=1");
+                    case "deleted" -> jdbc("source_store").execute("DELETE FROM user_behavior WHERE id=1");
+                    case "tamper" -> target.execute("UPDATE behavior_rebuild_row SET scene='bad' WHERE id=2");
+                    case "stale" -> target.execute("UPDATE behavior_sync_checkpoint SET lease_until=clock_timestamp()");
+                    case "lock" -> {
+                        try { stmt.execute("LOCK TABLE behavior_log IN ROW EXCLUSIVE MODE"); }
+                        catch (java.sql.SQLException e) { throw new AssertionError(e); }
+                    }
+                    case "write" -> target.execute("ALTER TABLE behavior_log ADD CHECK(id<1001)");
+                    default -> fail();
+                }
+            });
+            RuntimeException failure = assertThrows(RuntimeException.class, () -> failed.run(full));
+            if (fault.equals("lock")) assertTrue(failure.getMessage().contains("lock timeout"), failure::toString);
+            if (fault.equals("write")) assertInstanceOf(DataIntegrityViolationException.class, failure);
+            if (fault.equals("stale")) assertEquals(ErrorCode.JOB_ALREADY_RUNNING, ((PublicErrorException)failure).errorCode());
+            if (java.util.Set.of("changed","deleted","tamper").contains(fault))
+                assertEquals(ErrorCode.CONFLICT, assertInstanceOf(PublicErrorException.class, failure).errorCode());
+            blocker.rollback();
+        }
+        assertEquals(before, target.queryForList("SELECT * FROM behavior_log"));
+        assertEquals(0,target.queryForObject("SELECT count(*) FROM behavior_rebuild WHERE published_at IS NOT NULL",Integer.class));
+        assertEquals(1,target.queryForObject("SELECT last_complete FROM behavior_sync_checkpoint",Integer.class));
+    }
+
+    @Test void schemaDriftAndReferencingForeignKeysRefuseReplacement() {
+        target.execute("INSERT INTO user_behavior(id) VALUES(1)");
+        job.run(new DefaultApplicationArguments());
+        var full = new DefaultApplicationArguments("--full");
+        target.execute("ALTER TABLE user_behavior ALTER COLUMN ts TYPE timestamptz");
+        assertThrows(PublicErrorException.class, () -> job.run(full));
+        target.execute("""
+                ALTER TABLE user_behavior ALTER COLUMN ts TYPE timestamp;
+                CREATE TABLE dependent_event(id bigint REFERENCES behavior_log ON DELETE CASCADE);
+                COMMENT ON TABLE dependent_event IS '模拟依赖行为的读表';
+                COMMENT ON COLUMN dependent_event.id IS '原行为主键';
+                INSERT INTO dependent_event VALUES(1)""");
+        assertThrows(PublicErrorException.class, () -> job.run(full));
+        assertEquals(1,target.queryForObject("SELECT id FROM dependent_event", Integer.class));
+        assertEquals(java.util.List.of(1L), ids());
+    }
+
+    @Test void unboundHistoryAndOversizedSnapshotsFailClosed() {
+        target.execute("INSERT INTO user_behavior(id) VALUES(1)");
+        job.run(new DefaultApplicationArguments());
+        target.execute("DELETE FROM behavior_sync_checkpoint");
+        var full = new DefaultApplicationArguments("--full");
+        assertThrows(PublicErrorException.class, () -> job.run(full));
+        job.run(new DefaultApplicationArguments());
+        target.execute("INSERT INTO user_behavior(id) SELECT generate_series(2,100001)");
+        assertThrows(PublicErrorException.class, () -> job.run(full));
+        assertEquals(java.util.List.of(1L), ids());
+        assertEquals(1,target.queryForObject("SELECT epoch FROM behavior_sync_checkpoint", Integer.class));
+    }
+
+    @Test void revisionDriftAndGapsBlockPublication() throws Exception {
+        target.execute("INSERT INTO user_behavior(id) VALUES(1)");
+        job.run(new DefaultApplicationArguments());
+        var full = new DefaultApplicationArguments("--full");
+        target.execute("""
+                CREATE SCHEMA jobs_api_v1;
+                CREATE VIEW jobs_api_v1.feature_revisions AS SELECT 'demo'::text AS scope, 1 AS source_revision, 'USER'::text AS entity;
+                CREATE VIEW jobs_api_v1.feature_source_ready AS SELECT 'demo'::text AS scope, 0 AS delete_watermark""");
+        try {
+            assertThrows(PublicErrorException.class, () -> job.run(full));
+            target.execute("CREATE OR REPLACE VIEW jobs_api_v1.feature_source_ready AS SELECT 'demo'::text AS scope, 1 AS delete_watermark");
+            var drift = duringCopy(() -> target.execute("""
+                    CREATE OR REPLACE VIEW jobs_api_v1.feature_revisions AS
+                    SELECT 'demo'::text AS scope, 2 AS source_revision, 'USER'::text AS entity"""));
+            assertThrows(PublicErrorException.class, () -> drift.run(full));
+            assertEquals(java.util.List.of(1L), ids());
+            assertEquals(1,target.queryForObject("SELECT last_complete FROM behavior_sync_checkpoint",Integer.class));
+        } finally {
+            target.execute("DROP SCHEMA jobs_api_v1 CASCADE");
+        }
+    }
+
     private java.util.List<Long> ids() {
         return target.queryForList("SELECT id FROM behavior_log ORDER BY id", Long.class);
     }
@@ -201,7 +382,10 @@ class SyncBehaviorLogPostgresTest {
         target.execute("DELETE FROM user_behavior");
         job.run(new DefaultApplicationArguments());
         assertEquals(1, count());
-        target.execute("ALTER TABLE user_behavior RENAME TO original; CREATE TABLE user_behavior (LIKE original INCLUDING ALL)");
+        target.execute("""
+                ALTER TABLE user_behavior RENAME TO original;
+                CREATE TABLE user_behavior (LIKE original INCLUDING ALL);
+                INSERT INTO user_behavior(id) VALUES(2)""");
         assertEquals(ErrorCode.CONFLICT, assertThrows(PublicErrorException.class,
                 () -> job.run(new DefaultApplicationArguments("--full"))).errorCode());
         assertEquals(1, count());
@@ -238,6 +422,10 @@ class SyncBehaviorLogPostgresTest {
             @Override SqlSessionTemplate buildSourceSessions(String name) { return sessions; }
         };
         restricted.run(new DefaultApplicationArguments("--source-db=isolated"));
+        restricted.run(new DefaultApplicationArguments("--source-db=isolated","--full"));
+        source.execute("REVOKE SELECT ON user_behavior FROM behavior_reader");
+        assertThrows(org.springframework.dao.DataAccessException.class, () ->
+                restricted.run(new DefaultApplicationArguments("--source-db=isolated","--full")));
         assertEquals("2026-01-01 00:00:00.123456", target.queryForObject("SELECT ts::text FROM behavior_log", String.class));
     }
 

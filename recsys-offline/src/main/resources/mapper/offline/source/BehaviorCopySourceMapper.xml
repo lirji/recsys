@@ -28,4 +28,40 @@
         SELECT id,user_id,item_id,action,value,scene,bucket,ts,position,exposure_id
         FROM user_behavior WHERE id &gt; #{after} AND id &lt;= #{upper} ORDER BY id LIMIT 1000
     </select>
+    <!-- 按原生列顺序独立计算有序全列摘要和分布；每行固定长度散列避免拼接歧义。 -->
+    <sql id="distribution">
+        SELECT jsonb_build_object('sha256',
+            encode(sha256(string_agg(sha256(convert_to(row_to_json(d)::text,'UTF8')), ''::bytea ORDER BY id)),'hex'),
+            'count', count(*), 'upper', max(id), 'unattributed',count(*) FILTER (WHERE exposure_id IS NULL),
+            'actions',(SELECT jsonb_agg(to_jsonb(a) ORDER BY action COLLATE "C") FROM
+                (SELECT action,count(*) AS n,min(ts) AS first_ts,max(ts) AS last_ts FROM data GROUP BY action) a)
+        )::text FROM data d
+    </sql>
+    <!-- 在一致快照内限定单次原表发布的体量，拒绝 RLS 隐藏部分来源。 -->
+    <select id="eligible" resultType="boolean" timeout="5">
+        SELECT NOT row_security_active('user_behavior') AND
+            EXISTS (SELECT 1 FROM pg_index WHERE indrelid='user_behavior'::regclass AND indisprimary
+              AND indnkeyatts=1 AND indkey[0]=(SELECT attnum FROM pg_attribute
+                 WHERE attrelid='user_behavior'::regclass AND attname='id'))
+            AND (SELECT count(*)=10 FROM pg_attribute
+                 WHERE attrelid='user_behavior'::regclass AND NOT attisdropped
+                   AND ((attname IN ('id','user_id','item_id') AND atttypid='bigint'::regtype)
+                     OR (attname IN ('action','scene','bucket','exposure_id') AND atttypid='text'::regtype)
+                     OR (attname='value' AND atttypid='float8'::regtype)
+                     OR (attname='ts' AND atttypid='timestamp'::regtype)
+                     OR (attname='position' AND atttypid='integer'::regtype)))
+            AND count(*) BETWEEN 1 AND 100000 AND sum(pg_column_size(b)) &lt;= 67108864
+        FROM (SELECT id,user_id,item_id,action,value,scene,bucket,ts,position,exposure_id
+              FROM user_behavior LIMIT 100001) b
+    </select>
+    <select id="snapshotId" resultType="string">SELECT pg_current_snapshot()::text</select>
+    <select id="summary" resultType="string" timeout="10">
+        WITH data AS (SELECT id,user_id,item_id,action,value,scene,bucket,ts,position,exposure_id FROM user_behavior)
+        <include refid="distribution"/>
+    </select>
+    <select id="byIds" resultMap="behavior" timeout="5">
+        SELECT id,user_id,item_id,action,value,scene,bucket,ts,position,exposure_id FROM user_behavior
+        WHERE id IN <foreach collection="ids" item="id" open="(" close=")" separator=",">#{id}</foreach>
+        ORDER BY id
+    </select>
 </mapper>
