@@ -68,6 +68,11 @@ class ConsoleBoundaryTest {
             org.junit.jupiter.api.Assertions.assertEquals(pattern,local.getProperty(base+"predicates[0]"));
             for (String route:pattern.substring("Path=".length()).split(",")) routes.put(route,id.toString());
         }
+        // 两套配置均需精确放行预览，不能扩大到整个调试目录。
+        org.junit.jupiter.api.Assertions.assertEquals("rec-engine",routes.get("/api/debug/preview"));
+        org.junit.jupiter.api.Assertions.assertTrue(routes.keySet().stream()
+                .noneMatch(pattern->matcher.match(pattern,"/api/debug/preview/extra")
+                        || matcher.match(pattern,"/api/debug/other")));
         for(var kind:java.util.List.of("operations","receipts")) {
             var delivery="/api/delivery/v1/"+kind+"/"+java.util.UUID.randomUUID();
             var targets=routes.entrySet().stream().filter(e->matcher.match(e.getKey(),delivery))

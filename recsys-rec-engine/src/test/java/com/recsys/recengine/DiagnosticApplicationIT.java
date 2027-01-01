@@ -81,6 +81,8 @@ class DiagnosticApplicationIT {
     static void configure(DynamicPropertyRegistry r) throws Exception {
         RecommendIntegrationTest.props(r);
         mountModel(r);
+        r.add("recsys.business.versioned-interests", () -> true);
+        r.add("recsys.business.preview", () -> true);
         var yaml = new YamlPropertiesFactoryBean();
         yaml.setResources(new FileSystemResource("../docker/compose.decision-extensions.yml"));
         var config = Objects.requireNonNull(yaml.getObject());
@@ -133,7 +135,7 @@ class DiagnosticApplicationIT {
     private void installProbes() throws Exception {
         var files = new ArrayList<Path>();
         files.add(Path.of("../recsys-offline/sql/02_ad_schema.sql"));
-        for (String dir : List.of("ad/src/main/resources/db/ad-billing",
+        for (String dir : List.of("console/src/main/resources/db/business", "ad/src/main/resources/db/ad-billing",
                 "rec-engine/src/main/resources/db/engine-delivery","rec-engine/src/main/resources/db/legacy-delivery",
                 "behavior/src/main/resources/db/behavior-events","behavior/src/main/resources/db/legacy-delivery")) {
             try (var entries = Files.list(Path.of("../recsys-"+dir))) {
@@ -267,6 +269,14 @@ class DiagnosticApplicationIT {
 
     @Test void authenticatedDiagnosticsCannotEnterBusinessServices() throws Exception {
         installProbes();
+        // 在同一份 DML、曝光与频控探针下验证兴趣预览，初始化放在基线之前。
+        jdbc.execute("""
+            INSERT INTO business_deployment(scope) VALUES ('demo');
+            INSERT INTO app_user(user_id,profile) VALUES (7,'{"categories":["A"]}')
+                ON CONFLICT(user_id) DO UPDATE SET profile=excluded.profile;
+            INSERT INTO business_batch(scope,ref,kind,facts,cutoff) VALUES
+                ('demo','interest-v1','PREVIEW','[{"id":"101","category":"A"},{"id":"102","category":"B"}]',now());
+            """);
         var expected = expectedRecall();
         String id = UUID.randomUUID().toString();
         var baseline = control(id);
@@ -276,6 +286,17 @@ class DiagnosticApplicationIT {
         call(PATH+"capabilities","{}","ADMIN","internal",403);
         verifyNoInteractions(authz);
         when(authz.check(any(),eq("view"),any(),any())).thenReturn(true);
+        String preview = "/api/debug/preview";
+        String draft = """
+                {"userId":"7","categories":["B"],"expectedVersion":"0"}
+                """;
+        call(preview,draft,"USER","edge",403);
+        call(preview,draft,"ADMIN","edge",403);
+        when(authz.check(any(),eq("diagnose"),any(),any())).thenReturn(true);
+        var diff = call(preview,draft,"ADMIN","edge",200);
+        assertEquals("101",diff.at("/before/0").asText());
+        assertEquals("102",diff.at("/after/0").asText());
+        assertEquals(baseline,snapshot(id));
         var caps = call(PATH+"capabilities","{}","ADMIN","edge",200);
         assertEquals(6,caps.get("options").size());
         for (String path : List.of("recommend?userId=7&explain=true","recommend?userId=7&rankStrategy=v1",
