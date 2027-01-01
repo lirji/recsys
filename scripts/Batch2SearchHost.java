@@ -651,10 +651,11 @@ public final class Batch2SearchHost {
         try(var ds=new HikariDataSource(config);var workers=new SearchExecution(metrics);
             var context=new org.springframework.context.annotation.AnnotationConfigApplicationContext();
             var model=CrossEncoderReranker.load(root.resolve("pair"),inputs.get("model"),"test",inputs.get("snapshot"))) {
-            context.registerBean(EmbeddingProperties.class,()->settings);
-            context.registerBean("encoder",LocalBgeEmbeddingClient.class,()->new LocalBgeEmbeddingClient(settings));
+            // 条件注解在注册阶段求值，必须先绑定本地提供者。
             context.getEnvironment().getPropertySources().addFirst(new org.springframework.core.env.MapPropertySource(
                 "isolated",Map.of("recsys.embedding.provider","local")));
+            context.registerBean(EmbeddingProperties.class,()->settings);
+            context.registerBean("encoder",LocalBgeEmbeddingClient.class,()->new LocalBgeEmbeddingClient(settings));
             context.refresh();
             var encoder=context.getBean(LocalBgeEmbeddingClient.class);
             if(!encoder.isReady() || !encoder.localOnly()) throw new IllegalStateException();
