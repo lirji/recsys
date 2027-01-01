@@ -3,6 +3,7 @@
 import argparse
 import json
 import re
+import sys
 from hashlib import sha256
 from pathlib import Path
 
@@ -98,7 +99,7 @@ def audit(doc):
     return result
 
 
-from batch2_snapshot import MODULES, STEPS, capture, checksum, hooks, validate_capture
+from batch2_snapshot import MODULES, STEPS, capture, checksum, file_hash, hooks, refs, validate_capture
 
 SCENARIOS = {
     '13/' + step: {
@@ -191,6 +192,67 @@ def assemble(records):
     return doc
 
 
+ARTIFACTS = {'oldImage', 'newImage', 'oldClient', 'newClient', 'keyVersion'}
+
+
+def check_versions(values):
+    check(set(refs(values)) == ARTIFACTS and len(set(values.values())) == len(ARTIFACTS),
+          'distinct_recovery_artifacts')
+
+
+def version_inputs(data, provider):
+    """清单摘要只取自已冻结的自然域模块，不信任运行参数、文件自签摘要或前次 15 的版本号。
+
+    isolated/recovery-versions/manifest.json 为五个固定文件名到 SHA-256 的映射。
+    两版服务镜像和客户端使用不可变制品原文，keyVersion 只含公开版本记录。
+    自然域适配器须只读验证两版制品格式、已验来源、密钥版本及宿主支持，返回实读引用。
+    该检查不能替代实测的旧端只读探针、两版命令与回切核对。
+    """
+    folder = data / 'isolated' / 'recovery-versions'
+    manifest = folder / 'manifest.json'
+    pin = getattr(provider, 'RECOVERY_VERSION_SHA256', None)
+    if not pin or not manifest.is_file():
+        return None
+    check(manifest.resolve() == manifest and manifest.stat().st_size <= 4096, 'manifest_path')
+    raw = manifest.read_bytes()
+    check(sha256(raw).hexdigest() == pin, 'unapproved_versions')
+    values = json.loads(raw, object_pairs_hook=unique)
+    check_versions(values)
+    for name, expected in values.items():
+        path = folder / name
+        check(path.resolve() == path and file_hash(path) == expected, 'artifact_drift')
+    adapter = getattr(provider, 'recovery_version_inputs', None)
+    if not callable(adapter):
+        return None
+    check(adapter(folder) == values, 'adapter_version_mismatch')
+    return values
+
+
+def match_versions(record, versions):
+    check_versions(versions)
+    actual = record['inventory']['natural']['seed']['refs']
+    check(all(actual[k] == expected for k, expected in versions.items()), 'version_input_drift')
+
+
+def precheck(data, provider):
+    """拒绝未获核验的版本；两份自然原文也必须在建库前通过业务方的完整校验。"""
+    try:
+        versions = version_inputs(data, provider)
+    except (OSError, ValueError, RuntimeError, TypeError, KeyError, AssertionError):
+        return 'RECOVERY_VERSION_EVIDENCE_INVALID', None
+    if not versions:
+        return 'RECOVERY_VERSION_EVIDENCE_MISSING', None
+    reader = getattr(provider, 'frozen_natural', None)
+    if not callable(reader) or not (data / 'isolated' / 'natural-inputs.json').is_file():
+        return 'NATURAL_SOURCE_BINDINGS_MISSING', None
+    try:
+        sources = {reader(dict(data=data, mode=mode))[0]['runId'] for mode in MODES}
+        check(len(sources) == 2, 'reused_source')
+    except (OSError, ValueError, RuntimeError, TypeError, KeyError, IndexError, AssertionError):
+        return 'NATURAL_SOURCE_BINDINGS_INVALID', None
+    return None, versions
+
+
 def run_case(key, root, resources, emit):
     import shutil
 
@@ -199,16 +261,22 @@ def run_case(key, root, resources, emit):
     if set(callbacks) != set(MODULES):
         emit('blocked', {'reason': 'RECOVERY_SOURCE_HOOKS_MISSING'})
         return
+    # hooks 已检查同目录模块来源。此处不从计划动态导入用户指定模块。
+    reason, versions = precheck(Path(resources['data']), sys.modules.get(MODULES['natural']))
+    if reason:
+        emit('blocked', {'reason': reason})
+        return
     if any(not shutil.which(command) for command in ('initdb', 'postgres', 'psql', 'pg_dump', 'pg_restore')):
         emit('blocked', {'reason': 'RECOVERY_POSTGRES_REQUIRED'})
         return
     extended = resources.get('recoveryPhase', 'base') == 'extended'
     target = resources['runId'] + '/' + step
-    emit('ready', {'target': target, 'extended': extended, 'domains': sorted(MODULES)})
+    emit('ready', dict(target=target, extended=extended, domains=sorted(MODULES), versions=versions))
     records = []
     for mode in ('in-process', 'grpc'):
         record = capture(mode, step, root / mode, resources, callbacks, extended)
         validate_capture(record, mode, step, extended)
+        match_versions(record, versions)
         records.append(record)
     if step == 'resume':
         emit(
@@ -244,6 +312,7 @@ def verify_case(spec, rows):
         check(records[0]['timeline'][-1]['atMs'] <= records[1]['timeline'][0]['atMs'], 'mode_overlap')
         for rec in records:
             validate_capture(rec, rec['mode'], step, ready['extended'])
+            match_versions(rec, ready['versions'])
         if step in ('resume', 'recheck'):
             result = audit(assemble(records))
             check(result['withinTargets'] is None and result['switchAuthorized'] is False, 'targets')
