@@ -3,6 +3,7 @@
 
 退出码 1 表示发现配置缺口，2 表示部分资源无法核验。默认仅检查静态条件。
 --runtime 另查引擎进程累计计数，历史回退、空召回或兜底不可用返回 1，无 ONNX 样本返回 2。
+--window 秒数 改为两次采样，跨启动或计数重置须重新取窗。仅观测进程，不推断普通流量的采用率或交付数。
 不切换指针、不调用实验接口、不创建授权或回退配置，不代表成员已经实际接流。
 """
 import argparse
@@ -13,6 +14,7 @@ import json
 import re
 import runpy
 import sys
+import time
 from pathlib import Path
 
 guard = runpy.run_path(str(Path(__file__).with_name("check-runtime-config.py")))
@@ -70,20 +72,21 @@ def check_origin(engine):
             and manifest.get("bundleId") not in {None, "", "local-verification", "ci-probe"})
 
 
-def runtime_rows(metrics):
-    """仅解析指定的 Micrometer 计数器，拒绝缺标签、重复及非整数样本。"""
-    rank = "recsys_rank_total"
-    empty = "recsys_recommend_empty_total"
-    hot = "recsys_recall_hot_failure_total"
-    requests = "recsys_recall_requests_total"
-    execution = "recsys_recall_execution_total"
-    labels = {rank: {"requested", "served", "reason"}, empty: {"stage"}, hot: {"source", "reason"},
-              requests: {"outcome"}, execution: {"outcome"}}
-    seen = set()
-    fallback = Counter()
-    sources = Counter()
-    outcomes = Counter()
-    served = misses = unavailable = 0
+RANK = "recsys_rank_total"
+EMPTY = "recsys_recommend_empty_total"
+HOT = "recsys_recall_hot_failure_total"
+REQUESTS = "recsys_recall_requests_total"
+EXECUTION = "recsys_recall_execution_total"
+DURATION = "recsys_recommend_duration_seconds_count"
+
+
+def counters(metrics, window=False):
+    """保留逐标签原始计数，聚合后才查重置会被其他序列的增长掩盖。"""
+    labels = {RANK: {"requested", "served", "reason"}, EMPTY: {"stage"}, HOT: {"source", "reason"},
+              REQUESTS: {"outcome"}, EXECUTION: {"outcome"}}
+    if window:
+        labels[DURATION] = {"rank", "outcome", "cold"}
+    counts = {}
     for line in metrics.splitlines():
         name = line.split("{", 1)[0].split(" ", 1)[0]
         if name not in labels:
@@ -96,40 +99,108 @@ def runtime_rows(metrics):
         tags = dict(pairs)
         key = (name, tuple(sorted(pairs)))
         count = Decimal(match[2])
-        if (len(tags) != len(pairs) or not labels[name] <= tags.keys() or key in seen
+        if (len(tags) != len(pairs) or not labels[name] <= tags.keys() or key in counts
                 or count != count.to_integral_value()):
             raise ValueError()
-        seen.add(key)
-        if name == empty:
+        counts[key] = int(count)
+    return counts
+
+
+def window_rows(first, last):
+    """容器相同仍可能重启 JVM。启动时间变化、序列消失或回退时不跨窗相减。"""
+    def started(metrics):
+        line, = [line for line in metrics.splitlines() if line.startswith("process_start_time_seconds ")]
+        _, raw = line.split()
+        stamp = Decimal(raw)
+        if not stamp.is_finite() or stamp <= 0:
+            raise ValueError()
+        return stamp
+
+    before, after = counters(first, True), counters(last, True)
+    if started(first) != started(last) or any(after.get(k, -1) < n for k, n in before.items()):
+        raise ValueError()
+    return summarize({k: n - before.get(k, 0) for k, n in after.items()}, window=True)
+
+
+def runtime_rows(metrics):
+    return summarize(counters(metrics))
+
+
+def summarize(counts, window=False):
+    period = "同窗" if window else "进程累计"
+    pages = Counter()
+    ranked = 0
+    fallback = Counter()
+    sources = Counter()
+    outcomes = Counter()
+    served = misses = unavailable = 0
+    for (name, pairs), count in counts.items():
+        tags = dict(pairs)
+        if name == DURATION:
+            pages[tags["outcome"]] += count
+        elif name == EMPTY:
             if tags["stage"] == "recall":
-                misses += int(count)
-        elif name == hot:
-            sources[tags["source"], tags["reason"]] += int(count)
-        elif name == requests:
-            outcomes[tags["outcome"]] += int(count)
-        elif name == execution:
+                misses += count
+        elif name == HOT:
+            sources[tags["source"], tags["reason"]] += count
+        elif name == REQUESTS:
+            outcomes[tags["outcome"]] += count
+        elif name == EXECUTION:
             if tags["outcome"] == "feed_fallback_unavailable":
-                unavailable += int(count)
-        elif tags["requested"] == "onnx":
+                unavailable += count
+        elif name == RANK:
+            ranked += count
+            if tags["requested"] != "onnx":
+                continue
             if tags["served"] == "onnx" and tags["reason"] == "ok":
-                served += int(count)
+                served += count
             else:
-                fallback[tags["reason"]] += int(count)
+                fallback[tags["reason"]] += count
     failed = sum(fallback.values())
     total = served + failed
     status = "未核实" if not total else "缺口" if failed else "通过"
-    rows = [(status, f"进程累计 ONNX 请求 {total}，实际服务 {served}，回退或异常 {failed}")]
+    label = "同窗 ONNX 已完成决策" if window else "进程累计 ONNX 请求"
+    rows = [(status, f"{label} {total}，实际服务 {served}，回退或异常 {failed}")]
     rows.extend(("线索", f"{reason} {value}") for reason, value in sorted(fallback.items()) if value)
-    rows.append(("缺口" if misses else "线索", f"进程累计空召回 {misses}" if misses else "累计快照中未见正值空召回计数"))
+    no_empty = "同窗未见正值空召回计数" if window else "累计快照中未见正值空召回计数"
+    rows.append(("缺口" if misses else "线索", f"{period}空召回 {misses}" if misses else no_empty))
     # 读取超时可能由另一路补齐。各计数口径不同，不能相加或直接归到某一次空页。
     if unavailable:
-        rows.append(("缺口", f"进程累计普通 feed 双路兜底不可用 {unavailable}"))
+        rows.append(("缺口", f"{period}普通 feed 双路兜底不可用 {unavailable}"))
     rows.extend(("线索", f"召回请求 {outcome} {n}") for outcome, n in sorted(outcomes.items()) if n)
     rows.extend(("线索", f"热门读取 {source} {reason} {n}") for (source, reason), n in sorted(sources.items()) if n)
+    if window:
+        pages_total = sum(pages.values())
+        rows.append(("线索", f"同窗编排请求 {pages_total}，排序完成 {ranked}，缓存直接返回 {pages['cache']}，编排异常 {pages['error']}"))
+        # 影子、调试、跨窗在途及异常都可能使两种计数无法配对。不能把差额直接算作未排序。
+        if pages["error"] or pages_total != ranked + pages["cache"] + pages["empty"] or pages["empty"] != misses:
+            rows[0] = ("未核实", rows[0][1])
+            rows.append(("未核实", "编排与排序无法逐项对齐，需独立核对失败请求和排序入口"))
+        rows.append(("线索", "进程计数可能含调试或影子，普通请求采用率、未排序及交付件数需独立逐请求证据"))
     return rows
 
 
-def audit(runtime=False):
+def sample_engine(engine, window):
+    """两端均通过固定容器 ID 采样，结束后复核同名容器仍为原实例。"""
+    def sample():
+        return docker("exec", engine["Id"], "curl", "-fsS", "--max-time", "5",
+                      "http://127.0.0.1:8081/actuator/prometheus")
+
+    first = sample()
+    if window is None:
+        return runtime_rows(first)
+    time.sleep(window)
+    last = sample()
+    current = inspect_service("recsys-rec-engine", "recsys", "rec-engine")
+    if (current["Id"] != engine["Id"] or current["State"]["StartedAt"] != engine["State"]["StartedAt"]
+            or current["Image"] != engine["Image"]):
+        raise ValueError()
+    rows = window_rows(first, last)
+    rows.append(("依据", f"引擎容器 {engine['Id'][:12]}，启动于 {engine['State']['StartedAt']}，采样间隔 {window} 秒"))
+    return rows
+
+
+def audit(runtime=False, window=None):
     rows = []
 
     def check(label, fn):
@@ -150,12 +221,11 @@ def audit(runtime=False):
         obj = check(name + " 运行及归属", lambda: inspect_service(name, "recsys", service))
         if obj:
             apps[service] = service_spec(obj)
-            if runtime and service == "rec-engine":
+            if (runtime or window) and service == "rec-engine":
                 try:
-                    rows.extend(runtime_rows(docker("exec", obj["Id"], "curl", "-fsS", "--max-time", "5",
-                                                    "http://127.0.0.1:8081/actuator/prometheus")))
+                    rows.extend(sample_engine(obj, window))
                 except Exception:
-                    rows.append(("未核实", "引擎排序及空召回计数"))
+                    rows.append(("未核实", "引擎采样中断、进程变化或计数异常，请重新取窗" if window else "引擎排序及空召回计数"))
             baseline = check(name + " 本地版本标签与当前镜像一致", lambda: rollback_image(obj, name))
             if baseline:
                 rows.append(("依据", name + " " + baseline))
@@ -229,10 +299,14 @@ def audit(runtime=False):
 
 def main(argv=()):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--runtime", action="store_true", help="读取当前引擎进程累计计数")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--window", type=int, metavar="SECONDS", help="对同一引擎间隔 1～300 秒取增量")
+    mode.add_argument("--runtime", action="store_true", help="读取当前引擎进程累计计数")
     args = parser.parse_args(argv)
+    if args.window is not None and not 1 <= args.window <= 300:
+        parser.error("取窗间隔须为 1～300 秒")
     try:
-        rows = audit(args.runtime)
+        rows = audit(args.runtime, args.window)
     except Exception:
         print("未核实  Docker 元数据无法安全解析")
         return 2
