@@ -347,6 +347,7 @@ public class Batch2FeedbackHost extends VersionedSeenKafkaRedisTest {
         long user=817013;
         String key=RedisKeys.seenItems(user);
         try(var live=runtime(LIVE);var client=SeenRecoveryFixture.admin(KAFKA.bootstrap())){
+            live.projection.enableGenerations(true);
             var topic=topics.get(LIVE);
             var cluster=client.describeCluster().clusterId().get(10,TimeUnit.SECONDS);
             var identity=client.describeTopics(List.of(topic)).allTopicNames().get(10,TimeUnit.SECONDS).get(topic).topicId().toString();
@@ -373,7 +374,8 @@ public class Batch2FeedbackHost extends VersionedSeenKafkaRedisTest {
                 assertEquals(1,committed(LIVE,0));
                 unacked.put("observed",point("record",List.of(record.status(),record.digest(),committed(LIVE,0))));
                 lost.put("trigger",point("members",live.redis.opsForSet().members(key)));
-                assertTrue(live.redis.delete(key));
+                assertEquals(2,SeenRedis.generation(live.redis,user).orElseThrow().generation());
+                assertEquals(2L,live.redis.delete(List.of(key,RedisKeys.seenGeneration(user))));
                 assertFalse(live.redis.hasKey(key));
                 lost.put("observed",point("size",live.redis.opsForSet().size(key)));
             }else if(stage.equals("replay") && request.path("site").asText().equals("new")){
@@ -395,6 +397,7 @@ public class Batch2FeedbackHost extends VersionedSeenKafkaRedisTest {
             }
             result.put("tombstones",f.jdbc.queryForList("SELECT digest FROM seen_record WHERE value_bytes IS NULL ORDER BY digest"));
             result.put("fields",Map.of("members",new TreeSet<>(live.redis.opsForSet().members(key)),
+                    "generation",SeenRedis.generation(live.redis,user).map(SeenGeneration::generation).orElse(-1L),
                     "applied",f.repo.statusCount(LIVE.name(),"APPLIED")));
             result.put("faults",List.of(lost,unacked));
             var offsets=new ArrayList<>();

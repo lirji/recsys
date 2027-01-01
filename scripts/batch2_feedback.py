@@ -165,4 +165,4 @@ def recovery_step(stage, ctx):
     if stage == 'cleanup':
         return {}
     members = ['1'] if stage == 'seed' else ['1','2']
-    return stream_result(stage,ctx,raw,dict(members=members,applied=len(members)))
+    return stream_result(stage,ctx,raw,dict(members=members,generation=len(members),applied=len(members)))
