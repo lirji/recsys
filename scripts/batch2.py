@@ -353,15 +353,18 @@ def summary(root, plan, cases=None, *, bound=False):
                 scenarios={n: dict.fromkeys(c, 'NOT_RUN') for n, c in (cases or CASES).items()})
 
 
-def scenario_plan(items, case, run_id, revision):
+def scenario_plan(items, case, run_id, revision, *, archived=False):
     """W0 只冻结选择。后续驱动必须另行登记，不能走组件执行分支。"""
-    require(items and items == sorted(set(items)) and set(items) <= set(CASES), '专项编号错误')
+    cases = cases_at(revision) if archived else CASES
+    checksum = (hashlib.sha256((command('git','show',revision+':'+str(LAB.relative_to(PROJECT)))+'\n').encode()).hexdigest()
+                if archived else digest(LAB))
+    require(items and items == sorted(set(items)) and set(items) <= set(cases), '专项编号错误')
     require(str(uuid.UUID(run_id)) == run_id, '运行号不合法')
-    require(case == 'all' or (len(items) == 1 and case in CASES[items[0]]), '专项未登记')
-    selected = {n: CASES[n] if case == 'all' else [case] for n in items}
+    require(case == 'all' or (len(items) == 1 and case in cases[items[0]]), '专项未登记')
+    selected = {n: cases[n] if case == 'all' else [case] for n in items}
     return dict(schema=2, profile='scenario', items=items, selection=case, scenarios=selected,
                 runId=run_id, revision=revision, scope='b2-' + run_id, seed=20261230,
-                catalogSha256=digest(LAB), limits=dict(seconds=3600, processors=2),
+                catalogSha256=checksum, limits=dict(seconds=3600, processors=2),
                 inputs=[], targets=[], exclusions=[])
 
 
@@ -439,7 +442,9 @@ def main():
     parser.add_argument('--item', action='append')
     parser.add_argument('--case', default='component')
     parser.add_argument('--live', action='store_true', help='只读核对已记录的容器 ID')
+    parser.add_argument('--retry-of', type=Path, help='只引用前次已封存的专项批次，始终使用新 UUID')
     args = parser.parse_args()
+    require(not args.retry_of or (args.action == 'init' and args.case != 'component'), '仅专项初始化可关联前次尝试')
     require(not args.live or args.action=='inspect', '--live 仅用于 inspect')
     root = args.root.absolute()
     require(root.resolve() == root and not root.is_relative_to(PROJECT), '证据目录必须在仓库外且无链接')
@@ -455,13 +460,28 @@ def main():
         require(not root.exists(), '运行目录已存在')
         items = sorted(args.item or SUITES)
         if args.case != 'component':
-            write(args.plan, scenario_plan(items, args.case, root.name, command('git', 'rev-parse', 'HEAD')))
+            import batch2_scenarios as scenarios
+            selection = scenario_plan(items, args.case, root.name, command('git', 'rev-parse', 'HEAD'))
+            previous = None
+            if args.retry_of:
+                old = args.retry_of.absolute()
+                require(old.resolve() == old and not old.is_relative_to(PROJECT), '引用路径异常')
+                prior = read(old/'plan.json')
+                previous = read(old/'closed.json')
+                require(previous == dict(runId=old.name, summary=digest(old/'summary.json'))
+                        and prior['runId'] == old.name and prior['scenarios'] == selection['scenarios']
+                        and read(old/'summary.json') == scenarios.summarize(sys.modules[__name__], old, prior),
+                        '前批摘要或范围异常')
+            write(args.plan, scenarios.frozen(sys.modules[__name__], selection, previous=previous))
             return 0
         write(args.plan, manifest(items, root.name, command('git', 'rev-parse', 'HEAD'),
                                   os.getenv('BATCH2_DFM_PIN')))
         return 0
     plan = read(args.plan)
     require(not args.item or sorted(args.item) == plan['items'], '选择与冻结分母不符')
+    if plan.get('profile') == 'scenario' and plan.get('schema') == 3:
+        import batch2_scenarios as scenarios
+        return scenarios.dispatch(sys.modules[__name__], args, root, plan)
     if plan.get('profile') == 'scenario':
         require(args.action == 'check' and not root.exists(), '专项驱动尚未接入，不允许组件替代')
         require(args.case in ('component', plan['selection']), '选择不符')
