@@ -117,7 +117,14 @@ class ServletSecuritySmokeTest {
 
     @Test
     void staleWildcardDoesNotOpenNewReadsOrWrites() throws Exception {
-        mvc.perform(get("/api/console/items/7")).andExpect(status().isOk());
+        mvc.perform(get("/api/console/items/7")).andExpect(status().isUnauthorized());
+        for (var uri : java.util.List.of("/api/recommend", "/api/search-ads", "/api/user/2/interests",
+                "/api/behavior", "/api/console/user/2", "/api/console/report/file", "/api/feed")) {
+            mvc.perform(get(uri).header("X-Internal-Auth",header("bob","USER"))).andExpect(status().isForbidden());
+        }
+        for (var uri : java.util.List.of("/api/ad/click", "/api/experiment/enabled")) {
+            mvc.perform(post(uri).header("X-Internal-Auth",header("alice","ADMIN"))).andExpect(status().isForbidden());
+        }
         mvc.perform(post("/api/console/items/7")).andExpect(status().isUnauthorized());
         var path="/api/console/system/series";
         mvc.perform(get(path)).andExpect(status().isUnauthorized());

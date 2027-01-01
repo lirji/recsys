@@ -12,7 +12,7 @@ import sys
 import time
 from pathlib import Path
 from urllib.parse import urlencode
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 INFRA = ("recsys-postgres", "recsys-redis", "recsys-kafka", "recsys-nacos")
 SERVICE = {
@@ -681,7 +681,7 @@ def inspect_stack(app, infra, stage):
     return registered
 
 
-def live(nodes):
+def live(nodes, services):
     gateway = "http://127.0.0.1:" + os.environ["GATEWAY_PORT"]
     nacos = (
         "http://127.0.0.1:" + os.environ["NACOS_PORT"] + "/nacos/v1/ns/instance/list?"
@@ -702,14 +702,25 @@ def live(nodes):
             and hosts[0]["port"] == port,
             "Nacos 接流集合不符 " + name,
         )
+    # 仅向本次本机网关提供管理读取凭据，避免向注册中心传递。
+    token = os.getenv("RECSYS_PROBE_TOKEN")
+    if not token:
+        require(services["gateway"]["environment"].get("RECSYS_EDGE_CASDOOR") != "true",
+                "OIDC 健康核验需要 RECSYS_PROBE_TOKEN")
+        token = read(Request(gateway + "/api/auth/login", data=b'{"username":"admin","password":"admin"}',
+                             headers={"Content-Type": "application/json"}))["token"]
+
+    def management(path):
+        return read(Request(gateway + path, headers={"Authorization": "Bearer " + token}))
+
     up = {
         s["service"]
-        for s in read(gateway + "/api/console/system/health")
+        for s in management("/api/console/system/health")
         if s["kind"] == "app" and s["status"] == "UP"
     }
     require(up == set(nodes), "网关健康集合不匹配")
     require(
-        isinstance(read(gateway + "/api/console/items?ids=1"), list), "标题接口响应异常"
+        isinstance(management("/api/console/items?ids=1"), list), "标题接口响应异常"
     )
     print("就绪", *sorted(up))
 
@@ -726,7 +737,7 @@ def main():
         try:
             nodes = inspect_stack(app, infra, args.stage)
             if args.stage == "live":
-                live(nodes)
+                live(nodes, app["services"])
             return
         except (ValueError, OSError, subprocess.SubprocessError) as exc:
             if args.stage != "live" or time.monotonic() >= deadline:

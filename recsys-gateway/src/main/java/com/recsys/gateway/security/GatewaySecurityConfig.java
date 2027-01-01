@@ -65,7 +65,8 @@ public class GatewaySecurityConfig {
         if (!props.isEnabled()) {
             // 本地演示关闭认证时也不能代理敏感扩展路由。
             http.authorizeExchange(ex -> ex
-                    .pathMatchers(HttpMethod.GET, com.recsys.platform.security.ConsoleRoutes.publicReads()).permitAll()
+                    .pathMatchers(com.recsys.platform.security.ConsoleRoutes.retired()).denyAll()
+                    .pathMatchers(com.recsys.platform.security.ConsoleRoutes.management()).denyAll()
                     .pathMatchers(BehaviorBatchGate.PREFIX, "/api/me/**", "/api/delivery/v1/**", "/api/partners/**", "/api/debug/**", "/api/console/**", "/api/experiment/versions/**", "/api/experiment/commands/**",
                             "/api/advertiser/catalog-capabilities", "/api/advertiser/search", "/api/advertiser/*/ad/search",
                             "/api/advertiser/*/operation-access", "/api/advertiser/*/campaign-commands/**",
@@ -81,12 +82,8 @@ public class GatewaySecurityConfig {
                         // 健康探针 + prometheus 指标抓取 + 登录端点:公开(/actuator/refresh 等仍需认证)
                         .pathMatchers("/actuator/health/**", "/actuator/info", "/actuator/prometheus",
                                 "/api/auth/**").permitAll()
-                        // 公开只读:推荐/搜索/混排/query 理解 + 离线报表(仅 GET)
-                        .pathMatchers(HttpMethod.GET,
-                                "/api/recommend/**", "/api/search/**", "/api/feed/**",
-                                "/api/query/**").permitAll()
-                        .pathMatchers(HttpMethod.GET, com.recsys.platform.security.ConsoleRoutes.publicReads()).permitAll()
-                        .pathMatchers("/api/debug/**", "/api/console/**").hasRole("ADMIN")
+                        .pathMatchers(com.recsys.platform.security.ConsoleRoutes.retired()).denyAll()
+                        .pathMatchers(com.recsys.platform.security.ConsoleRoutes.management()).hasRole("ADMIN")
                         // 广告主写侧后台:需广告主或管理员
                         .pathMatchers("/api/partners/**").denyAll()
                         .pathMatchers("/api/delivery/v1/**").authenticated()

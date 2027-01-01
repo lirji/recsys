@@ -83,3 +83,16 @@ for (const id of [1, 2])
     ).toBeVisible();
     await expect(page.getByText(/9007199254740992/)).toHaveCount(0);
   });
+test('断点导航与无权返回',async({page})=>{
+ await fixture(page)
+ await page.goto('/unknown')
+ for(const width of [390,767,768,991,992,1440]){
+ await page.setViewportSize({width,height:844})
+ await expect(page.locator('.shell-sider')).toHaveCount(width>=992?1:0)
+ if(width<992)await page.getByLabel('展开菜单').click()
+ await expect(page.getByRole('navigation').first()).toBeVisible()
+ await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
+ if(process.env.SHOTS) await page.screenshot({path:process.env.SHOTS+'/'+width+'.png',animations:'disabled'})
+ if(width<992){await page.keyboard.press('Escape');await expect(page.getByRole('dialog')).toBeHidden()}
+ }
+})

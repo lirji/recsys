@@ -8,7 +8,8 @@ import { useAuth } from './hooks/useAuth';
 import { ChartSkeleton } from './components/Skeletons';
 import ErrorBoundary from './components/ErrorBoundary';
 import EmptyState from './components/EmptyState';
-import { hasAnyRole } from './api/access';
+import { NAV_DESTINATIONS } from './api/nav';
+import { hasAnyRole, canAccess } from './api/access';
 import { personalEnabled, personalSearch } from './config/personal';
 import type { Role } from './api/auth';
 
@@ -86,6 +87,9 @@ function RouteReady() {
 
 export default function AppRoutes() {
   const location = useLocation();
+  const {user}=useAuth();
+  const dest=NAV_DESTINATIONS.find(d=>location.pathname===d.path||location.pathname.startsWith(d.path+'/'));
+  if(dest && !canAccess(dest,user?.roles??[])) return <RequireRole roles={dest.roles??[]}>{null}</RequireRole>;
   return (
     <ErrorBoundary resetKey={location.pathname}>
       {/* 按路径切换加载边界。路由切换时旧页不能继续接收输入，同页筛选仍保留焦点。 */}
@@ -131,8 +135,8 @@ export default function AppRoutes() {
         <Route path="/advertiser/:id/report" element={<RequireRole roles={['ADMIN', 'ADVERTISER']}><AdvertiserReport /></RequireRole>} />
         <Route path="/advertiser/:advId/ads" element={<RequireRole roles={['ADMIN', 'ADVERTISER']}><AdList /></RequireRole>} />
 
-        <Route path="/reports" element={<RequireRole roles={['ADMIN', 'ADVERTISER']}><ReportsIndex /></RequireRole>} />
-        <Route path="/reports/:category" element={<RequireRole roles={['ADMIN', 'ADVERTISER']}><ReportViewer /></RequireRole>} />
+        <Route path="/reports" element={<RequireRole roles={['ADMIN']}><ReportsIndex /></RequireRole>} />
+        <Route path="/reports/:category" element={<RequireRole roles={['ADMIN']}><ReportViewer /></RequireRole>} />
 
         <Route path="*" element={<Navigate to="/overview" replace />} />
       </Routes>

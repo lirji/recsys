@@ -94,7 +94,7 @@ grpc:
 # 本文件的值是 Nacos 不可达时的本地默认。
 recsys:
   # P0 安全:边缘认证由网关负责,本服务做纵深防御(校验网关签发的内部令牌)。
-  # permit-paths 放行公开只读接口 + 健康探针;其余(/api/user、/api/ad、/api/experiment)需身份。
+  # permit-paths 仅放行健康探针;其余(/api/user、/api/ad、/api/experiment)需身份。
   # 关闭安全:RECSYS_SECURITY_ENABLED=false(nosec,本地讲解用)。密钥生产从密钥分层注入,勿用默认。
   security:
     enabled: ${RECSYS_SECURITY_ENABLED:true}
@@ -103,10 +103,6 @@ recsys:
       - /actuator/health/**
       - /actuator/info
       - /actuator/prometheus
-      - /api/recommend/**
-      - /api/search/**
-      - /api/feed/**
-      - /api/query/**
   # P1 弹性:gRPC 客户端每调用 deadline(ms),防跨进程(ad-serving/content/user)无限挂起;与安全正交。
   grpc:
     deadline-ms: ${GRPC_DEADLINE_MS:800}

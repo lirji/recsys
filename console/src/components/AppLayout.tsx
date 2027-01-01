@@ -417,7 +417,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     (import.meta.env.VITE_NATURAL_EXPOSURE_SANDBOX_ENABLED === 'true' &&
       ['/recommend', '/search'].includes(path)) ||
     (import.meta.env.VITE_SANDBOX_EXPOSURE_ENABLED === 'true' && path === '/search-ads');
-  const debugContext = showsDebugContext(path) && !hasOwnControls;
+  const debugContext = user?.roles.includes('ADMIN') && showsDebugContext(path) && !hasOwnControls;
   const showScene = !['/query', '/search', '/user-interests'].includes(path);
   const rail = !mobile && collapsed;
   const navigation = (

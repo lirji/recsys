@@ -1,4 +1,4 @@
-import { features, isolatedRank, isolatedRecall } from '../config/features';
+import { features } from '../config/features';
 import { personalEnabled, personalSearch } from '../config/personal';
 
 // 轻量导航 holder(类比 notify.ts):让「非 React」模块(client.ts 的 401 拦截器)能触发跳转到登录页。
@@ -44,13 +44,13 @@ export const NAV_DESTINATIONS: NavDestination[] = [
     { path: '/me/preferences', label: '我的偏好', group: '个人空间', keywords: '不感兴趣 屏蔽 偏好 preferences' },
   ] : []),
   // —— 在线链路:推荐/搜索/广告/Feed 全链路在线调试 ——
-  { path: '/recommend', roles: features.decisionExtensions ? ['ADMIN'] : undefined, label: '推荐', group: '在线链路', keywords: 'recommend rec tuijian' },
-  { path: '/search', roles: features.decisionExtensions ? ['ADMIN'] : undefined, label: '搜索', group: '在线链路', keywords: 'search sousuo' },
-  { path: '/search-ads', roles: features.decisionExtensions ? ['ADMIN'] : undefined, label: '搜索广告', group: '在线链路', keywords: 'search ads sem bidding guanggao' },
-  { path: '/feed', roles: features.decisionExtensions ? ['ADMIN'] : undefined, label: '混排 Feed', group: '在线链路', keywords: 'feed mixed hunpai xinxiliu' },
-  { path: '/query', label: 'Query 理解', group: '在线链路', keywords: 'query understanding nlp lijie' },
-  { path: '/recall-lab', roles: isolatedRecall ? ['ADMIN'] : undefined, label: '召回沙盘', group: '在线链路', keywords: 'recall lab channel zhaohui shapan tongdao' },
-  { path: '/strategy-lab', roles: isolatedRank ? ['ADMIN'] : undefined, label: '策略对比台', group: '在线链路', keywords: 'strategy compare rank rerank celue duibi' },
+  { path: '/recommend', roles: ['ADMIN'], label: '推荐', group: '在线链路', keywords: 'recommend rec tuijian' },
+  { path: '/search', roles: ['ADMIN'], label: '搜索', group: '在线链路', keywords: 'search sousuo' },
+  { path: '/search-ads', roles: ['ADMIN'], label: '搜索广告', group: '在线链路', keywords: 'search ads sem bidding guanggao' },
+  { path: '/feed', roles: ['ADMIN'], label: '混排 Feed', group: '在线链路', keywords: 'feed mixed hunpai xinxiliu' },
+  { path: '/query', roles: ['ADMIN'], label: 'Query 理解', group: '在线链路', keywords: 'query understanding nlp lijie' },
+  { path: '/recall-lab', roles: ['ADMIN'], label: '召回沙盘', group: '在线链路', keywords: 'recall lab channel zhaohui shapan tongdao' },
+  { path: '/strategy-lab', roles: ['ADMIN'], label: '策略对比台', group: '在线链路', keywords: 'strategy compare rank rerank celue duibi' },
   { path: '/user-interests', label: '冷启动兴趣', group: '在线链路', keywords: 'cold start interests lengqidong xingqu', roles: ['ADMIN'] },
   // —— 实验与增长 ——
   { path: '/experiment', label: '实验管理', group: '实验与增长', keywords: 'experiment ab test shiyan zengzhang', roles: ['ADMIN'] },
@@ -58,10 +58,10 @@ export const NAV_DESTINATIONS: NavDestination[] = [
   // —— 广告平台 ——
   { path: '/advertiser', label: '广告主 / 广告', group: '广告平台', keywords: 'advertiser ad guanggaozhu pingtai', roles: ['ADMIN', 'ADVERTISER'] },
   // —— 数据与模型(MLOps):离线评测/报表/模型/质量 ——
-  { path: '/reports', label: '评测 / 报表', group: '数据与模型', keywords: 'reports eval metrics pingce baobiao mlops', roles: ['ADMIN', 'ADVERTISER'] },
+  { path: '/reports', label: '评测 / 报表', group: '数据与模型', keywords: 'reports eval metrics pingce baobiao mlops', roles: ['ADMIN'] },
   // —— 平台运维:总览/画像/诊断/告警 ——
-  { path: '/overview', label: '系统总览', group: '平台运维', keywords: 'overview system dashboard zonglan yunwei' },
-  { path: '/user360', label: '用户 360', group: '平台运维', keywords: 'user360 user profile yonghu huaxiang' },
+  { path: '/overview', roles: ['ADMIN'], label: '系统总览', group: '平台运维', keywords: 'overview system dashboard zonglan yunwei' },
+  { path: '/user360', roles: ['ADMIN'], label: '用户 360', group: '平台运维', keywords: 'user360 user profile yonghu huaxiang' },
   { path: '/observability', label: '链路观测', group: '平台运维', keywords: 'trace tempo grafana 链路追踪 可观测性 metrics', roles: ['ADMIN'] },
   { path: '/diagnosis', label: '一键诊断', group: '平台运维', keywords: 'diagnosis health check zhenduan tijian', roles: ['ADMIN'] },
   { path: '/alerts', label: '告警面板', group: '平台运维', keywords: 'alerts alarm gaojing', roles: ['ADMIN'] },
