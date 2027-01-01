@@ -155,6 +155,19 @@ def private_input(variable):
     return directory
 
 
+def bind_personal_source(b, data, resources):
+    # 来源只能由总控显式选定，不能自动挑选最近一次成功记录。
+    path = data/'isolated'/'experiment-input.json'
+    if not path.exists() and not path.is_symlink():
+        return
+    require(path.resolve() == path, '本人来源路径越界')
+    pin = b.read(path)
+    require(isinstance(pin, dict) and set(pin) == {'runId', 'summary'}
+            and all(isinstance(value, str) for value in pin.values()), '本人来源字段异常')
+    resources['personalSource'] = pin
+    batch2_experiment.approved_source(resources)
+
+
 def preflight(b, plan):
     if 'sample' in plan:
         try:
@@ -166,6 +179,8 @@ def preflight(b, plan):
             require(not os.environ.get('DOCKER_CONFIG'), '拒绝环境覆盖')
             resources = dict(runId=plan['runId'], scope=plan['scope'], revision=plan['revision'],
                              data=str(data), m2=str(cache), sample=plan['sample'], docker=b.local_docker())
+            if '12' in plan['items']:
+                bind_personal_source(b, data, resources)
             if '04' in plan['items']:
                 interpreter = Path(os.environ.get('BATCH2_RANK_PYTHON', ''))
                 require(interpreter.is_absolute() and interpreter.is_file() and os.access(interpreter,os.X_OK),
@@ -298,6 +313,8 @@ def derive(b, directory, plan, key, bound, resources, statuses):
         return dict(bound, status='FAIL', reason='DRIVER_ERROR', eventsSha256=b.digest(log), exitCode=1)
     if names[-2] != 'blocked':
         require(not required, '未满足前置')
+        if spec['driver'] == 'batch2_experiment':
+            require(rows[1]['data'].get('personalSource') == resources.get('personalSource'), '本人来源漂移')
         status, reason = observed(spec, rows[1:-1], directory)
         return dict(bound, status=status, reason=reason, eventsSha256=b.digest(log),
                     exitCode={'PASS':0, 'FAIL':1, 'MEASURED':3}[status])

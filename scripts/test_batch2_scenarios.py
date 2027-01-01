@@ -49,6 +49,23 @@ class ScenariosTest(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         s.observed(spec, rows)
 
+    def test_preflight_freezes_one_separate_personal_run(self):
+        data = self.root.parent
+        folder = data/'isolated'
+        folder.mkdir()
+        resources = dict(runId=self.root.name)
+        s.bind_personal_source(b, data, resources)
+        self.assertNotIn('personalSource', resources)
+        path = folder/'experiment-input.json'
+        pin = dict(runId=str(uuid.uuid4()), summary='d'*64)
+        for bad in [dict(pin, runId=self.root.name), dict(pin, summary='d'), [pin], dict(pin, extra=1)]:
+            path.write_text(json.dumps(bad))
+            with self.assertRaises(ValueError):
+                s.bind_personal_source(b, data, resources.copy())
+        path.write_text(json.dumps(pin))
+        s.bind_personal_source(b, data, resources)
+        self.assertEqual(pin, resources['personalSource'])
+
     def test_capacity_requires_verified_functional_checks(self):
         spec = dict(driver='check_isolated_feed_load', requires=['08/cold'])
         result = dict(status='MEASURED', reason='FUNCTIONAL_CHECKS_PASS')
