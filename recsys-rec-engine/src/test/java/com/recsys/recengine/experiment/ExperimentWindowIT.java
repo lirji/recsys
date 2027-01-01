@@ -275,16 +275,20 @@ class ExperimentWindowIT {
         var work=Path.of(System.getenv("BATCH2_WINDOW")).getParent();
         for(String job:List.of("ab-report","publish-reports")) {
             var cmd=new ArrayList<>(List.of(Path.of(System.getProperty("java.home"),"bin/java").toString(),
-                    "-XX:ActiveProcessorCount=2","-Xmx512m","-D"+LABEL+"="+OWNER,"-jar",System.getenv("BATCH2_OFFLINE_JAR"),
+                    "-XX:ActiveProcessorCount=2","-Xmx512m","-Duser.home="+work,"-D"+LABEL+"="+OWNER,"-jar",System.getenv("BATCH2_OFFLINE_JAR"),
                     "--job="+job,"--recsys.integration.scope="+SCOPE,"--recsys.offline.experiment-context.enabled=true",
                     "--recsys.offline.experiment-context.zone=UTC"));
             if(job.equals("ab-report")) cmd.addAll(List.of("--since="+utc(start),"--until="+utc(end)));
             var pb=new ProcessBuilder(cmd).directory(work.toFile()).redirectErrorStream(true)
                     .redirectOutput(work.resolve(job+".log").toFile());
             pb.environment().clear();
+            // 报表宿主会扫描依赖 EmbeddingClient 的其他作业。只装配本地客户端，
+            // 模型查找限定在本次空白用户目录，报表不做向量化，也不读取宿主凭据。
+            // 两个未使用的分片入口也限定到本次容器，避免使用共享库默认地址。
             pb.environment().putAll(Map.of("PG_HOST",pg.getHost(),"PG_PORT",pg.getFirstMappedPort().toString(),
                     "PG_DB",pg.getDatabaseName(),"PG_USER",pg.getUsername(),"PG_PASSWORD",pg.getPassword(),
-                    "REDIS_PORT","1","EMBEDDING_PROVIDER","none"));
+                    "PG_JDBC_URL",pg.getJdbcUrl(),"PG_DS1_JDBC_URL",pg.getJdbcUrl(),
+                    "REDIS_PORT","1","EMBEDDING_PROVIDER","local"));
             var child=pb.start();
             try {
                 assertTrue(child.waitFor(120,TimeUnit.SECONDS));
