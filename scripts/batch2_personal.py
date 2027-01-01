@@ -60,7 +60,15 @@ def install(sql, module, folder, upto=None):
         sql("SET recsys.migration_sha256='"+sha256(raw).hexdigest()+"';\n"+raw.decode())
 
 
-def broker(app):
+def coordinator_ready(container,group):
+    # 首次查询触发 __consumer_offsets 创建。只有明确返回本轮组不存在才可交给 Seen 初始化。
+    status = identity.run('docker','exec',container,'/opt/kafka/bin/kafka-consumer-groups.sh',
+                          '--bootstrap-server','localhost:9092','--describe','--group',group,
+                          '--state','--timeout','10000',timeout=20)
+    return status == "Error: Consumer group '"+group+"' does not exist."
+
+
+def broker(app,group):
     port = identity.port()
     target = '127.0.0.1:'+str(port)
     env = dict(KAFKA_NODE_ID='1', KAFKA_PROCESS_ROLES='broker,controller',
@@ -77,6 +85,7 @@ def broker(app):
         identity.run('docker','exec',app.kafka,'/opt/kafka/bin/kafka-topics.sh','--bootstrap-server','localhost:9092',
                      '--create','--topic',topic,'--partitions','1','--replication-factor','1','--config','cleanup.policy=delete',
                      '--config','max.message.bytes=1048576')
+    identity.wait(lambda: coordinator_ready(app.kafka,group), 'Kafka group coordinator')
     return target
 
 
@@ -137,7 +146,7 @@ class Personal(live.Lab):
         GRANT USAGE ON SCHEMA personal_receipt_v1 TO engine;
         GRANT USAGE ON ALL SEQUENCES IN SCHEMA public,personal_receipt_v1 TO engine;
         """)
-        self.common.update(KAFKA_SERVERS=broker(app))
+        self.common.update(KAFKA_SERVERS=broker(app,self.group))
         self.ports.update({k:identity.port() for k in ('a','edge','user','content','behavior','ugrpc','cgrpc')})
         require(len(set(self.ports.values()))==len(self.ports),'端口冲突')
 
