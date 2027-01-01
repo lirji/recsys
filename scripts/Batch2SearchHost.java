@@ -351,6 +351,14 @@ public final class Batch2SearchHost {
             """,subject.source());
     }
 
+    /** 撤权不可逆，恢复必须下发新的隔离版本，旧政策保留。 */
+    void renewPolicy() {
+        db.update("""
+            INSERT INTO personal_delivery_v1.policy(scope,source,version,traffic,approval,ratio,duration_ms,ttl_ms,active,allow_search)
+            VALUES('test',?,?,'ISOLATED','synthetic-lab',5000,1000,300000,true,true)
+            """,subject.source(),UUID.randomUUID().toString());
+    }
+
     record Reply(int status,List<String> kinds,String version,int count,int exact,int invalid) {}
 
     /** MockMvc 只模拟安全上下文和 HTTP 传输，执行真实请求解码、搜词、限流和交付。 */
@@ -428,7 +436,7 @@ public final class Batch2SearchHost {
         db.update("UPDATE personal_delivery_v1.content_grant SET valid_until=now()+interval '1 hour' WHERE item_id=10");
         db.update("UPDATE personal_delivery_v1.policy SET active=false,revoked=true");
         rows.put("revoked",suggestStatus());
-        db.update("UPDATE personal_delivery_v1.policy SET active=true,revoked=false");
+        renewPolicy();
         rows.put("after",counts());
         rows.put("corrected",call("海上灯塔",3,true,"10"));
         rows.put("empty",call("无对应片名",3,true,""));
@@ -469,7 +477,7 @@ public final class Batch2SearchHost {
         duringLookup.set(()->db.update("UPDATE personal_delivery_v1.policy SET active=false,revoked=true"));
         states.put("inFlight",suggestStatus());
         states.put("revoked",suggestStatus());
-        db.update("UPDATE personal_delivery_v1.policy SET active=true,revoked=false");
+        renewPolicy();
         states.put("afterRace",counts());
         Thread.sleep(1050);
         pause=true;
