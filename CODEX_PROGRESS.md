@@ -1,3 +1,9 @@
+# 独立任务 · 2027-01-02 控制台 E 阶段
+
+基线 `4fc9a658`，分支 `feat/console-e`。后端 `78eaba85`、页面与回执 `487080bc`、隔离回放 `94506c65`、时效 `7834bb2c`。前端、定向后端、独占授权和隔离故障回放通过。完整核验范围与 F 待验项见 [E 验收记录](docs/plans/recsys-upgrade/CONSOLE_E.md)。未开启目标环境能力，未进入 F。
+
+---
+
 # 独立任务 · 2027-01-01 控制台 C 阶段
 
 从 B 的 3351195a 独立分支 feat/console-c 继续。后端 6e84db45，前端 9d66f358，隔离联调 b470c3f2，宿主隔离 ccef664d。当前处于分支验证，不具备合入或部署结论。范围、开关、验证限制、D 公共文件与 E/F 联调见 [CONSOLE_C.md](docs/plans/recsys-upgrade/CONSOLE_C.md)。本机证据在 ~/Downloads/recsys-C-3351。未进入其他阶段。
