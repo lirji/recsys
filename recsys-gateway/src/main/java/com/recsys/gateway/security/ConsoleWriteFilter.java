@@ -106,7 +106,14 @@ public class ConsoleWriteFilter implements GlobalFilter, Ordered {
         else if (path.matches("/api/console/incidents/[^/]+/actions")) max=4096;
         else return chain.filter(exchange);
 
-        if (request.getHeaders().getContentLength()>max) return errors.writeError(exchange,ErrorCode.BAD_REQUEST);
+        return bounded(exchange, chain, max, emptyRecall, image, errors, ErrorCode.BAD_REQUEST);
+    }
+
+    /** 有界读取完毕后才转发。既有接口保留原错误码，新协议可单独指定 413。 */
+    static Mono<Void> bounded(ServerWebExchange exchange, GatewayFilterChain chain, int max,
+                              boolean emptyRecall, boolean image, GatewayErrorResponses errors, ErrorCode overflow) {
+        var request = exchange.getRequest();
+        if (request.getHeaders().getContentLength()>max) return errors.writeError(exchange,overflow);
         // 空召回与超限必须可区分。Flux 包装防止单缓冲区快捷路径绕过累计上限。
         return DataBufferUtils.join(request.getBody().hide(),max).map(buffer->{
             try {
@@ -116,7 +123,8 @@ public class ConsoleWriteFilter implements GlobalFilter, Ordered {
             } finally { DataBufferUtils.release(buffer); }
         }).onErrorReturn(DataBufferLimitException.class,OVERFLOW).defaultIfEmpty(new byte[0])
         .flatMap(bytes->{
-            if (bytes==OVERFLOW || (bytes.length==0) != emptyRecall || bytes.length>max) return errors.writeError(exchange,ErrorCode.BAD_REQUEST);
+            if (bytes==OVERFLOW || bytes.length>max) return errors.writeError(exchange,overflow);
+            if ((bytes.length==0) != emptyRecall) return errors.writeError(exchange,ErrorCode.BAD_REQUEST);
             var bounded=new ServerHttpRequestDecorator(request) {
                 @Override public Flux<DataBuffer> getBody() {
                     if (emptyRecall) return Flux.empty();

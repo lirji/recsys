@@ -1,7 +1,7 @@
 # 网关限流 profile(E7)—— 仅在 `--spring.profiles.active=ratelimit` 时生效,需 Redis。
 # 默认(无此 profile)网关不加限流、不连 Redis,本地零依赖可跑。
 #
-# 令牌桶:每个 key(见 RateLimitConfig.userKeyResolver:userId → IP → global)独立限流。
+# 令牌桶:每个 key(见 RateLimitConfig.userKeyResolver:有号批量按认证主体，其他为 userId → IP → global)独立限流。
 #   replenishRate = 每秒补充令牌(稳态 QPS 上限/键);burstCapacity = 桶容量(允许的瞬时突发);
 #   requestedTokens = 每请求耗令牌。超限返回 429 Too Many Requests。
 spring:
