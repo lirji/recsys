@@ -78,7 +78,18 @@ def migration(ready, final):
 def recovery_step(stage, ctx):
     if stage!='cleanup':
         require(ctx['domain']=='billing' and len(ctx['shards'])==1)
-    return recovery_host(stage,ctx,'recsys-ad','com.recsys.ad.billing.Batch2BillingRecovery')
+    payload=recovery_host(stage,ctx,'recsys-ad','com.recsys.ad.billing.Batch2BillingRecovery')
+    if ctx.get('phase')=='extended' and stage in ('seed','delta','read'):
+        from batch2_uplift import recovery_entry as trial
+        from batch2_finance import recovery_entry as finance
+        # 沙箱以同一事务域读取两组状态。清单按业务原号拆分，分别参与回切对账。
+        name='restored' if stage=='read' else 'expected'
+        rows=payload[name]
+        combined,=[r['fields'] for r in rows if r['key']=='trial-finance']
+        separate=[trial(combined),finance(stage,combined)]
+        require(combined==separate[0]['fields']|separate[1]['fields'])
+        payload[name]=[r for r in rows if r['key']!='trial-finance']+separate
+    return payload
 
 
 def feed_input(data):
