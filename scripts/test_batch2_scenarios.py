@@ -18,6 +18,38 @@ class ScenariosTest(unittest.TestCase):
         self.plan = s.frozen(b, b.scenario_plan(['14'], 'all', self.root.name, 'b'*40))
         self.resources = dict(blocked='IDENTITY_INPUTS_MISSING')
 
+    @patch.object(b, 'cases_at', return_value=b.CASES)
+    def test_all_mappings_reject_missing_inputs_and_incomplete_evidence(self, _):
+        selection = b.scenario_plan(sorted(b.CASES), 'all', self.root.name, 'b'*40)
+        plan = s.frozen(b, selection)
+        self.assertEqual((21, 74), (len(b.CASES), len(plan['jobs'])))
+        s.execute(b, self.root, plan, self.resources)
+        summary = s.summarize(b, self.root, plan)
+        self.assertEqual(74, summary['totals']['BLOCKED'])
+        prior = set()
+        for key in s.ordered(plan):
+            item, case = key.split('/')
+            with self.subTest(scenario=key):
+                with self.assertRaises(ValueError):
+                    b.scenario_plan([item], case + '/unknown', self.root.name, 'b'*40)
+                spec = plan['jobs'][key]
+                reason = summary['attempts'][key]['reason']
+                if not spec:
+                    self.assertEqual('NO_DRIVER', reason)
+                    continue
+                self.assertTrue(set(spec['requires']) <= prior)
+                self.assertEqual('MISSING_DEPENDENCY' if spec['requires'] else self.resources['blocked'], reason)
+                prior.add(key)
+                # 即使提供了貌似成功的输出，也不能缺少准备记录及真实故障阶段。
+                with self.assertRaises(ValueError):
+                    s.observed(spec, [dict(stage='observed', data={'success': True})])
+                if spec['fault']:
+                    rows = [dict(stage=x, data=dict(target='one', fault=spec['fault'],
+                                                     effective=False, healthy=True))
+                            for x in ('ready', 'fault', 'observed', 'disabled', 'recovered')]
+                    with self.assertRaises(ValueError):
+                        s.observed(spec, rows)
+
     def test_capacity_requires_verified_functional_checks(self):
         spec = dict(driver='check_isolated_feed_load', requires=['08/cold'])
         result = dict(status='MEASURED', reason='FUNCTIONAL_CHECKS_PASS')
