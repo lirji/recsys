@@ -56,7 +56,8 @@ def read(path, pin):
             require((key != 'click' and row[key] is None) or (type(row[key]) is int and row[key] in (0, 1)))
         require(row['click'] or (row['play'] is None and row['favorite'] is None))
         if row['watched'] is None:
-            require(row['completed'] is None)
+            # Java 对已播且时长已知的行必定同时输出观看比例与完播，不能双缺失后静默缩小分母。
+            require(row['completed'] is None and (row['play'] != 1 or row['length'] == 'UNKNOWN'))
         else:
             require(row['play'] == 1 and row['length'] != 'UNKNOWN' and type(row['watched']) in (int, float)
                     and 0 < row['watched'] <= 1 and row['completed'] == int(row['watched'] == 1))
@@ -103,10 +104,15 @@ def loss(logits, targets):
 
 
 def fit(arrays):
+    # 兼容 v1 调用方。训练和拟合函数只接收允许使用的两段。
+    return fit_partitions(arrays['train'], arrays['calibrate'])
+
+
+def fit_partitions(train, calibrate):
     torch.set_num_threads(1)
     torch.manual_seed(327)
     model = ObjectiveModel()
-    x, y, _ = arrays['train']
+    x, y, _ = train
     optimizer = torch.optim.AdamW(model.parameters(), lr=.014, weight_decay=.02)
     for _ in range(72):
         optimizer.zero_grad()
@@ -114,7 +120,7 @@ def fit(arrays):
         objective.backward()
         optimizer.step()
     model.eval()
-    x, y, _ = arrays['calibrate']
+    x, y, _ = calibrate
     raw = model.logits(x).detach()
     slope = nn.Parameter(torch.ones(len(HEADS)))
     offset = nn.Parameter(torch.zeros(len(HEADS)))
@@ -144,15 +150,62 @@ def metrics(pred, truth):
     return dict(n=n, coverage=n/len(truth), brier=float(np.mean((scores-labels)**2)), ece=float(ece), auc=auc)
 
 
+def calibration_audit(raw, candidate, truth):
+    """同一有效掩码比较五头，不用缺测值填零。仅诊断，不能授予发布资格。"""
+    require(raw.shape == candidate.shape == truth.shape and truth.ndim == 2 and truth.shape[1] == len(HEADS))
+    for scores in (raw, candidate):
+        require(np.isfinite(scores).all() and (scores >= 0).all() and (scores <= 1).all())
+    failures, sparse = [], []
+    for i, head in enumerate(HEADS):
+        y = truth[:, i]
+        labels = y[~np.isnan(y)]
+        require(np.isfinite(labels).all() and (labels >= 0).all() and (labels <= 1).all())
+        if head == 'watched':
+            if not len(labels):
+                sparse.append(head)
+            elif metrics(candidate[:, i], y)['brier'] > metrics(raw[:, i], y)['brier']:
+                # 连续头的平方误差即 MSE，不用二元 ECE 或 AUC。
+                failures.append('watched.mse')
+            continue
+        require(set(labels) <= {0, 1})
+        if len(labels) < 30 or min((labels == k).sum() for k in (0, 1)) < 5:
+            sparse.append(head)
+            continue
+        base, after = metrics(raw[:, i], y), metrics(candidate[:, i], y)
+        for name in ('ece', 'brier'):
+            if after[name] > base[name] + 1e-8:
+                failures.append(head + '.' + name)
+        if after['auc'] < base['auc'] - 1e-6:
+            failures.append(head + '.auc')
+    return dict(degraded=failures, insufficient=sparse)
+
+
+def check_calibration(model, test):
+    """冻结参数后只做一次比较，退化或总样本不足时禁止本次候选导出。"""
+    x, y, lengths = test
+    with torch.no_grad():
+        raw = torch.sigmoid(model.logits(x)).numpy()
+        candidate = model(x).numpy()
+    audits = {group: calibration_audit(raw[take], candidate[take], y.numpy()[take])
+              for group, take in strata(x, lengths).items()}
+    print(json.dumps(audits, sort_keys=True))
+    if audits['all']['insufficient'] or any(audit['degraded'] for audit in audits.values()):
+        raise ValueError("五目标校准退化或证据不足")
+
+
+def strata(x, lengths):
+    groups = dict(all=np.ones(len(x), dtype=bool), cold=x[:, 2].numpy() == 0, warm=x[:, 2].numpy() > 0)
+    groups.update({s: lengths == s for s in ('SHORT', 'MID', 'LONG', 'UNKNOWN')})
+    return groups
+
+
 def report(model, arrays, data):
     x, y, lengths = arrays['test']
     pred = model(x).detach().numpy()
     raw = torch.sigmoid(model.logits(x)).detach().numpy()
     targets = y.numpy()
-    groups = dict(all=np.ones(len(x), dtype=bool), cold=x[:, 2].numpy() == 0, warm=x[:, 2].numpy() > 0)
-    groups.update({s: lengths == s for s in ('SHORT', 'MID', 'LONG', 'UNKNOWN')})
     result = {}
-    for group, take in groups.items():
+    for group, take in strata(x, lengths).items():
         result[group] = {h: dict(raw=metrics(raw[take, i], targets[take, i]),
                                  calibrated=metrics(pred[take, i], targets[take, i])) for i, h in enumerate(HEADS)}
     return dict(state="DIAGNOSTIC_ONLY", splits={s: len(arrays[s][0]) for s in SPLITS},
@@ -199,9 +252,16 @@ def main():
     parser.add_argument('--samples', type=Path, required=True)
     parser.add_argument('--sha256', required=True)
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--check-calibration', action='store_true',
+                        help='仅供合成回归，对比原始和校准分数，失败时不生成候选。默认仍按 v1 复现历史')
     args = parser.parse_args()
     data, arrays = read(args.samples, args.sha256)
-    export(fit(arrays), data, arrays, args.output, args.sha256)
+    if args.check_calibration:
+        require(data['source'] == 'SANDBOX')
+    model = fit(arrays)
+    if args.check_calibration:
+        check_calibration(model, arrays['test'])
+    export(model, data, arrays, args.output, args.sha256)
 
 
 if __name__ == '__main__':
