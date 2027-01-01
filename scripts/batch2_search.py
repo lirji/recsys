@@ -177,6 +177,9 @@ def evaluate(queries, rows):
 
 # 场景相互独立建库。外部 14、34、08 等前置由总控按批次复核。
 SCENARIOS = {
+    '39/suggest': dict(requires=[], fault=None),
+    '39/ime': dict(requires=['39/suggest'], fault=None),
+    '39/race': dict(requires=['39/suggest'], fault='REDIS_DISCONNECTED'),
     '38/holdout': dict(requires=['38/dictionary'], fault=None),
     '38/dictionary': dict(requires=[], fault='MID_BATCH_DISCONNECT'),
 }
@@ -552,9 +555,126 @@ def build(directory, m2, label, source='Batch2SearchHost'):
                  '-cp', deps, 'com.recsys.recengine.personal.'+source]
 
 
+@contextmanager
+def redis_service(label):
+    cid = docker('run','-d','--pull=never','--label','rx.search='+label,'--tmpfs','/data',
+                 '-p','127.0.0.1::6379','redis:7-alpine')
+    check(re.fullmatch('[a-f0-9]{64}',cid))
+    try:
+        port = docker('port',cid,'6379/tcp')
+        check(re.fullmatch(r'127\.0\.0\.1:\d+',port))
+        for _ in range(60):
+            try:
+                if docker('exec',cid,'redis-cli','ping')=='PONG':
+                    break
+            except subprocess.CalledProcessError:
+                pass
+            time.sleep(.2)
+        else:
+            raise RuntimeError('隔离限流服务未就绪')
+        yield port.split(':')[1],cid
+    finally:
+        docker('rm','-fv',cid)
+
+
+def suggestion_inputs():
+    docs, labels = independent()
+    by_id = {str(d['itemId']):d for d in docs}
+    cases, selected = {}, [document(10, word('海上灯塔'),word('海上灯塔','alias'),
+                                   word('私密片名','alias',suggest=False))]
+    for q in labels:
+        group = q['group']
+        if not q['itemIds'] or group in cases:
+            continue
+        selected.extend(by_id[i] for i in q['itemIds'])
+        target = next(w['text'] for w in by_id[q['itemIds'][0]]['words']
+                      if normalized(q['query'])==normalized(w['text']))
+        cases[group] = dict(group=group,target=target,prefix=target[:-1])
+    return selected,list(cases.values())
+
+
+def personal_case(case,root,resources,emit):
+    label = owner(resources['runId'],case)
+    if case=='ime':
+        if not all((PROJECT/'console/node_modules'/n).is_dir() for n in ('playwright','esbuild')):
+            emit('blocked',dict(reason='SEARCH_BROWSER_MISSING'))
+            return
+        env = {k:v for k,v in os.environ.items() if k in ('PATH','HOME','USER','LANG','TMPDIR','PLAYWRIGHT_BROWSERS_PATH')}
+        emit('ready',dict(transport='fixture',browser='chromium'))
+        with (root/'browser.log').open('w') as log:
+            result = subprocess.run(['node',PROJECT/'scripts/test_batch2_search.cjs',label],env=env,cwd=PROJECT,
+                                    timeout=90,stdout=subprocess.PIPE,stderr=log,check=True)
+        emit('observed',json.loads(result.stdout))
+        return
+    docs, cases = suggestion_inputs()
+    (root/'catalog.json').write_bytes(encoded(docs))
+    (root/'inputs.json').write_bytes(encoded(dict(snapshot=digest(docs))))
+    (root/'prefixes.json').write_bytes(encoded(cases))
+    env, command = build(root,resources['m2'],label)
+    with database(label) as (pg,cid), redis_service(label) as (port,rid), (root/'host.log').open('w') as log:
+        subprocess.run([*command,case,root],env=dict(env,**pg,REDIS_PORT=port),timeout=150,
+                       stdout=log,stderr=subprocess.STDOUT,check=True)
+        data = json.loads((root/'suggestions.json').read_text())
+        identity = dict(target=rid,postgres=cid,transport='MockMvc',snapshot=digest(docs))
+        if case=='race':
+            for phase in ('ready','fault','observed','disabled','recovered'):
+                emit(phase,dict(identity,**data[phase]))
+        else:
+            emit('ready',identity)
+            emit('observed',data)
+
+
+def verify_personal(case,rows):
+    ready, actual = (r['data'] for r in rows[:2])
+    if case=='ime':
+        check(ready==dict(transport='fixture',browser='chromium')
+              and actual['composing']==actual['debounce']==[0,0,0] and actual['selected']==[True,1,0,0]
+              and actual['undo'] is actual['latest'] is True and actual['blur']==0
+              and actual['beforeSubmit'][1:]==[0,0] and actual['beforeSubmit'][0]>=4
+              and actual['submitted']==[['SEARCH',True,10]] and actual['editable']==[True,True,0]
+              and actual['switched'][0]==0 and actual['switched'][2:]==[1,1])
+        return 'PASS','IME_COMPONENT_VERIFIED'
+    docs, cases = suggestion_inputs()
+    check(ready['transport']=='MockMvc' and ready['target']!=ready['postgres'] and ready['snapshot']==digest(docs)
+          and all(re.fullmatch('[a-f0-9]{64}',ready[field]) for field in ('target','postgres')))
+    zero = dict(deliveries=0,snapshots=0,attempts=0)
+    if case=='suggest':
+        check(actual['before']==actual['after']==zero and actual['revoked']==403
+              and actual['afterSubmit']==dict(deliveries=2,snapshots=1,attempts=2))
+        for name in ('blank','long','small','large'):
+            check(actual[name]['status']==400 and actual[name]['count']==0)
+        for name in ('short','denied','blocked','private','expired','empty','duplicate','correction','corrected',
+                     *(entry['group'] for entry in cases)):
+            result = actual[name]
+            check(result['status']==200 and result['invalid']==0)
+            if name not in ('empty','corrected'):
+                check(result['version']=='g1/1' and len(result['kinds'])==result['count'])
+            if name in ('short','denied','blocked','private','expired','empty'):
+                check(result['count']==result['exact']==0)
+            else:
+                check(1<=result['exact']<=result['count']<=6)
+        check(actual['duplicate']['count']==1 and actual['correction']['kinds']==['correction'])
+        return 'PASS','SUGGESTIONS_VERIFIED'
+    check(case=='race' and len(rows)==5)
+    _,fault,observed,disabled,recovered = [r['data'] for r in rows]
+    check(ready['initial']==ready['reset']==recovered['status']==200 and ready['revoked']==403
+          and ready['afterRace']==zero and ready['slots']==ready['stillBusy']==2 and ready['timeoutMs']>=450
+          and ready['timeout']==[503,503] and all(ready[name]==503 for name in
+          ('switched','withdrawn','preference','inFlight','exhausted'))
+          and fault['clientRunning'] is False and observed['status']==503 and disabled['clientRunning'] is True)
+    for name,max_count in [('suggestionWindow',8),('deliveryWindow',4)]:
+        runs = ready[name]
+        check(1<=len(runs)<=3 and 0<runs[-1]['elapsed']<1000 and runs[-1]['counter']==str(max_count+1)
+              and runs[-1]['statuses']==[200]*max_count+[429])
+        check(all(r['elapsed']>=1000 or r['counter']!=str(max_count+1) for r in runs[:-1]))
+    return 'PASS','SUGGESTION_RACES_VERIFIED'
+
+
 def run_case(key, root, resources, emit):
     check(key in SCENARIOS)
     case = key.split('/')[1]
+    if key.startswith('39/'):
+        return personal_case(case,root,resources,emit)
     if case=='holdout':
         return holdout(root,resources,emit)
     label = owner(resources['runId'], case)
@@ -572,7 +692,13 @@ def run_case(key, root, resources, emit):
 def verify_case(spec, rows):
     """依据事务中断前后的原始水位、内容和排名复核，拒绝只提供故障标记。"""
     try:
-        if rows[0]['binding']['case']=='holdout':
+        case = rows[0]['binding']['case']
+        if case in ('suggest','ime','race'):
+            try:
+                return verify_personal(case,rows)
+            except (ValueError, KeyError, TypeError, IndexError):
+                return 'FAIL','SUGGESTIONS_MISMATCH'
+        if case=='holdout':
             try:
                 return verify_holdout(rows)
             except (ValueError, KeyError, TypeError, IndexError):

@@ -130,5 +130,36 @@ class HoldoutTest(unittest.TestCase):
                 search.summarize_pool(labels,bad,ARMS[:2])
 
 
+class SuggestionTest(unittest.TestCase):
+    @staticmethod
+    def verify(case,*data):
+        return search.verify_case({},[dict(binding=dict(case=case),data=row) for row in data])[0]
+
+    def test_component_requires_explicit_submit(self):
+        ready = dict(transport='fixture',browser='chromium')
+        actual = dict(composing=[0,0,0],debounce=[0,0,0],selected=[True,1,0,0],undo=True,
+                      latest=True,blur=0,beforeSubmit=[4,0,0],submitted=[['SEARCH',True,10]],
+                      editable=[True,True,0],switched=[0,5,1,1])
+        self.assertEqual('PASS',self.verify('ime',ready,actual))
+        for change in (dict(latest=False),dict(composing=[1,0,0]),dict(selected=[True,1,1,0]),
+                       dict(beforeSubmit=[4,1,0]),dict(switched=[1,5,1,1])):
+            self.assertEqual('FAIL',self.verify('ime',ready,dict(actual,**change)))
+
+    def test_rate_crossing_and_authority(self):
+        def window(n):
+            return [dict(elapsed=420,counter=str(n+1),statuses=[200]*n+[429])]
+        docs, cases = search.suggestion_inputs()
+        self.assertEqual(8,len(cases))
+        ready = dict(target='a'*64,postgres='b'*64,transport='MockMvc',snapshot=search.digest(docs),
+                     initial=200,reset=200,revoked=403,switched=503,withdrawn=503,preference=503,inFlight=503,
+                     afterRace=dict(deliveries=0,snapshots=0,attempts=0),slots=2,stillBusy=2,timeoutMs=450,
+                     timeout=[503,503],exhausted=503,suggestionWindow=window(8),deliveryWindow=window(4))
+        other = [dict(clientRunning=False),dict(status=503),dict(clientRunning=True),dict(status=200)]
+        self.assertEqual('PASS',self.verify('race',ready,*other))
+        for change in (dict(revoked=200),dict(switched=200),dict(stillBusy=0),dict(inFlight=200),
+                       dict(deliveryWindow=[dict(window(4)[0],elapsed=1020)]),dict(suggestionWindow=window(7))):
+            self.assertEqual('FAIL',self.verify('race',dict(ready,**change),*other))
+
+
 if __name__ == '__main__':
     unittest.main()

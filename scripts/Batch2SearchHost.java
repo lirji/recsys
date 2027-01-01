@@ -16,6 +16,23 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.sql.SQLException;
 import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
+import com.recsys.common.personal.PersonalIdentity;
+import com.recsys.platform.security.*;
+import com.recsys.platform.web.GlobalExceptionHandler;
+import com.recsys.recengine.experiment.ExperimentService;
+import com.recsys.user.PreferenceService;
+import com.recsys.user.persistence.mapper.PreferenceMapper;
+import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import static org.mockito.Mockito.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import java.security.MessageDigest;
 import com.recsys.common.personal.Preferences;
 import com.recsys.content.Item;
@@ -285,11 +302,246 @@ public final class Batch2SearchHost {
         } finally { metrics.close(); }
     }
 
+    final PersonalIdentity subject=PersonalIdentity.fromClaims("test","issuer","org","a","client",null);
+    final AtomicReference<Runnable> duringLookup=new AtomicReference<>();
+    final AtomicInteger delayed=new AtomicInteger();
+    volatile boolean pause;
+    MockMvc http;
+    StringRedisTemplate limiter;
+
+    /** 注入点在候选鉴权之后，最后一次权限检查之前。不替换实际查询及服务判断。 */
+    Map<Long,Item> lookup(List<Long> ids) {
+        Runnable action=duringLookup.getAndSet(null);
+        if(action!=null) action.run();
+        if(pause) {
+            delayed.incrementAndGet();
+            try {
+                long until=System.nanoTime()+TimeUnit.SECONDS.toNanos(2);
+                while(pause && System.nanoTime()<until) {
+                    try { Thread.sleep(10); } catch(InterruptedException ignored) { /* 模拟不能取消的下游 */ }
+                }
+            } finally { delayed.decrementAndGet(); }
+        }
+        return titles;
+    }
+
+    void personalSetup() throws Exception {
+        db.execute("""
+            CREATE TABLE app_user(user_id bigint PRIMARY KEY);
+            COMMENT ON TABLE app_user IS '合成绑定';
+            COMMENT ON COLUMN app_user.user_id IS '合成主体';
+            INSERT INTO app_user VALUES(1)
+            """);
+        for(String name:List.of("preferences/V001__preference.sql","personal-delivery/V001__personal_delivery.sql",
+                "personal-delivery/V004__search_decision.sql"))
+            db.execute(new ClassPathResource("db/"+name).getContentAsString(StandardCharsets.UTF_8));
+        db.update("""
+            INSERT INTO preferences_v1.preference_head(scope,subject,source,user_id,approval,enabled,write_rules,measure,
+                valid_until,soft_ttl_seconds,block_ttl_seconds,soft_permille)
+            VALUES('test',?,?,1,'lab',true,true,true,now()+interval '1 hour',3600,0,500)
+            """,subject.subject(),subject.source());
+        db.update("""
+            INSERT INTO personal_delivery_v1.policy(scope,source,version,traffic,approval,ratio,duration_ms,ttl_ms,active,allow_search)
+            VALUES('test',?,'sandbox','ISOLATED','synthetic-lab',5000,1000,300000,true,true)
+            """,subject.source());
+        db.update("""
+            INSERT INTO personal_delivery_v1.content_grant(scope,source,item_id,approval,valid_until,enabled)
+            SELECT 'test',?,item_id,'lab',now()+interval '1 hour',true FROM item
+            """,subject.source());
+    }
+
+    record Reply(int status,List<String> kinds,String version,int count,int exact,int invalid) {}
+
+    /** MockMvc 只模拟安全上下文和 HTTP 传输，执行真实请求解码、搜词、限流和交付。 */
+    Reply call(String prefix,int limit,boolean issue,String expected) throws Exception {
+        var auth=UsernamePasswordAuthenticationToken.authenticated(subject.subject(),null,
+            List.of(new SimpleGrantedAuthority("ROLE_PERSONAL")));
+        auth.setDetails(subject.scene());
+        SecurityContextHolder.getContext().setAuthentication(auth);
+        try {
+            var request=issue?put("/api/me/deliveries/"+UUID.randomUUID()):post("/api/me/suggestions");
+            var body=issue?Map.of("scene","SEARCH","query",prefix,"size",3):
+                Map.of("prefix",prefix,"locale","zh","limit",limit);
+            var response=http.perform(request.contentType("application/json").content(JSON.writeValueAsBytes(body)))
+                .andReturn().getResponse();
+            int code=response.getStatus();
+            if(code!=200) return new Reply(code,List.of(),"",0,0,0);
+            var json=JSON.readTree(response.getContentAsByteArray());
+            var values=json.path(issue?"items":"suggestions");
+            var kinds=new ArrayList<String>();
+            var seen=new HashSet<String>();
+            int exact=0,invalid=0;
+            if(!values.isArray() || !"no-store".equals(response.getHeader("Cache-Control"))) invalid++;
+            for(var value:values) {
+                String label=value.path(issue?"itemId":"text").asText();
+                if(!issue) {
+                    kinds.add(value.path("kind").asText());
+                    if(value.size()!=2 || label.contains("私密") || !seen.add(label)) invalid++;
+                }
+                if(label.equals(expected)) exact=issue?1:seen.size();
+            }
+            return new Reply(code,kinds,json.path("dictionaryVersion").asText(),values.size(),exact,invalid);
+        } finally { SecurityContextHolder.clearContext(); }
+    }
+
+    int suggestStatus() throws Exception {
+        return call("海上",6,false,"").status();
+    }
+
+    Map<String,Object> counts() {
+        return db.queryForMap("""
+            SELECT (SELECT count(*) FROM personal_delivery_v1.delivery) AS deliveries,
+                   (SELECT count(*) FROM personal_delivery_v1.delivery_snapshot) AS snapshots,
+                   (SELECT count(*) FROM personal_delivery_v1.search_attempt) AS attempts
+            """);
+    }
+
+    Map<String,Object> suggestions() throws Exception {
+        var rows=new LinkedHashMap<String,Object>();
+        rows.put("before",counts());
+        var cases=JSON.readTree(root.resolve("prefixes.json").toFile());
+        for(var entry:cases) rows.put(entry.get("group").asText(),
+            call(entry.get("prefix").asText(),6,false,entry.get("target").asText()));
+        Thread.sleep(1050);
+        rows.put("blank",call(" ",6,false,""));
+        rows.put("long",call("海".repeat(65),6,false,""));
+        rows.put("small",call("海",0,false,""));
+        rows.put("large",call("海",11,false,""));
+        rows.put("duplicate",call("海上",10,false,"海上灯塔"));
+        rows.put("short",call("海错",6,false,""));
+        rows.put("correction",call("海上灯错",6,false,"海上灯塔"));
+        rows.put("private",call("私密",6,false,""));
+        db.update("UPDATE personal_delivery_v1.content_grant SET enabled=false WHERE item_id=10");
+        rows.put("denied",call("海上",6,false,""));
+        db.update("UPDATE personal_delivery_v1.content_grant SET enabled=true WHERE item_id=10");
+        db.update("""
+            INSERT INTO preferences_v1.preference_rule(scope,subject,rule_id,kind,target_type,target_id,active,permille,version)
+            VALUES('test',?,?,'BLOCK_ITEM','ITEM','10',true,0,1)
+            """,subject.subject(),UUID.randomUUID());
+        db.update("UPDATE preferences_v1.preference_head SET revision=revision+1");
+        rows.put("blocked",call("海上",6,false,""));
+        db.update("UPDATE preferences_v1.preference_rule SET active=false");
+        db.update("UPDATE preferences_v1.preference_head SET revision=revision+1");
+        db.update("UPDATE personal_delivery_v1.content_grant SET valid_until=now() WHERE item_id=10");
+        rows.put("expired",call("海上",6,false,""));
+        db.update("UPDATE personal_delivery_v1.content_grant SET valid_until=now()+interval '1 hour' WHERE item_id=10");
+        db.update("UPDATE personal_delivery_v1.policy SET active=false,revoked=true");
+        rows.put("revoked",suggestStatus());
+        db.update("UPDATE personal_delivery_v1.policy SET active=true,revoked=false");
+        rows.put("after",counts());
+        rows.put("corrected",call("海上灯塔",3,true,"10"));
+        rows.put("empty",call("无对应片名",3,true,""));
+        rows.put("afterSubmit",counts());
+        return rows;
+    }
+
+    /** 使用真实 Redis 的过期窗。跨窗观测保留并另起一次，禁止预写限额计数。 */
+    List<Object> window(boolean issue,int max) throws Exception {
+        String key="me:search:"+PersonalIdentity.reference("search-limit","test",subject.source(),subject.subject(),
+                issue?"delivery":"suggest");
+        var runs=new ArrayList<Object>();
+        for(int trial=0;trial<3;trial++) {
+            Thread.sleep(1050);
+            var statuses=new ArrayList<Integer>();
+            long start=System.nanoTime();
+            for(int i=0;i<=max;i++) statuses.add(call("海上",6,issue,"").status());
+            String end=limiter.opsForValue().get(key);
+            long ms=(System.nanoTime()-start)/1000000;
+            runs.add(Map.of("statuses",statuses,"elapsed",ms,"counter",String.valueOf(end)));
+            if(ms<1000 && String.valueOf(max+1).equals(end)) break;
+        }
+        return runs;
+    }
+
+    Map<String,Object> races(LettuceConnectionFactory connection) throws Exception {
+        var trace=new LinkedHashMap<String,Object>();
+        var states=new LinkedHashMap<String,Object>();
+        states.put("initial",suggestStatus());
+        duringLookup.set(()->db.update("UPDATE search_v2.dictionary SET active=false"));
+        states.put("switched",suggestStatus());
+        db.update("UPDATE search_v2.dictionary SET active=true");
+        duringLookup.set(()->db.update("UPDATE personal_delivery_v1.content_grant SET enabled=false WHERE item_id=10"));
+        states.put("withdrawn",suggestStatus());
+        db.update("UPDATE personal_delivery_v1.content_grant SET enabled=true");
+        duringLookup.set(()->db.update("UPDATE preferences_v1.preference_head SET revision=revision+1"));
+        states.put("preference",suggestStatus());
+        duringLookup.set(()->db.update("UPDATE personal_delivery_v1.policy SET active=false,revoked=true"));
+        states.put("inFlight",suggestStatus());
+        states.put("revoked",suggestStatus());
+        db.update("UPDATE personal_delivery_v1.policy SET active=true,revoked=false");
+        states.put("afterRace",counts());
+        Thread.sleep(1050);
+        pause=true;
+        try(var threads=Executors.newFixedThreadPool(2)) {
+            long start=System.nanoTime();
+            var first=threads.submit(this::suggestStatus);
+            var second=threads.submit(this::suggestStatus);
+            long deadline=start+TimeUnit.SECONDS.toNanos(2);
+            while(delayed.get()<2 && System.nanoTime()<deadline) Thread.sleep(3);
+            states.put("slots",delayed.get());
+            states.put("exhausted",suggestStatus());
+            states.put("timeout",List.of(first.get(),second.get()));
+            states.put("timeoutMs",(System.nanoTime()-start)/1000000);
+            states.put("stillBusy",delayed.get());
+        } finally { pause=false; }
+        states.put("suggestionWindow",window(false,8));
+        states.put("deliveryWindow",window(true,4));
+        Thread.sleep(1050);
+        states.put("reset",suggestStatus());
+        trace.put("ready",states);
+        connection.stop();
+        trace.put("fault",Map.of("fault","REDIS_DISCONNECTED","effective",!connection.isRunning(),
+                "clientRunning",connection.isRunning()));
+        trace.put("observed",Map.of("status",suggestStatus()));
+        connection.start();
+        trace.put("disabled",Map.of("effective",!connection.isRunning(),"clientRunning",connection.isRunning()));
+        int status=suggestStatus();
+        trace.put("recovered",Map.of("healthy",status==200,"status",status));
+        return trace;
+    }
+
+    void personal(String scenario) throws Exception {
+        var config=new HikariConfig();
+        config.setJdbcUrl(url);
+        config.setUsername(user);
+        config.setPassword(password);
+        config.setMaximumPoolSize(8);
+        var metrics=new SimpleMeterRegistry();
+        var redis=new LettuceConnectionFactory("127.0.0.1",Integer.parseInt(System.getenv("REDIS_PORT")));
+        redis.afterPropertiesSet();
+        limiter=new StringRedisTemplate(redis);
+        try(var ds=new HikariDataSource(config)) {
+            var sql=new SqlSessionTemplate(SpringSqlSessions.create(ds,"classpath*:mapper/*/primary/**/*.xml"));
+            preparePool(sql);
+            personalSetup();
+            var users=new PreferenceService(sql.getMapper(PreferenceMapper.class),ds,"test",true);
+            var store=new PersonalDeliveryStore(sql);
+            var experiment=mock(ExperimentService.class);
+            when(experiment.freeze(null)).thenReturn(experiment);
+            when(experiment.pinnedVersion()).thenReturn("version-1");
+            var delivery=new VerifiedNaturalDeliveryService(store,users,experiment,null,this::lookup,true,false);
+            var secrets=new AuthProperties();
+            secrets.setInternalSecret(UUID.randomUUID().toString());
+            var access=new PersonalAccess(secrets,"test");
+            try(var pilot=new PersonalSearchService(sql,store,users,this::lookup,limiter,metrics,null,"test","g1",
+                    inputs.get("snapshot"),"db",false,true,true,false,.64,false,"","")) {
+                delivery.configureSearch(pilot);
+                http=MockMvcBuilders.standaloneSetup(new PersonalSearchController(access,pilot),
+                    new PersonalDeliveryController(access,delivery,users)).setControllerAdvice(new GlobalExceptionHandler()).build();
+                suggestStatus();
+                Thread.sleep(1050);
+                JSON.writeValue(root.resolve("suggestions.json").toFile(),
+                    "suggest".equals(scenario)?suggestions():races(redis));
+            }
+        } finally { redis.destroy(); metrics.close(); }
+    }
+
     /** 固定允许的本地场景，拒绝由外部指定宿主类。 */
     public static void main(String[] args) throws Exception {
         var host=new Batch2SearchHost(Path.of(args[1]));
         if("dictionary".equals(args[0])) host.experiment();
         else if("holdout".equals(args[0])) host.holdout();
+        else if(Set.of("suggest","race").contains(args[0])) host.personal(args[0]);
         else throw new IllegalArgumentException();
     }
 }
