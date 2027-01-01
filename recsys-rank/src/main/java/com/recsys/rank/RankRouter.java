@@ -112,6 +112,22 @@ public class RankRouter implements RankService {
 
     /** 返回本次真实选择，回退也保留原请求臂。 */
     public Decision rankWithEvidence(long userId, List<Long> candidateItemIds, String scene, String strategyOverride) {
+        var decision = decide(userId, candidateItemIds, scene, strategyOverride, true);
+        MeterRegistry registry = meterRegistryProvider.getIfAvailable();
+        if (registry != null) {
+            registry.counter("recsys.rank", "requested", decision.requested(),
+                    "served", decision.served(), "reason", decision.reason()).increment();
+        }
+        return decision;
+    }
+
+    /** 沿用普通排序策略和回退判定，试跑不计入实际服务次数，也不回填用户序列。 */
+    public Decision preview(long userId, List<Long> candidateItemIds, String scene, String strategyOverride) {
+        return decide(userId, candidateItemIds, scene, strategyOverride, false);
+    }
+
+    private Decision decide(long userId, List<Long> candidateItemIds, String scene, String strategyOverride,
+                            boolean warmSequence) {
         String strategy = (strategyOverride == null || strategyOverride.isBlank())
                 ? props.getStrategy() : strategyOverride;
         String requested = strategy == null ? "v1" : strategy.toLowerCase();
@@ -165,7 +181,7 @@ public class RankRouter implements RankService {
             if (din == null || !din.isReady()) {
                 return served(rule.rank(userId, candidateItemIds, scene), requested, "rule", "not_ready");
             }
-            List<RankedItem> r = din.rank(userId, candidateItemIds, scene);
+            List<RankedItem> r = din.rank(userId, candidateItemIds, scene, warmSequence);
             if (!r.isEmpty()) {
                 return served(r, requested, "din", "ok");
             }
@@ -176,7 +192,7 @@ public class RankRouter implements RankService {
             if (dien == null || !dien.isReady()) {
                 return served(rule.rank(userId, candidateItemIds, scene), requested, "rule", "not_ready");
             }
-            List<RankedItem> r = dien.rank(userId, candidateItemIds, scene);
+            List<RankedItem> r = dien.rank(userId, candidateItemIds, scene, warmSequence);
             if (!r.isEmpty()) {
                 return served(r, requested, "dien", "ok");
             }
@@ -209,17 +225,11 @@ public class RankRouter implements RankService {
         return served(rule.rank(userId, candidateItemIds, scene), requested, "rule", "ok");
     }
 
-    /** 打点后原样返回结果。注册表缺失(offline)时静默跳过。 */
     private Decision served(List<RankedItem> result, String requested, String served, String reason) {
         return served(result, requested, served, reason, "rule".equals(served) ? props.getEvidenceBuild() : null);
     }
 
     private Decision served(List<RankedItem> result, String requested, String served, String reason, String artifact) {
-        MeterRegistry registry = meterRegistryProvider.getIfAvailable();
-        if (registry != null) {
-            registry.counter("recsys.rank",
-                    "requested", requested, "served", served, "reason", reason).increment();
-        }
         return new Decision(result, requested, served, reason, artifact);
     }
 }

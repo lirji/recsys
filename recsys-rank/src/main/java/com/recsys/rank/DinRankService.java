@@ -106,12 +106,17 @@ public class DinRankService implements RankService {
 
     @Override
     public List<RankedItem> rank(long userId, List<Long> candidateItemIds, String scene) {
+        return rank(userId, candidateItemIds, scene, true);
+    }
+
+    /** 试跑可读取现有行为序列，未命中时仅查库。 */
+    List<RankedItem> rank(long userId, List<Long> candidateItemIds, String scene, boolean warmSequence) {
         if (!ready || candidateItemIds == null || candidateItemIds.isEmpty()) {
             return List.of();
         }
         try {
             // 用户历史序列(每用户查一次,广播到全部候选)
-            SequenceEncoder.Encoded enc = seqEncoder.encode(recentPositiveItems(userId, seqEncoder.seqLen()));
+            SequenceEncoder.Encoded enc = seqEncoder.encode(recentPositiveItems(userId, seqEncoder.seqLen(), warmSequence));
 
             Map<Long, Item> items = contentService.findByIds(candidateItemIds);
             Map<String, Double> userFeat = featureService.userFeatures(userId);
@@ -166,7 +171,7 @@ public class DinRankService implements RankService {
      * 用户近 limit 条 ≥4 正反馈物品,返回 oldest→newest(与训练侧序列顺序一致)。
      * R2:Redis 优先 → 未命中回退 DB 并 cache-aside 回填。任何一步异常都不外泄(退空序列,冷用户不崩)。
      */
-    private List<Long> recentPositiveItems(long userId, int limit) {
+    private List<Long> recentPositiveItems(long userId, int limit, boolean warmSequence) {
         StringRedisTemplate redis = props.isDinSeqRedisEnabled() ? redisProvider.getIfAvailable() : null;
         if (redis != null) {
             List<Long> cached = readRedisSeq(redis, userId, limit);
@@ -176,7 +181,7 @@ public class DinRankService implements RankService {
         }
         // 回退 DB(带 ts),用于喂模型;顺带 cache-aside 回填 Redis
         List<long[]> rows = readDbSeq(userId, limit);   // 每项 [itemId, tsEpoch],oldest→newest
-        if (redis != null && !rows.isEmpty()) {
+        if (warmSequence && redis != null && !rows.isEmpty()) {
             warmRedisSeq(redis, userId, rows, limit);
         }
         List<Long> out = new ArrayList<>(rows.size());

@@ -101,11 +101,16 @@ public class DienRankService implements RankService {
 
     @Override
     public List<RankedItem> rank(long userId, List<Long> candidateItemIds, String scene) {
+        return rank(userId, candidateItemIds, scene, true);
+    }
+
+    /** 试跑可读取现有行为序列，未命中时仅查库。 */
+    List<RankedItem> rank(long userId, List<Long> candidateItemIds, String scene, boolean warmSequence) {
         if (!ready || candidateItemIds == null || candidateItemIds.isEmpty()) {
             return List.of();
         }
         try {
-            SequenceEncoder.Encoded enc = seqEncoder.encode(recentPositiveItems(userId, seqEncoder.seqLen()));
+            SequenceEncoder.Encoded enc = seqEncoder.encode(recentPositiveItems(userId, seqEncoder.seqLen(), warmSequence));
 
             Map<Long, Item> items = contentService.findByIds(candidateItemIds);
             Map<String, Double> userFeat = featureService.userFeatures(userId);
@@ -157,7 +162,7 @@ public class DienRankService implements RankService {
 
     // ---- R2:行为序列来源(Redis 优先 + cache-aside + DB 兜底),与 DinRankService 一致 ----
 
-    private List<Long> recentPositiveItems(long userId, int limit) {
+    private List<Long> recentPositiveItems(long userId, int limit, boolean warmSequence) {
         StringRedisTemplate redis = props.isDinSeqRedisEnabled() ? redisProvider.getIfAvailable() : null;
         if (redis != null) {
             List<Long> cached = readRedisSeq(redis, userId, limit);
@@ -166,7 +171,7 @@ public class DienRankService implements RankService {
             }
         }
         List<long[]> rows = readDbSeq(userId, limit);
-        if (redis != null && !rows.isEmpty()) {
+        if (warmSequence && redis != null && !rows.isEmpty()) {
             warmRedisSeq(redis, userId, rows, limit);
         }
         List<Long> out = new ArrayList<>(rows.size());
