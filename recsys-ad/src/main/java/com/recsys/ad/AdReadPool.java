@@ -1,5 +1,7 @@
 package com.recsys.ad;
 
+import com.recsys.ad.persistence.mapper.addb.AdReadTimeoutMapper;
+import com.recsys.ad.persistence.mapper.derived.DerivedReadTimeoutMapper;
 import com.recsys.persistence.spring.SpringSqlSessions;
 import com.zaxxer.hikari.HikariDataSource;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -20,13 +22,12 @@ final class AdReadPool implements AutoCloseable {
     final SqlSessionTemplate sessions;
     final TransactionTemplate tx;
     final int sqlMs;
-    final String timeout;
+    final java.util.function.LongFunction<String> timeout;
 
     AdReadPool(DataSource source,String domain,int capacity,int sqlMs,MeterRegistry metrics) throws Exception {
         if(!(source instanceof HikariDataSource original) || original.getJdbcUrl()==null
                 || !original.getJdbcUrl().startsWith("jdbc:postgresql:")) throw new IllegalStateException("候选只允许专用 PostgreSQL 读连接");
         this.sqlMs=sqlMs;
-        timeout=domain.equals("derived")?"adCandidateBudget.derived.timeout":"adCandidateBudget.timeout";
         permits=new Semaphore(capacity);
         pool=new HikariDataSource();
         try {
@@ -45,6 +46,12 @@ final class AdReadPool implements AutoCloseable {
             tx=new TransactionTemplate(new JdbcTransactionManager(pool));
             tx.setReadOnly(true);
             sessions=SpringSqlSessions.postgres(SpringSqlSessions.create(pool,"classpath*:mapper/ad/"+domain+"/**/*.xml"));
+            // 创建时即核对专用会话的 Mapper，避免运行时拼接语句标识或跨库读取。
+            timeout=switch(domain) {
+                case "addb" -> sessions.getMapper(AdReadTimeoutMapper.class)::timeout;
+                case "derived" -> sessions.getMapper(DerivedReadTimeoutMapper.class)::timeout;
+                default -> throw new IllegalArgumentException("未知的广告候选读库");
+            };
             metrics.gauge("recsys.ad.read.active",java.util.List.of(io.micrometer.core.instrument.Tag.of("domain",domain)),
                     permits,p->capacity-p.availablePermits());
         } catch(Exception e) {
@@ -67,7 +74,7 @@ final class AdReadPool implements AutoCloseable {
                     // 网络断连也须有界，Hikari 归还时恢复 networkTimeout。SQL 设置只作用于当前事务。
                     sessions.getConnection().setNetworkTimeout(Runnable::run,(int)ms+50);
                 } catch(java.sql.SQLException e) {throw new IllegalStateException("无法设置读连接时限",e);}
-                sessions.selectOne(timeout,ms);
+                timeout.apply(ms);
                 return budget.call(()->query.apply(sessions.getMapper(mapper)));
             });
         } finally {
