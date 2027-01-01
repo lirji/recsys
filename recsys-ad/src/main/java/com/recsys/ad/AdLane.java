@@ -81,6 +81,11 @@ public final class AdLane implements AutoCloseable {
         }
     }
 
+    /** 停机协调先拒新，等底层退出后才关闭只读池。 */
+    boolean awaitExit(long nanos) throws InterruptedException {return pool.awaitTermination(nanos,TimeUnit.NANOSECONDS);}
+    int queued() {return pool.getQueue().size();}
+    int running() {return pool.getActiveCount();}
+
     /** 已接收的旧投放可能涉及扣费，关停时允许自然收尾。 */
     @Override public void close() { pool.shutdown(); }
 }

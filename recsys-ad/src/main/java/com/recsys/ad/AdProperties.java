@@ -402,7 +402,32 @@ public class AdProperties {
     }
 
     /** 召回配额 + 相关性门槛。 */
+    /** 专用纯读资源需要单独核算并显式留出配额，默认不创建任何新池。 */
+    public static class Lanes {
+        private boolean enabled;
+        private int workers=1,pending=2,queueMs=40,routeMs=400,sqlMs=200,redisMs=80,connections=0;
+        public boolean isEnabled() {return enabled;}
+        public void setEnabled(boolean enabled) {this.enabled=enabled;}
+        public int getWorkers() {return workers;}
+        public void setWorkers(int workers) {this.workers=workers;}
+        public int getPending() {return pending;}
+        public void setPending(int pending) {this.pending=pending;}
+        public int getQueueMs() {return queueMs;}
+        public void setQueueMs(int queueMs) {this.queueMs=queueMs;}
+        public int getRouteMs() {return routeMs;}
+        public void setRouteMs(int routeMs) {this.routeMs=routeMs;}
+        public int getSqlMs() {return sqlMs;}
+        public void setSqlMs(int sqlMs) {this.sqlMs=sqlMs;}
+        public int getRedisMs() {return redisMs;}
+        public void setRedisMs(int redisMs) {this.redisMs=redisMs;}
+        public int getConnections() {return connections;}
+        public void setConnections(int connections) {this.connections=connections;}
+    }
+
     public static class Recall {
+        private final Lanes lanes=new Lanes();
+        public Lanes getLanes() {return lanes;}
+
         private int kw = 200;
         private int timeoutMs = 1000;
 
