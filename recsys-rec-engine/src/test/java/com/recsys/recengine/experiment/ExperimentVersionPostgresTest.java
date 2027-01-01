@@ -171,6 +171,11 @@ class ExperimentVersionPostgresTest {
         assertThat(mapper.ready("demo", v1, proof)).isTrue();
         assertThat(service.readiness(null).get("complete")).isEqualTo(true);
         assertThat(service.readiness((long) missing.get("asOf")).get("coverage")).isEqualTo(0.5);
+        // 批次允许 60 秒观测间距，但在线探针超过 15 秒即失效。不能继续晋级。
+        db.update("update experiment_rank_probe set observed_ms=observed_ms-16000 where instance='n2'");
+        assertThat(mapper.ready("demo", v1, proof)).isFalse();
+        assertThat(mapper.members("demo", mapper.databaseTime())).extracting(ExperimentVersionMapper.Member::reason)
+                .containsExactly("READY", "STALE");
         db.update("update experiment_rank_probe set observed_ms=observed_ms-90000 where instance='n2'");
         assertThat(mapper.ready("demo", v1, proof)).isFalse();
         mapper.recordProbe("demo", "n2", boot, v1, "READY", proof);

@@ -48,13 +48,14 @@
             version=excluded.version, observed_ms=excluded.observed_ms, status=excluded.status,
             probe=excluded.probe, artifact=excluded.artifact
     </insert>
+    <!-- 批次窗口内仍排除重复启动与额外实例。合法进程的加载和探针同时受批次间距与 15 秒上限约束。 -->
     <select id="ready" resultType="boolean" timeout="2">
         WITH clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint AS ms),
         current_batch AS MATERIALIZED (
             SELECT m.*,c.ms FROM experiment_membership m CROSS JOIN clock c
             WHERE scope=#{scope} AND from_ms &lt;= c.ms AND c.ms &lt; to_ms FOR SHARE OF m
         ), live AS (
-            SELECT DISTINCT ON (a.instance,a.boot) a.instance,a.boot,a.version
+            SELECT DISTINCT ON (a.instance,a.boot) a.instance,a.boot,a.version,a.at_ms
             FROM experiment_applied a JOIN current_batch m USING(scope)
             WHERE a.at_ms BETWEEN greatest(m.from_ms,m.ms-m.max_gap_ms) AND m.ms
             ORDER BY a.instance,a.boot,a.at_ms DESC
@@ -71,6 +72,7 @@
               AND cardinality(m.members)=(
                   SELECT count(DISTINCT l.instance) FROM live l JOIN probes p USING(instance,boot,version)
                   WHERE l.version=#{version} AND l.instance=ANY(m.members) AND p.status='READY'
+                    AND l.at_ms >= m.ms-15000 AND p.observed_ms >= m.ms-15000
                     AND p.probe=#{proof.probe} AND p.artifact=#{proof.artifact}))
     </select>
     <insert id="bindRank">
@@ -93,7 +95,7 @@
         ), expected AS (
             SELECT name,count(*) AS declared FROM batch CROSS JOIN LATERAL unnest(members) t(name) GROUP BY name
         ), applied AS (
-            SELECT DISTINCT ON (instance,boot) instance,boot,version FROM experiment_applied,epoch
+            SELECT DISTINCT ON (instance,boot) instance,boot,version,at_ms FROM experiment_applied,epoch
             WHERE scope=#{scope} AND at_ms BETWEEN since AND #{at} ORDER BY instance,boot,at_ms DESC
         ), process AS (
             SELECT instance,count(*) AS boots FROM applied GROUP BY instance
@@ -106,7 +108,7 @@
         ), facts AS (
             SELECT n.*,epoch.batches,epoch.since,p.observed_ms,p.status,p.probe,p.artifact,p.version,h.version AS target,
                    b.probe AS bound_probe,b.artifact AS bound_artifact,ok.observed_ms AS success,
-                   a.boot IS NOT NULL AS loaded
+                   a.boot IS NOT NULL AND a.at_ms >= #{at}-15000 AS loaded
             FROM nodes n CROSS JOIN epoch LEFT JOIN head h ON true
             LEFT JOIN experiment_rank_binding b ON b.scope=#{scope} AND b.version=h.version
             LEFT JOIN LATERAL (SELECT * FROM experiment_rank_probe
@@ -123,7 +125,7 @@
                     WHEN declared IS NULL THEN 'UNLISTED'
                     WHEN boots&gt;1 THEN 'DUPLICATE_BOOT'
                     WHEN observed_ms IS NULL THEN 'MISSING'
-                    WHEN observed_ms&lt;since OR NOT loaded THEN 'STALE'
+                    WHEN observed_ms&lt;greatest(since,#{at}-15000) OR NOT loaded THEN 'STALE'
                     WHEN version IS DISTINCT FROM target THEN 'VERSION_MISMATCH'
                     WHEN status&lt;&gt;'READY' THEN status
                     WHEN bound_probe IS NOT NULL AND (bound_probe&lt;&gt;probe OR bound_artifact&lt;&gt;artifact) THEN 'MISMATCH'
