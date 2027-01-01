@@ -94,6 +94,10 @@ class RecommendIntegrationTest {
     @org.springframework.boot.test.mock.mockito.MockBean
     com.recsys.common.embedding.EmbeddingClient embedding;
 
+    // 普通 Feed 的缓存对照会读广告目录。分片驱动只读进程环境，不能让其访问默认机器端口。
+    @org.springframework.boot.test.mock.mockito.MockBean
+    com.recsys.ad.persistence.mapper.sharded.AdCatalogMapper adCatalog;
+
     @Autowired io.micrometer.core.instrument.MeterRegistry metrics;
     @Autowired org.springframework.data.redis.core.StringRedisTemplate redis;
 
@@ -243,7 +247,7 @@ class RecommendIntegrationTest {
         var before = countMetric("recsys.exposure");
         var executions = countMetric("recsys.rank");
         var keys = redis.keys("*");
-        org.mockito.Mockito.clearInvocations(embedding);
+        org.mockito.Mockito.clearInvocations(embedding, adCatalog);
         mockMvc.perform(get("/api/recommend?userId=887767&recallChannels=SEMANTIC"))
                 .andExpect(status().isServiceUnavailable());
         List<RecommendItem> previews = new ArrayList<>();
@@ -260,6 +264,7 @@ class RecommendIntegrationTest {
         }
         // 另一次普通请求充当同一单线程落库队列的完成屏障。
         org.mockito.Mockito.verify(embedding,org.mockito.Mockito.never()).embedText(org.mockito.ArgumentMatchers.any());
+        org.mockito.Mockito.verifyNoInteractions(adCatalog);
         var delta = countMetric("recsys.exposure") - before;
         assertThat(countMetric("recsys.rank")).isEqualTo(executions);
         var after = redis.keys("*");
