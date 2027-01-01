@@ -14,12 +14,14 @@ import batch2_catalog
 import batch2_cvr
 import batch2_experiment
 import batch2_feedback
+import batch2_finance
 import batch2_identity
 import batch2_observation
 import batch2_personal
 import batch2_recall
 import batch2_recovery
 import batch2_search
+import batch2_trade
 import batch2_versions
 import batch2_windows
 import check_isolated_feed_load
@@ -35,12 +37,14 @@ ADAPTERS = {
     'batch2_cvr': batch2_cvr,
     'batch2_experiment': batch2_experiment,
     'batch2_feedback': batch2_feedback,
+    'batch2_finance': batch2_finance,
     'batch2_identity': batch2_identity,
     'batch2_observation': batch2_observation,
     'batch2_personal': batch2_personal,
     'batch2_recall': batch2_recall,
     'batch2_recovery': batch2_recovery,
     'batch2_search': batch2_search,
+    'batch2_trade': batch2_trade,
     'batch2_versions': batch2_versions,
     'batch2_windows': batch2_windows,
     'check_isolated_feed_load': check_isolated_feed_load,
@@ -55,6 +59,9 @@ EXTRA_SOURCES = {
                       'scripts/test_batch2_search.cjs', 'console/src/pages/me/SearchSuggest.tsx',
                       'console/src/api/personalSearch.ts', 'console/src/config/features.ts',
                       'console/src/config/personal.ts'],
+    'batch2_trade': ['scripts/Batch2TradeHost.java', 'scripts/batch2_ad_host.py',
+                     'scripts/Batch2BillingRecovery.java'],
+    'batch2_finance': ['scripts/Batch2FinanceHost.java', 'scripts/batch2_ad_host.py'],
     'batch2_catalog': ['scripts/Batch2CatalogHost.java', 'scripts/batch2_ad_host.py',
                        'scripts/Batch2CatalogRecovery.java'],
     'batch2_personal': ['scripts/Batch2PersonalHost.java', 'scripts/test_batch2_personal.cjs',

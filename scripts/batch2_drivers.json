@@ -260,6 +260,34 @@
       "requires": []
     }
   },
+  "18": {
+    "final-slot": {
+      "driver": "batch2_trade",
+      "fault": null,
+      "requires": [
+        "18/owner"
+      ]
+    },
+    "migration": {
+      "driver": "batch2_trade",
+      "fault": null,
+      "requires": [
+        "18/settle"
+      ]
+    },
+    "owner": {
+      "driver": "batch2_trade",
+      "fault": null,
+      "requires": []
+    },
+    "settle": {
+      "driver": "batch2_trade",
+      "fault": "ISSUE_ACK_LOST",
+      "requires": [
+        "18/final-slot"
+      ]
+    }
+  },
   "19": {
     "collect": {
       "driver": "batch2_observation",
@@ -385,6 +413,34 @@
       "driver": "batch2_search",
       "fault": null,
       "requires": []
+    }
+  },
+  "45": {
+    "approve": {
+      "driver": "batch2_finance",
+      "fault": null,
+      "requires": []
+    },
+    "asymmetric": {
+      "driver": "batch2_finance",
+      "fault": "RESTORE_SKEW",
+      "requires": [
+        "45/daily"
+      ]
+    },
+    "daily": {
+      "driver": "batch2_finance",
+      "fault": "REPORT_MISSING",
+      "requires": [
+        "45/dispatch"
+      ]
+    },
+    "dispatch": {
+      "driver": "batch2_finance",
+      "fault": "ACK_LOST",
+      "requires": [
+        "45/approve"
+      ]
     }
   }
 }
