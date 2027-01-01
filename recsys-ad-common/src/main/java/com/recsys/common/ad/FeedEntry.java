@@ -19,8 +19,24 @@ public record FeedEntry(boolean ad,
                         int position,
                         double score,
                         String reason,
-                        List<String> recallFrom) {
-    /** 旧客户端继续读取 long，浏览器用十进制文本避免舍入。 */
-    public String getAdIdText() { return Long.toString(adId); }
-    public String getItemIdText() { return Long.toString(itemId); }
+                        List<String> recallFrom,
+                        String adIdText,
+                        String itemIdText) {
+    /** 保留原构造签名，旧响应不含文本时由 long 精确生成。 */
+    public FeedEntry(boolean ad, long itemId, long adId, int position, double score,
+                     String reason, List<String> recallFrom) {
+        this(ad, itemId, adId, position, score, reason, recallFrom, null, null);
+    }
+
+    /** 文本是可往返的协议字段，禁止同一条结果携带相互矛盾的标识。 */
+    public FeedEntry {
+        adIdText = exact(adId, adIdText);
+        itemIdText = exact(itemId, itemIdText);
+    }
+
+    private static String exact(long id, String text) {
+        String exact = Long.toString(id);
+        if (text != null && !exact.equals(text)) throw new IllegalArgumentException("混排标识不一致");
+        return exact;
+    }
 }

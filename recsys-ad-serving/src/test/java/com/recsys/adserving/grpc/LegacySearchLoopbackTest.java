@@ -68,6 +68,23 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @Testcontainers
 @Tag("money-chain")
 class LegacySearchLoopbackTest {
+    /** 严格 JSON 客户端须能读新旧响应，同时拒绝文本和数值冲突。 */
+    @org.junit.jupiter.api.Test
+    void exactFeedIdentifiersRoundTrip() throws Exception {
+        var mapper = new ObjectMapper();
+        var entry = new FeedEntry(true, Long.MAX_VALUE, 9007199254740993L, 1, 1.0, "test", List.of("AD"));
+        var json = mapper.valueToTree(entry);
+        assertEquals("9007199254740993", json.required("adIdText").asText());
+        assertEquals(Long.toString(Long.MAX_VALUE), json.required("itemIdText").asText());
+        assertEquals(entry, mapper.treeToValue(json, FeedEntry.class));
+        var fields = (com.fasterxml.jackson.databind.node.ObjectNode) json;
+        fields.remove(List.of("adIdText", "itemIdText"));
+        assertEquals(entry, mapper.treeToValue(fields, FeedEntry.class));
+        fields.put("adIdText", "9007199254740992");
+        assertThrows(com.fasterxml.jackson.databind.JsonMappingException.class,
+                () -> mapper.treeToValue(fields, FeedEntry.class));
+    }
+
     @Container static final PostgreSQLContainer<?> DB = new PostgreSQLContainer<>("postgres:16-alpine");
     @Container static final GenericContainer<?> CACHE = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
     private static final StructuredQuery QUERY = new StructuredQuery("dawn station", "dawn station", null, null, null, null);
