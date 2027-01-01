@@ -2,21 +2,99 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.recsys.offline.persistence.mapper.primary.BehaviorLogMapper">
     <sql id="columns">id,user_id,item_id,action,value,scene,bucket,ts,position,exposure_id</sql>
+    <select id="lock" resultType="string" timeout="5" flushCache="true">
+        SELECT pg_advisory_xact_lock(1730041802)::text
+    </select>
     <update id="truncate">TRUNCATE behavior_log</update>
-    <select id="watermark" resultType="long" useCache="false">SELECT COALESCE(MAX(id),0) FROM behavior_log</select>
-    <insert id="copyLocal">
-        INSERT INTO behavior_log(<include refid="columns"/>) SELECT <include refid="columns"/>
-        FROM user_behavior WHERE id &gt; #{since} ON CONFLICT(id) DO NOTHING
+    <insert id="claim">
+        INSERT INTO behavior_sync_checkpoint AS old
+            (source_id,source_fingerprint,epoch,upper_id,previous_high,owner,lease_until)
+        VALUES (#{source},#{fingerprint},1,#{upper},
+            CASE WHEN #{full} THEN 0 ELSE (SELECT COALESCE(max(id),0) FROM behavior_log) END,
+            #{owner},clock_timestamp()+interval '30 seconds')
+        ON CONFLICT(singleton) DO UPDATE SET
+            run_id=CASE WHEN old.state='RUNNING' AND NOT #{full} THEN old.run_id ELSE excluded.run_id END,
+            owner=excluded.owner, lease_until=excluded.lease_until,
+            state='RUNNING', conflict_id=NULL,
+            epoch=CASE WHEN old.state='RUNNING' AND NOT #{full} THEN old.epoch ELSE old.epoch+1 END,
+            upper_id=CASE WHEN old.state='RUNNING' AND NOT #{full} THEN old.upper_id ELSE excluded.upper_id END,
+            previous_high=CASE WHEN old.state='RUNNING' AND NOT #{full} THEN old.previous_high ELSE excluded.previous_high END,
+            cursor_id=CASE WHEN old.state='RUNNING' AND NOT #{full} THEN old.cursor_id ELSE 0 END,
+            attempt=CASE WHEN old.state='RUNNING' AND NOT #{full} THEN old.attempt+1 ELSE 1 END,
+            pages=CASE WHEN old.state='RUNNING' AND NOT #{full} THEN old.pages ELSE 0 END,
+            scanned=CASE WHEN old.state='RUNNING' AND NOT #{full} THEN old.scanned ELSE 0 END,
+            copied=CASE WHEN old.state='RUNNING' AND NOT #{full} THEN old.copied ELSE 0 END,
+            repaired=CASE WHEN old.state='RUNNING' AND NOT #{full} THEN old.repaired ELSE 0 END,
+            started_at=CASE WHEN old.state='RUNNING' AND NOT #{full} THEN old.started_at ELSE excluded.started_at END,
+            elapsed_ms=CASE WHEN old.state='RUNNING' AND NOT #{full} THEN old.elapsed_ms ELSE 0 END
+        WHERE old.source_id=excluded.source_id AND old.source_fingerprint=excluded.source_fingerprint
+            AND (old.lease_until IS NULL OR old.lease_until&lt;=clock_timestamp())
+            AND old.state!='PAUSED'
     </insert>
-    <insert id="insertRows">
-        INSERT INTO behavior_log(<include refid="columns"/>) VALUES
-        <foreach collection="rows" item="row" separator=",">
-            (#{row.id},#{row.userId,jdbcType=BIGINT},#{row.itemId,jdbcType=BIGINT},
-             #{row.action,jdbcType=VARCHAR},#{row.value,jdbcType=DOUBLE},#{row.scene,jdbcType=VARCHAR},
-             #{row.bucket,jdbcType=VARCHAR},#{row.timestamp,jdbcType=TIMESTAMP},
-             #{row.position,jdbcType=INTEGER},#{row.exposureId,jdbcType=VARCHAR})
-        </foreach>
-        ON CONFLICT(id) DO NOTHING
-    </insert>
-    <select id="count" resultType="long" useCache="false">SELECT count(*) FROM behavior_log</select>
+    <select id="checkpoint" resultType="com.recsys.offline.persistence.mapper.primary.BehaviorLogMapper$Checkpoint">
+        SELECT source_id,source_fingerprint,epoch,upper_id,cursor_id,run_id::text AS run_id,owner,attempt,state,pages,
+            scanned,copied,repaired,conflict_id,last_complete,elapsed_ms FROM behavior_sync_checkpoint WHERE singleton
+    </select>
+    <sql id="fence">
+        singleton AND state='RUNNING' AND source_id=#{c.sourceId} AND source_fingerprint=#{c.sourceFingerprint}
+        AND run_id=#{c.runId}::uuid AND epoch=#{c.epoch} AND owner=#{c.owner} AND attempt=#{c.attempt} AND cursor_id=#{c.cursorId}
+        AND lease_until&gt;clock_timestamp()
+    </sql>
+    <select id="owns" resultType="boolean" flushCache="true">
+        SELECT EXISTS(SELECT 1 FROM behavior_sync_checkpoint WHERE <include refid="fence"/> FOR UPDATE)
+    </select>
+    <select id="copyPage" resultType="com.recsys.offline.persistence.mapper.primary.BehaviorLogMapper$Page"
+            affectData="true" flushCache="true" useCache="false" timeout="10">
+        WITH page(<include refid="columns"/>) AS MATERIALIZED (
+            <choose>
+                <when test="rows == null">
+                    SELECT <include refid="columns"/> FROM user_behavior
+                    WHERE id&gt;#{c.cursorId} AND id&lt;=#{c.upperId} ORDER BY id LIMIT 1000
+                </when>
+                <when test="rows.isEmpty()">
+                    SELECT <include refid="columns"/> FROM behavior_log WHERE FALSE
+                </when>
+                <otherwise>
+                    VALUES
+                    <foreach collection="rows" item="r" separator=",">
+                        (#{r.id}::bigint,#{r.userId}::bigint,#{r.itemId}::bigint,#{r.action}::text,
+                        #{r.value}::float8,#{r.scene}::text,#{r.bucket}::text,#{r.timestamp}::timestamp,
+                        #{r.position}::integer,#{r.exposureId}::text)
+                    </foreach>
+                </otherwise>
+            </choose>
+        ), conflicts AS (
+            SELECT min(p.id) AS id FROM page p JOIN behavior_log b USING(id)
+            WHERE ROW(p.user_id,p.item_id,p.action,p.value,p.scene,p.bucket,p.ts,p.position,p.exposure_id)
+                IS DISTINCT FROM ROW(b.user_id,b.item_id,b.action,b.value,b.scene,b.bucket,b.ts,b.position,b.exposure_id)
+        ), added AS (
+            INSERT INTO behavior_log(<include refid="columns"/>)
+            SELECT p.* FROM page p WHERE (SELECT id FROM conflicts) IS NULL
+                AND NOT EXISTS(SELECT 1 FROM behavior_log b WHERE b.id=p.id)
+            RETURNING id
+        )
+        SELECT (SELECT count(*) FROM page) AS scanned, count(*) AS copied,
+            count(*) FILTER(WHERE id &lt; (SELECT previous_high FROM behavior_sync_checkpoint)) AS repaired,
+            (SELECT max(id) FROM page) AS last_id, (SELECT id FROM conflicts) AS conflict_id FROM added
+    </select>
+    <update id="advance">
+        UPDATE behavior_sync_checkpoint SET
+            elapsed_ms=EXTRACT(epoch FROM clock_timestamp()-started_at)*1000,
+            <choose>
+                <when test="page.conflictId != null">
+                    state='PAUSED', conflict_id=#{page.conflictId}, lease_until=NULL
+                </when>
+                <otherwise>
+                    pages=pages+1, scanned=scanned+#{page.scanned}, copied=copied+#{page.copied},
+                    repaired=repaired+#{page.repaired}, cursor_id=COALESCE(#{page.lastId},cursor_id),
+                    state=CASE WHEN #{complete} THEN 'COMPLETE' ELSE 'RUNNING' END,
+                    last_complete=CASE WHEN #{complete} THEN epoch ELSE last_complete END,
+                    lease_until=CASE WHEN #{complete} THEN NULL ELSE clock_timestamp()+interval '30 seconds' END
+                </otherwise>
+            </choose>
+        WHERE <include refid="fence"/>
+    </update>
+    <update id="release">
+        UPDATE behavior_sync_checkpoint SET lease_until=NULL WHERE <include refid="fence"/>
+    </update>
 </mapper>

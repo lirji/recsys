@@ -1,95 +1,117 @@
 package com.recsys.offline;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import org.springframework.boot.ApplicationArguments;
+import com.recsys.common.error.ErrorCode;
+import com.recsys.common.error.PublicErrorException;
 import com.recsys.offline.persistence.OfflineSourceSessions;
-import com.recsys.offline.persistence.mapper.primary.BehaviorLogMapper;
+import com.recsys.offline.persistence.mapper.primary.BehaviorLogMapper.Checkpoint;
 import com.recsys.offline.persistence.mapper.source.BehaviorCopySourceMapper;
+import com.recsys.offline.persistence.mapper.source.BehaviorCopySourceMapper.Snapshot;
+import com.recsys.persistence.spring.SpringSqlSessions;
 import org.mybatis.spring.SqlSessionTemplate;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
-import org.springframework.core.io.ClassPathResource;
-import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
+import org.springframework.boot.ApplicationArguments;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import javax.sql.DataSource;
 
 /**
- * 作业 sync-behavior-log(#2 离线读侧解耦 + #3 跨库):把行为上下文的 {@code user_behavior} 增量幂等复制到
- * offline/数据平台<b>自有</b>读仓 {@code behavior_log}(主数据源)。离线 CF/hot/embedding 作业以
- * {@code --behavior-table=behavior_log} 读它,不再直读 {@code user_behavior}(DB-per-service)。
- *
- * <p><b>本地脚手架里这是 CDC/事件摄取的替身</b>:生产应由 Debezium CDC 或 {@code behavior-events} 消费者维护。
- *
- * <p>参数:
- * <ul>
- *   <li>{@code --full}:先 TRUNCATE 全量重灌;否则增量(id > behavior_log 当前最大 id)。</li>
- *   <li><b>{@code --source-db=<db>}(#3)</b>:behavior 物理拆库后,从<b>另一个库</b>(如 {@code recsys_behavior})
- *       读 {@code user_behavior}。不传=同库(读主数据源的 user_behavior,= #2 行为)。跨库时 Postgres 不支持
- *       {@code INSERT...SELECT},故"从源读 → 批量写主库 behavior_log"(CDC 式),连接参数复用 PG_HOST/PORT/USER/PASSWORD。</li>
- * </ul>
+ * 对追加且保留至下一完整轮的正序号行为做有界核对，不承诺捕获已从源移除的记录。
+ * 本库和 --source-db 分别以 local 和 db:库名绑定，可用 --source-id 指定稳定逻辑来源。
+ * 历史导入只能作为同一 user_behavior 的一部分，独立历史来源须使用独立目标。
+ * 集群控制信息不可读时使用地址和端口核验，路由变更须复核。物理克隆需分配不同逻辑标识。
+ * 源仅需 SELECT，目标需建表、写入和检查点权限，显式 --full 另需 TRUNCATE。
  */
 @Component
 public class SyncBehaviorLogJob implements OfflineJob {
+    private static final String SOURCE = "classpath*:mapper/offline/source/BehaviorCopySourceMapper.xml";
+    private static final int MAX_PAGES = 100;
+    private final DataSource target;
+    private final BehaviorSyncStore store;
 
-    private static final Logger log = LoggerFactory.getLogger(SyncBehaviorLogJob.class);
-
-    private static final int COPY_BATCH_SIZE = 1000;
-    private final BehaviorLogMapper persistence;
-    private final DataSource dataSource;
-
-    /** 目标写入和bootstrap严格复用同一个原主数据源及事务资源。 */
+    /** 复用主源连接，保证同库读写与检查点共享事务。 */
     public SyncBehaviorLogJob(@Qualifier("sqlSessionTemplate") SqlSessionTemplate sessions) {
-        this.persistence = sessions.getMapper(BehaviorLogMapper.class);
-        this.dataSource = sessions.getSqlSessionFactory().getConfiguration().getEnvironment().getDataSource();
+        target = sessions.getConfiguration().getEnvironment().getDataSource();
+        store = new BehaviorSyncStore(sessions);
     }
 
-    @Override
-    public String name() {
-        return "sync-behavior-log";
-    }
+    /** 保留旧调度名称。 */
+    @Override public String name() { return "sync-behavior-log"; }
 
-    @Override
-    public void run(ApplicationArguments args) {
-        // 错误参数须先拒绝，不能在--full已清空读模型后才发现来源缺值。
-        String sourceDb = JobArguments.text(args, "source-db", null);
-        ensureTable();
-        if (args.containsOption("full")) {
-            persistence.truncate();
-            log.info("sync-behavior-log: --full 全量重灌,已清空 behavior_log");
+    /** 参数与物理来源先于目标变更验证。普通补扫必须拥有独立页提交边界。 */
+    @Override public void run(ApplicationArguments args) {
+        String db = JobArguments.text(args, "source-db", null);
+        String sourceId = JobArguments.text(args, "source-id", db == null ? "local" : "db:" + db);
+        boolean full = args.containsOption("full");
+        int pages = JobArguments.integer(args, "max-pages", MAX_PAGES);
+        if (db != null && !db.matches("[A-Za-z0-9_][A-Za-z0-9_-]{0,62}")
+                || !sourceId.matches("[A-Za-z0-9_:.-]{1,128}") || pages < 1 || pages > MAX_PAGES
+                || full && (!args.getOptionValues("full").isEmpty() || args.containsOption("max-pages"))
+                || !full && TransactionSynchronizationManager.isActualTransactionActive()) {
+            throw new PublicErrorException(ErrorCode.JOB_INVALID_ARGUMENT);
         }
-        Long since = persistence.watermark();
-
-        int n;
-        if (sourceDb == null) {
-            // 同库快路径(#2):INSERT...SELECT
-            n = persistence.copyLocal(since);
-        } else {
-            // 跨库(#3):从 behavior 独立库读 → 批量写主库 behavior_log(CDC 式)
-            n = crossDbCopy(sourceDb, since);
-        }
-        Long total = persistence.count();
-        log.info("sync-behavior-log: source={} 从 id>{} 复制 {} 行 → behavior_log(总 {} 行)",
-                sourceDb == null ? "(主库同库)" : sourceDb, since, n, total);
+        var sessions = db == null ? localSessions() : buildSourceSessions(db);
+        var source = sessions.getMapper(BehaviorCopySourceMapper.class);
+        var read = new TransactionTemplate(new DataSourceTransactionManager(
+                sessions.getConfiguration().getEnvironment().getDataSource()));
+        read.setReadOnly(true);
+        read.setTimeout(10);
+        Snapshot snapshot = source.snapshot();
+        if (snapshot.invalid()) throw new PublicErrorException(ErrorCode.JOB_INVALID_ARGUMENT);
+        if (full) store.full(() -> scan(sourceId, snapshot, source, db == null ? null : read, Integer.MAX_VALUE, true));
+        else scan(sourceId, snapshot, source, db == null ? null : read, pages, false);
     }
 
-    /** 源会话先完成读取并关闭连接，再按原1000行边界写目标，避免跨库事务混淆。 */
-    private int crossDbCopy(String sourceDb, long since) {
-        var source = buildSourceSessions(sourceDb).getMapper(BehaviorCopySourceMapper.class);
-        var rows = source.since(since);
-        for (int offset = 0; offset < rows.size(); offset += COPY_BATCH_SIZE) {
-            persistence.insertRows(rows.subList(offset, Math.min(offset + COPY_BATCH_SIZE, rows.size())));
+    private void scan(String id, Snapshot snapshot, BehaviorCopySourceMapper source,
+                      TransactionTemplate remote, int pages, boolean full) {
+        Checkpoint current = store.claim(id, snapshot, full);
+        try {
+            for (int n = 0; n < pages; n++) {
+                var claim = current;
+                // 异库身份校验和分页在同一个只读连接内，目标事务开启前释放。
+                var rows = remote == null ? null : remote.execute(status -> {
+                    verify(source, claim);
+                    return source.page(claim.cursorId(), claim.upperId());
+                });
+                current = store.commit(claim, rows, () -> {
+                    if (remote == null) verify(source, claim);
+                });
+                if (!"RUNNING".equals(current.state())) break;
+                afterPageCommitted(current);
+            }
+        } catch (RuntimeException failure) {
+            try { store.release(current); }
+            catch (RuntimeException unavailable) { failure.addSuppressed(unavailable); }
+            throw failure;
         }
-        return rows.size();
+        if ("RUNNING".equals(current.state())) store.release(current);
+        LoggerFactory.getLogger(getClass()).info(
+                "sync-behavior-log run={} owner={} epoch={} state={} cursor={} upper={} pages={} scanned={} copied={} repaired={} conflict={} resumes={} lastComplete={} elapsedMs={} continuationRequired={}",
+                current.runId(), current.owner(), current.epoch(), current.state(), current.cursorId(), current.upperId(), current.pages(),
+                current.scanned(), current.copied(), current.repaired(), current.conflictId(), current.attempt()-1,
+                current.lastComplete(), current.elapsedMs(), "RUNNING".equals(current.state()));
+        if (current.conflictId() != null) throw new PublicErrorException(ErrorCode.CONFLICT);
     }
 
-    /** 保留原PG环境来源；包内入口允许隔离测试替换源，不接触共享库。 */
+    private static void verify(BehaviorCopySourceMapper source, Checkpoint claim) {
+        var actual = source.snapshot();
+        if (actual.invalid() || !actual.fingerprint().equals(claim.sourceFingerprint()))
+            throw new PublicErrorException(ErrorCode.CONFLICT);
+    }
+
+    /** 隔离测试可在已提交页后模拟执行者失联。 */
+    void afterPageCommitted(Checkpoint checkpoint) { }
+
+    private SqlSessionTemplate localSessions() {
+        try { return new SqlSessionTemplate(SpringSqlSessions.create(target, SOURCE)); }
+        catch (Exception invalid) { throw new PublicErrorException(ErrorCode.JOB_INVALID_ARGUMENT, invalid); }
+    }
+
+    /** 独立库连接限时，测试使用独占容器替代。 */
     SqlSessionTemplate buildSourceSessions(String sourceDb) {
-        return OfflineSourceSessions.create(sourceDb, "classpath*:mapper/offline/source/BehaviorCopySourceMapper.xml");
-    }
-
-    /** 原防御性建表和旧列升级提取为资源；执行顺序与外层事务参与方式保持。 */
-    private void ensureTable() {
-        new ResourceDatabasePopulator(new ClassPathResource("db/bootstrap/behavior-log.sql")).execute(dataSource);
+        return OfflineSourceSessions.createBounded(sourceDb, SOURCE);
     }
 }

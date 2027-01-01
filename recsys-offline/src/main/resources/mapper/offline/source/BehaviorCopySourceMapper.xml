@@ -15,8 +15,17 @@
             <arg name="exposureId" column="exposure_id" javaType="java.lang.String"/>
         </constructor>
     </resultMap>
-    <select id="since" resultMap="behavior" useCache="false">
+    <select id="snapshot" resultType="com.recsys.offline.persistence.mapper.source.BehaviorCopySourceMapper$Snapshot"
+            timeout="5" flushCache="true" useCache="false">
+        SELECT encode(sha256(convert_to(json_build_array(current_database(),current_schema(),
+            'user_behavior'::regclass::oid,
+            CASE WHEN has_function_privilege('pg_catalog.pg_control_system()','EXECUTE')
+                 THEN (SELECT system_identifier::text FROM pg_catalog.pg_control_system())
+                 ELSE concat(inet_server_addr(),':',inet_server_port()) END)::text,'UTF8')),'hex') AS fingerprint,
+            COALESCE(max(id),0) AS upper_id, COALESCE(min(id)&lt;=0,false) AS invalid FROM user_behavior
+    </select>
+    <select id="page" resultMap="behavior" timeout="5" useCache="false" flushCache="true">
         SELECT id,user_id,item_id,action,value,scene,bucket,ts,position,exposure_id
-        FROM user_behavior WHERE id &gt; #{since} ORDER BY id
+        FROM user_behavior WHERE id &gt; #{after} AND id &lt;= #{upper} ORDER BY id LIMIT 1000
     </select>
 </mapper>
