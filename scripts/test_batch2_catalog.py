@@ -43,3 +43,8 @@ class CatalogTests(unittest.TestCase):
                             ('mode','LEGACY'),('shard_id',0),('initialization_ready',False)]:
             with self.subTest(field=field), self.assertRaises(ValueError):
                 catalog.shards(dict(source='s',shards=[row,dict(second,**{field:value})]))
+
+    def test_recovery_requires_separate_instances(self):
+        db=dict(PGPORT='15432')
+        with self.assertRaises(ValueError):
+            catalog.recovery_step('seed',dict(domain='catalog',shards=[db,db]))

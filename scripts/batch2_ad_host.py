@@ -82,3 +82,68 @@ def launch(key, root, resources, emit, modules, name):
                 except subprocess.TimeoutExpired:
                     os.killpg(proc.pid, signal.SIGKILL)
                     proc.wait()
+
+
+def recovery_host(stage, ctx, module, name):
+    """恢复只接收协调器已创建的独占本机端点。连接参数通过私有管道传入。"""
+    import uuid
+    state = ctx['state']
+    if stage == 'cleanup':
+        close = state.pop('adClose', None)
+        if close:
+            close()
+        return {}
+    require(stage in ('seed','delta','replay','read') and ctx['mode'] in ('grpc','in-process'))
+    require(str(uuid.UUID(ctx['runId']))==ctx['runId'] and ctx['domain'] in ('catalog','billing'))
+    for db in ctx['shards']:
+        require(db['PGHOST']=='127.0.0.1' and 1024<int(db['PGPORT'])<=65535
+                and db['PGDATABASE']==ctx['domain'] and db['PGUSER']=='writer_'+ctx['domain'])
+    if stage=='seed':
+        root=ctx['root']
+        tag=ctx['runId']+'-'+ctx['domain']
+        folder=root/('host-'+tag)
+        folder.mkdir(mode=0o700)
+        env={k:v for k,v in os.environ.items() if k in ('HOME','TMPDIR','USER','PATH','LANG','JAVA_HOME')}
+        env['JAVA_TOOL_OPTIONS']='-XX:ActiveProcessorCount=2 -Dapi.version=1.40'
+        stream=ctx['stack'].enter_context((folder/'process.log').open('x'))
+        subprocess.run(['mvn','-B','-o','-Dmaven.repo.local='+str(ctx['m2']),'-DskipTests','-pl',module,
+                        '-am','package','dependency:build-classpath','-Dmdep.outputFile=target/ad-deps.txt',
+                        '-DincludeScope=test'],cwd=PROJECT,env=env,stdout=stream,stderr=subprocess.STDOUT,
+                       check=True,timeout=480)
+        target=PROJECT/module/'target'
+        cp=os.pathsep.join([str(folder),str(target/'test-classes'),str(target/'classes'),
+                            (target/'ad-deps.txt').read_text().strip()])
+        subprocess.run(['javac','-proc:none','-cp',cp,'-d',str(folder),str(PROJECT/'scripts'/(name.split('.')[-1]+'.java'))],
+                       env=env,stdout=stream,stderr=subprocess.STDOUT,timeout=60,check=True)
+        proc=subprocess.Popen(['java','-Xmx512m','-cp',cp,name,tag],env=env,cwd=PROJECT/module,
+                              start_new_session=True,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
+                              stderr=stream,text=True)
+        def close():
+            if proc.poll() is None:
+                proc.stdin.close()
+                try:
+                    proc.wait(timeout=30)
+                except subprocess.TimeoutExpired:
+                    os.killpg(proc.pid,signal.SIGTERM)
+                    proc.wait(timeout=20)
+            proc.stdout.close()
+            require(proc.returncode==0)
+        ctx['stack'].callback(close)
+        state.update(adProc=proc,adStream=stream,adClose=close)
+    proc=state['adProc']
+    proc.stdin.write(json.dumps(dict(stage=stage,site=ctx['site'],mode=ctx['mode'],phase=ctx['phase'],
+                                     shards=ctx['shards']))+'\n')
+    proc.stdin.flush()
+    def expire(*_):
+        raise TimeoutError('恢复阶段超时')
+    previous=signal.signal(signal.SIGALRM,expire)
+    signal.alarm(360)
+    try:
+        for line in proc.stdout:
+            if line.startswith('BATCH2 '):
+                return json.loads(line[7:])
+            state['adStream'].write(line)
+        raise RuntimeError('恢复宿主提前退出')
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM,previous)

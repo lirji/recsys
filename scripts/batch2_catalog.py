@@ -179,3 +179,12 @@ def verify_case(spec, rows):
         return 'PASS','CATALOG_VERIFIED'
     except (ValueError,KeyError,IndexError,TypeError,AttributeError):
         return 'FAIL','CATALOG_MISMATCH'
+
+
+def recovery_step(stage, ctx):
+    """交 13 恢复两片、半批次和实际删除，遇单库或同库配置拒绝执行。"""
+    from batch2_ad_host import recovery_host
+    if stage!='cleanup':
+        require(ctx['domain']=='catalog' and len(ctx['shards'])==2
+                and len({int(db['PGPORT']) for db in ctx['shards']})==2)
+    return recovery_host(stage,ctx,'recsys-advertiser','com.recsys.advertiser.catalog.Batch2CatalogRecovery')
