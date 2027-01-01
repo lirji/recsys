@@ -212,7 +212,9 @@ public class Batch2WindowsHost extends FeatureRecoveryTest {
                 .filter(a -> a.startsWith("--add-opens=")).forEach(args::add);
         args.addAll(List.of("-cp", System.getProperty("java.class.path"),getClass().getName(),mode));
         args.addAll(Arrays.asList(parameters));
-        return new ProcessBuilder(args).redirectError(ProcessBuilder.Redirect.INHERIT).start();
+        var child=new ProcessBuilder(args).redirectError(ProcessBuilder.Redirect.INHERIT);
+        if(mode.equals("writer"))child.environment().put("RX_MAPPED_PG",PG.getJdbcUrl());
+        return child.start();
     }
 
     void switchReaders() throws Exception {
@@ -430,7 +432,11 @@ public class Batch2WindowsHost extends FeatureRecoveryTest {
     Map<String,Object> recover(com.fasterxml.jackson.databind.JsonNode request) throws Exception {
         var stage=request.path("stage").asText();
         var pg=request.path("pg");
-        String url="jdbc:postgresql://127.0.0.1:"+pg.path("PGPORT").asInt()+"/features";
+        int port=pg.path("PGPORT").asInt();
+        if(!"127.0.0.1".equals(pg.path("PGHOST").asText()) || port<=1024 || port>65535 || port==5432 ||
+                !"features".equals(pg.path("PGDATABASE").asText()) || !"writer_features".equals(pg.path("PGUSER").asText())
+                || pg.path("PGPASSWORD").asText("").isEmpty())throw new IllegalArgumentException("恢复库未绑定本域私有地址");
+        String url="jdbc:postgresql://127.0.0.1:"+port+"/features";
         var result=new TreeMap<String,Object>();
         boolean seed=stage.equals("seed"), first=request.path("site").asText().equals("new");
         try(var c=java.sql.DriverManager.getConnection(url,pg.path("PGUSER").asText(),pg.path("PGPASSWORD").asText());
@@ -524,6 +530,7 @@ public class Batch2WindowsHost extends FeatureRecoveryTest {
         if (args[0].equals("writer")) {
             var file=Path.of(args[1]);
             var settings=JSON.readValue(System.in,FeatureSettings.class);
+            assertEquals(Objects.requireNonNull(System.getenv("RX_MAPPED_PG")),settings.pgUrl());
             host.directory=Path.of(java.net.URI.create(settings.checkpointDir()));
             host.start(settings,true);
             String checkpoint=completedCheckpoint(host.job,host.directory);
@@ -540,6 +547,12 @@ public class Batch2WindowsHost extends FeatureRecoveryTest {
                 container.withLabel("recsys.owner",OWNER);
                 container.start();
             }
+            // 容器内部允许标准端口，宿主只能使用新容器实际映射的回环端口。
+            assertTrue(Set.of("127.0.0.1","localhost").contains(PG.getHost()));
+            int mapped=PG.getMappedPort(5432);
+            assertTrue(mapped>1024 && mapped<=65535 && mapped!=5432);
+            assertTrue(PG.getJdbcUrl().startsWith("jdbc:postgresql://"+PG.getHost()+":"+mapped+"/"));
+            assertEquals(OWNER,PG.getContainerInfo().getConfig().getLabels().get("recsys.owner"));
             if(args[0].equals("oracle")) {
                 new FeatureWireTest().poisonSourceKeyHistoryUnknownVersionAndFutureSkewFailClosed();
                 for(String task:List.of("boundary","weak","conflict")) host.task(task,data);
