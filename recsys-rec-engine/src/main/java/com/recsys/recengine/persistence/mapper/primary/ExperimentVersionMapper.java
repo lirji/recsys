@@ -11,6 +11,8 @@ public interface ExperimentVersionMapper {
         @Param("actor") String actor, @Param("w") CommandWindow window);
     /** 敏感读取返回前留存审计。 */
     int audit(@Param("scope")String scope,@Param("actor")String actor,@Param("operation")String operation,@Param("resource")String resource);
+    /** 审批由独立风控方提供，写事务锁住审批直至头指针更新。 */
+    String guard(@Param("scope") String scope,@Param("baseline") String baseline,@Param("lock") boolean lock);
     record Entry(String version,long revision,String payload,String digest,boolean writable) {}
     record Metadata(String version,long effectiveAt) {}
     record Receipt(String commandId,String state,String version) {}

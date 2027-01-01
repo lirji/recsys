@@ -25,7 +25,8 @@ class ConsoleBoundaryTest {
         var client = WebTestClient.bindToWebHandler(x -> x.getResponse().setComplete())
                 .webFilter(new WebFilterChainProxy(chain)).build();
         client.post().uri("/api/debug/decisions").exchange().expectStatus().is4xxClientError();
-        for(String route:List.of("operation-access","campaign-commands/a","campaigns","groups/4/ads","simulations",
+        client.get().uri("/api/advertiser/review-queue").exchange().expectStatus().is4xxClientError();
+        for(String route:List.of("daily-report","operation-access","campaign-commands/a","campaigns","groups/4/ads","simulations",
                 "simulation-commands/a","finance/entries","conversion-events"))
             client.get().uri("/api/advertiser/7/"+route).exchange().expectStatus().is4xxClientError();
         client.get().uri("/api/me/preferences").exchange().expectStatus().is4xxClientError();
@@ -36,7 +37,7 @@ class ConsoleBoundaryTest {
                 new EdgeCasdoorProperties(),mock(ReactiveJwtDecoder.class),new GatewaySecurityErrorHandler(errors));
         var client=WebTestClient.bindToWebHandler(x->x.getResponse().setComplete())
                 .webFilter(new WebFilterChainProxy(chain)).build();
-        for(String path:List.of("alerts","diagnosis","items","items/7","user/1","report/index","report/file",
+        for(String path:List.of("operations/strategies","operations/search-rules/preview","alerts","diagnosis","items","items/7","user/1","report/index","report/file",
                 "system/overview","system/modules","system/health","system/metrics","system/apis","system/commands","system/ops")) {
             client.get().uri("/api/console/"+path).exchange().expectStatus().isUnauthorized();
             client.post().uri("/api/console/"+path).exchange().expectStatus().isUnauthorized();
@@ -68,6 +69,9 @@ class ConsoleBoundaryTest {
             org.junit.jupiter.api.Assertions.assertEquals(pattern,local.getProperty(base+"predicates[0]"));
             for (String route:pattern.substring("Path=".length()).split(",")) routes.put(route,id.toString());
         }
+        org.junit.jupiter.api.Assertions.assertEquals("rec-engine",routes.entrySet().stream()
+                .filter(e->matcher.match(e.getKey(),"/api/console/operations/strategies/preview"))
+                .findFirst().orElseThrow().getValue());
         // 两套配置均需精确放行预览，不能扩大到整个调试目录。
         org.junit.jupiter.api.Assertions.assertEquals("rec-engine",routes.get("/api/debug/preview"));
         org.junit.jupiter.api.Assertions.assertTrue(routes.keySet().stream()

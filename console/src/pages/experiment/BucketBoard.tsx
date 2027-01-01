@@ -1,3 +1,6 @@
+import Series from '../../components/experiment/Series';
+import ScopedPanel from '../../components/ScopedPanel';
+import { features } from '../../config/features';
 import ReportBasis from '../../components/experiment/ReportBasis';
 import { useMemo, type ReactNode } from 'react';
 import { useQuery, type UseQueryResult } from '@tanstack/react-query';
@@ -122,11 +125,21 @@ export default function BucketBoard() {
       <PageHeader
         title="桶对比大盘"
         accent={ACCENTS.rank}
-        description={adjusted ? "按首曝光分桶核对用户级调整均值与比较条件。" : "对比各桶的原始点击率、统计显著性与最低样本量。"}
+        description={
+          adjusted
+            ? '按首曝光分桶核对用户级调整均值与比较条件。'
+            : '对比各桶的原始点击率、统计显著性与最低样本量。'
+        }
         extra={
           fileName ? (
             <Typography.Text type="secondary" className="mono" style={{ fontSize: 12 }}>
-              <Link to={'/reports/ab-report?file=' + encodeURIComponent(fileName) + (adjusted ? '&mode=cuped' : '')}>
+              <Link
+                to={
+                  '/reports/ab-report?file=' +
+                  encodeURIComponent(fileName) +
+                  (adjusted ? '&mode=cuped' : '')
+                }
+              >
                 原报表 · {fileName}
               </Link>
             </Typography.Text>
@@ -153,22 +166,29 @@ export default function BucketBoard() {
       ) : !data || data.file === null || rows.length === 0 ? (
         <EmptyReport />
       ) : (
-        <ReportBasis report={data} file={data.file.fileName}>
-        <Ready
-          rows={rows}
-          hasSig={hasSig}
-          sortedRows={sortedRows}
-          filtered={filtered}
-          view={view}
-          setView={setView}
-          sortKey={sortKey}
-          setSortKey={setSortKey}
-          onlySig={onlySig}
-          setOnlySig={setOnlySig}
-          expQuery={expQuery}
-          onTuneTraffic={() => navigate('/experiment')}
-        />
-        </ReportBasis>
+        <>
+          {features.operations && fileName && (
+            <ScopedPanel>
+              {(identity) => <Series identity={identity} file={fileName} />}
+            </ScopedPanel>
+          )}
+          <ReportBasis report={data} file={data.file.fileName}>
+            <Ready
+              rows={rows}
+              hasSig={hasSig}
+              sortedRows={sortedRows}
+              filtered={filtered}
+              view={view}
+              setView={setView}
+              sortKey={sortKey}
+              setSortKey={setSortKey}
+              onlySig={onlySig}
+              setOnlySig={setOnlySig}
+              expQuery={expQuery}
+              onTuneTraffic={() => navigate('/experiment')}
+            />
+          </ReportBasis>
+        </>
       )}
     </Space>
   );
@@ -270,7 +290,8 @@ function Ready(props: ReadyProps) {
       <Card size="small">
         <Space direction="vertical" size={12} style={{ width: '100%' }}>
           <Space wrap size={[16, 8]}>
-            <Segmented<ViewKey> aria-label="分桶视图"
+            <Segmented<ViewKey>
+              aria-label="分桶视图"
               value={view}
               onChange={(v) => setView(v)}
               options={['完整分桶', '层×变体汇总']}
@@ -279,7 +300,8 @@ function Ready(props: ReadyProps) {
               <>
                 <Space size={8}>
                   <Typography.Text type="secondary">排序</Typography.Text>
-                  <Segmented<SortKey> aria-label="分桶排序"
+                  <Segmented<SortKey>
+                    aria-label="分桶排序"
                     value={sortKey}
                     onChange={(v) => setSortKey(v)}
                     options={
@@ -288,7 +310,12 @@ function Ready(props: ReadyProps) {
                   />
                 </Space>
                 <Space size={8}>
-                  <Switch aria-label="仅显著" disabled={!hasSig} checked={onlySig} onChange={setOnlySig} />
+                  <Switch
+                    aria-label="仅显著"
+                    disabled={!hasSig}
+                    checked={onlySig}
+                    onChange={setOnlySig}
+                  />
                   <Typography.Text type="secondary">仅显著</Typography.Text>
                 </Space>
               </>

@@ -241,3 +241,22 @@ test('跨页脚本加载期间不能误改上一个列表的同名筛选条件',
   await expect(entry).toBeFocused();
   await expect(page.getByLabel('查找记录')).toHaveValue('示例');
 });
+
+test('撤下审核入口后旧书签不查询队列且不恢复旧写', async ({ page }) => {
+  await fixture(page);
+  const calls: string[] = [];
+  page.on('request', (req) => {
+    if (
+      req.url().includes('/api/advertiser/') &&
+      (req.method() !== 'GET' || req.url().includes('/review-queue'))
+    )
+      calls.push(req.method());
+  });
+  await page.goto('/ad-reviews?owner=1');
+  await expect(page.getByText(/页面不存在|功能未开放/).first()).toBeVisible();
+  await page.goto('/advertiser/ad/' + id);
+  await expect(page.getByRole('button', { name: '审核通过' })).toBeDisabled();
+  await page.goBack();
+  await expect(page.getByText(/页面不存在|功能未开放/).first()).toBeVisible();
+  expect(calls).toEqual([]);
+});

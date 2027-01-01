@@ -55,6 +55,8 @@ public class QueryUnderstandingServiceImpl implements QueryUnderstandingService 
     private static final Logger log = LoggerFactory.getLogger(QueryUnderstandingServiceImpl.class);
 
     // #3:意图识别/genre 词典的 item 读经此 seam(db 直读 item / replica 读 item_local)
+    @org.springframework.beans.factory.annotation.Value("${recsys.operations.enabled:false}")
+    boolean evidenceEnabled;
     private final ItemCatalogReader itemCatalog;
     private final ObjectProvider<EmbeddingClient> embeddingProvider;
     private final ObjectProvider<LlmClient> llmProvider;
@@ -101,8 +103,12 @@ public class QueryUnderstandingServiceImpl implements QueryUnderstandingService 
         List<CategoryScore> intents = (llm != null && !llm.intents.isEmpty())
                 ? llm.intents                       // LLM 意图优先(已对齐 genre 词表)
                 : classifyIntent(terms);            // 兜底:genre 命中 + 标题投票
-        float[] embedding = preview ? null : embed(effective);
+        var client = preview || !props.isEmbeddingEnabled() ? null : embeddingProvider.getIfAvailable();
+        long started = System.nanoTime();
+        float[] embedding = client == null ? null : embed(effective,client);
+        Long micros = client == null ? null : (System.nanoTime()-started)/1000;
         List<String> rewrites = rewrite(effective, terms);
+        int lexical = rewrites.size();
         if (llm != null) {
             for (String exp : llm.expansions) {
                 if (rewrites.size() >= 1 + props.getLlm().getMaxExpansions() + props.getSynonyms().size()) {
@@ -114,7 +120,15 @@ public class QueryUnderstandingServiceImpl implements QueryUnderstandingService 
                 }
             }
         }
-        return new StructuredQuery(raw, effective, terms, intents, rewrites, embedding);
+        if (!evidenceEnabled || preview)
+            return new StructuredQuery(raw,effective,terms,intents,rewrites,embedding);
+        List<String> sources=new ArrayList<>();
+        for(int i=0;i<rewrites.size();i++)
+            sources.add(i==0 ? (effective.equals(normalized)?"normalized":"correction") : i<lexical?"synonym":"llm");
+        String state=preview?"preview":!props.isEmbeddingEnabled()?"disabled":client==null?"missing":
+                embedding==null?"unavailable":"ok";
+        return new StructuredQuery(raw, effective, terms, intents, rewrites, embedding,
+                new StructuredQuery.Evidence(sources,micros,state));
     }
 
     // ---- 1. 归一化(与离线 IdfJob 共用 QueryTokens,保证在线/离线分词一致)----
@@ -202,14 +216,7 @@ public class QueryUnderstandingServiceImpl implements QueryUnderstandingService 
     }
 
     // ---- 4. 向量化(可选,优雅降级)----
-    private float[] embed(String normalized) {
-        if (!props.isEmbeddingEnabled()) {
-            return null;
-        }
-        EmbeddingClient client = embeddingProvider.getIfAvailable();
-        if (client == null) {
-            return null;
-        }
+    private float[] embed(String normalized, EmbeddingClient client) {
         try {
             float[] v = client.embedText(normalized);
             return (v == null || v.length == 0) ? null : v;

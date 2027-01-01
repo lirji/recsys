@@ -46,7 +46,7 @@ spring:
         - id: rec-engine
           uri: lb://recsys-rec-engine
           predicates:
-            - Path=/api/recommend/**,/api/search/**,/api/search-ads/**,/api/feed/**,/api/query/**,/api/user/**,/api/ad/**,/api/experiment/**,/api/sandbox/**,/api/debug/decisions,/api/debug/preview,/api/console/readiness,/api/me/**,/api/delivery/v1/**
+            - Path=/api/recommend/**,/api/search/**,/api/search-ads/**,/api/feed/**,/api/query/**,/api/user/**,/api/ad/**,/api/experiment/**,/api/sandbox/**,/api/debug/decisions,/api/debug/preview,/api/console/readiness,/api/console/operations/**,/api/me/**,/api/delivery/v1/**
         # 行为上报 → behavior
         # 有号批次单独限制等待时间。超时结果未知，只允许客户端按原号重查。
         - id: behavior-v2-batch

@@ -33,10 +33,16 @@ class BusinessPostgresTest {
     static BusinessController controller;
     static BusinessQuery query;
 
+    private static com.zaxxer.hikari.HikariDataSource source;
+
     @BeforeAll
     static void schema() {
-        var source =
-                new DriverManagerDataSource(PG.getJdbcUrl(), PG.getUsername(), PG.getPassword());
+        // 浏览器夹具与事务测试共用临时库，保留并发连接，避免每条查询重新握手。
+        source = new com.zaxxer.hikari.HikariDataSource();
+        source.setDataSource(
+                new DriverManagerDataSource(PG.getJdbcUrl(), PG.getUsername(), PG.getPassword()));
+        source.setMaximumPoolSize(4);
+        source.setMinimumIdle(1);
         new ResourceDatabasePopulator(
                         new ClassPathResource("business-seed.sql"),
                         new ClassPathResource("db/business/V001__business.sql"),
@@ -59,7 +65,11 @@ class BusinessPostgresTest {
 
     @AfterAll
     static void close() {
-        if (context != null) context.close();
+        try {
+            if (context != null) context.close();
+        } finally {
+            if (source != null) source.close();
+        }
     }
 
     @Test

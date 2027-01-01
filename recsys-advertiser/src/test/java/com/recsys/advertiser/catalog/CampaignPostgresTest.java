@@ -50,6 +50,7 @@ class CampaignPostgresTest {
             shards[i]=db;
             createBusinessTables(db);
             if(i==0) {
+                db.execute(resource("/db/ad-report/V001__isolated_daily.sql"));
                 db.execute("CREATE TABLE item(item_id bigint PRIMARY KEY)");
                 db.execute("CREATE TABLE item_embedding(item_id bigint PRIMARY KEY,embedding text,model text)");
             }
@@ -67,6 +68,23 @@ class CampaignPostgresTest {
         routing=YamlShardingSphereDataSourceFactory.createDataSource(Map.of("ds_0",a,"ds_1",b),
                 bytes(yaml.substring(yaml.indexOf("\nrules:")+1).replace("$${CATALOG_WRITER_ID::0}","16")));
         sessions=new SqlSessionTemplate(SpringSqlSessions.create(routing,"classpath*:mapper/advertiser/primary/*.xml"));
+    }
+
+    @Test void isolatedDailyReportRejectsRevokedDownload() throws Exception {
+        var date=java.time.LocalDate.of(2026,12,31);
+        for(long owner:List.of(2L,3L))shards[0].update("INSERT INTO isolated_ad_day VALUES(?, 'D1', ?, ?, 200,'CNY',4,1,1,?,7)",scope,owner,date,owner==2?123:-90);
+        var access=org.mockito.Mockito.mock(com.recsys.advertiser.pilot.PilotAccess.class);
+        org.mockito.Mockito.when(access.require(2,"finance_read",false)).thenReturn("reader");
+        var controller=new com.recsys.advertiser.pilot.DailyReportController(access,
+                sessions.getMapper(com.recsys.advertiser.persistence.mapper.primary.AdvertiserMapper.class),scope,"D1","reader");
+        var params=new org.springframework.util.LinkedMultiValueMap<String,String>();
+        var rows=controller.read(2,date,date,200L,"D1",params).getBody().rows();
+        assertEquals(1,rows.size());
+        assertEquals("123",rows.getFirst().postedFen());
+        assertEquals("7",rows.getFirst().pendingFen());
+        assertTrue(controller.read(2,date.minusDays(1),date.minusDays(1),null,null,params).getBody().rows().isEmpty());
+        org.mockito.Mockito.when(access.require(2,"finance_read",false)).thenReturn("other");
+        assertThrows(com.recsys.platform.web.PublicHttpException.class,()->controller.read(2,date,date,200L,"D1",params));
     }
 
     @AfterAll static void close() throws Exception {if(routing instanceof AutoCloseable c)c.close();}
@@ -112,6 +130,20 @@ class CampaignPostgresTest {
         submit(id,state(11,Action.ACTIVATE,1));
         submit(id,group());
         submit(id,new Request(Action.ACTIVATE,Kind.GROUP,21,11L,1,2L,null,null));
+    }
+
+    @Test void absentGroupLimitInheritsParentWhileUnboundAdsStayOut() {
+        submit(3,plan(11,"Asia/Shanghai"));
+        submit(3,state(11,Action.ACTIVATE,1));
+        submit(3,new Request(Action.CREATE,Kind.GROUP,21,11L,0,2L,null,
+                new Change("继承组",null,null,null,null,null,null,Charge.CPC,0,24)));
+        submit(3,new Request(Action.ACTIVATE,Kind.GROUP,21,11L,1,2L,null,null));
+        submit(3,bind(201,3));
+        var book=service.effective(3,5);
+        var selected=book.effective(201,Charge.CPC,null,1000,5).orElseThrow();
+        assertEquals(20000000L,selected.campaignLimit());
+        assertEquals(selected.campaignLimit(),selected.groupLimit());
+        assertTrue(book.effective(202,Charge.CPC,null,1000,5).isEmpty());
     }
 
     @Test void ownershipVersionsParentPauseAndOnlyOneBinding() {

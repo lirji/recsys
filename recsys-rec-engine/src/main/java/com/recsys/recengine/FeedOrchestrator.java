@@ -42,6 +42,8 @@ public class FeedOrchestrator {
 
     private final RecommendOrchestrator recommendOrchestrator;
     private final SearchAdsOrchestrator searchAdsOrchestrator;
+    @org.springframework.beans.factory.annotation.Value("${recsys.operations.enabled:false}")
+    private boolean operations;
     private final AdMixer adMixer;
     private final FrequencyCapService frequencyCap;
     private final AdProperties adProps;
@@ -116,7 +118,13 @@ public class FeedOrchestrator {
                 entries.stream().filter(FeedEntry::ad).map(FeedEntry::position).toList());
         log.debug("混排信息流 user={} q=[{}] 自然={} 广告={} 展示广告={}",
                 userId, query, organic.items().size(), ads.size(), shownAdIds.size());
-        return new BlendedFeedResponse(userId, query, requestId, entries, organic.traceId());
+        if (!operations) return new BlendedFeedResponse(userId, query, requestId, entries, organic.traceId());
+        var titles = new java.util.LinkedHashMap<String,String>();
+        for (var ad:ads) if (shownAdIds.contains(ad.adId()) && ad.title()!=null)
+            titles.put(Long.toString(ad.adId()),ad.title());
+        var mix = new BlendedFeedResponse.Mix(!adEnabled?"disabled":adResult.raw()==null?"unavailable":"ok",
+                adResult.raw(),adResult.raw()==null?null:ads.size(),titles);
+        return new BlendedFeedResponse(userId,query,requestId,entries,organic.traceId(),mix);
     }
 
     /** 取竞得广告 + 频控过滤,内部 fail-soft(异常退空广告),供并行任务调用。 */
@@ -125,7 +133,7 @@ public class FeedOrchestrator {
             SearchAdsResponse adsResp =
                     searchAdsOrchestrator.candidates(userId, query, adProps.getAdLoad().getMaxAds(), scene);
             List<SponsoredAd> filtered = frequencyCap.filter(userId, adsResp.ads());   // 频控过滤
-            return new AdResult(adsResp.requestId(), filtered);
+            return new AdResult(adsResp.requestId(), filtered,adsResp.ads().size());
         } catch (Exception e) {
             log.debug("混排取广告失败,退纯自然流 user={}: {}", userId, e.getMessage());
             return AdResult.EMPTY;
@@ -133,7 +141,7 @@ public class FeedOrchestrator {
     }
 
     /** 并行广告任务的结果:请求 ID + 频控后广告。 */
-    private record AdResult(String requestId, List<SponsoredAd> ads) {
-        static final AdResult EMPTY = new AdResult(null, List.of());
+    private record AdResult(String requestId, List<SponsoredAd> ads,Integer raw) {
+        static final AdResult EMPTY = new AdResult(null, List.of(),null);
     }
 }

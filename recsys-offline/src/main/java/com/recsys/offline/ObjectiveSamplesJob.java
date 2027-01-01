@@ -31,12 +31,21 @@ public final class ObjectiveSamplesJob implements OfflineJob {
                        boolean favoriteMeasured,Long favoriteAt) {}
     record Retention(String user,long origin,boolean measured,Long returnedAt) {}
     record Targets(int schema,String observations,String scope,String dataset,String features,String source,
-                   String approval,long trainUntil,long calibrateUntil,long watermark,boolean holesClosed,
-                   List<Observation> labels,List<Retention> retention) {}
+                   String approval,long trainUntil,Long fitUntil,long calibrateUntil,long watermark,boolean holesClosed,
+                   List<Observation> labels,List<Retention> retention) {
+        Targets(int schema,String observations,String scope,String dataset,String features,String source,
+                String approval,long trainUntil,long calibrateUntil,long watermark,boolean holesClosed,
+                List<Observation> labels,List<Retention> retention) {
+            this(schema,observations,scope,dataset,features,source,approval,trainUntil,null,calibrateUntil,
+                    watermark,holesClosed,labels,retention);
+        }
+    }
     record Row(String split,List<Double> dense,String length, int click,Integer play,Double watched,
                Integer completed,Integer favorite) {}
+    record Windows(List<Long> boundaries,long horizon,List<Integer> skipped) {}
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
     record Samples(int schema,String scope,String dataset,String source,String features,String observations,String targets,
-                   List<String> order,List<Row> rows,int embargoed,int retained,int retentionUsers,int uniqueUsers) {}
+                   List<String> order,List<Row> rows,int embargoed,int retained,int retentionUsers,int uniqueUsers,Windows windows) {}
 
     /** 使用独立入口，旧 click/like 样本、模型和目录不变。 */
     @Override public String name() { return NAME; }
@@ -57,7 +66,13 @@ public final class ObjectiveSamplesJob implements OfflineJob {
         try(var s=Files.newInputStream(file,LinkOption.NOFOLLOW_LINKS)) {
             byte[] bytes=s.readNBytes(LIMIT+1);
             require(bytes.length<=LIMIT && digest.equals(ExperimentReportBinding.digest(bytes)));
-            var targets=JSON.readValue(bytes,Targets.class);
+            var tree=JSON.readValue(bytes,com.fasterxml.jackson.databind.node.ObjectNode.class);
+            // 保持 v1 侧表严格解析，只有 v2 能指定内部拟合边界。
+            if(tree.path("schema").asInt()==1) {
+                require(!tree.has("fitUntil"));
+                tree.putNull("fitUntil");
+            }
+            var targets=JSON.treeToValue(tree,Targets.class);
             samples=build(frozen,targets,digest,JobArguments.longInteger(args,"cutoff",0));
         } catch(IOException|IllegalArgumentException|ArithmeticException|NullPointerException ex) {
             // 解析异常可能包含样本片段，失败不回显。
@@ -73,7 +88,8 @@ public final class ObjectiveSamplesJob implements OfflineJob {
     /** 训练、校准、留出分区严格按可见时间切分，标签窗口跨界的行丢弃并单列。 */
     static Samples build(FrozenFeedback f,Targets t,String digest,long cutoff) {
         var plan=f.plan();
-        require(t!=null && t.schema==1 && f.hash().equals(t.observations) && plan.scope().equals(t.scope)
+        require(t!=null && (t.schema==1 && t.fitUntil==null || t.schema==2 && t.fitUntil!=null
+                && t.trainUntil<t.fitUntil && t.fitUntil<t.calibrateUntil) && f.hash().equals(t.observations) && plan.scope().equals(t.scope)
                 && plan.source().equals(t.source) && token(t.features) && token(t.approval) && t.holesClosed
                 && t.trainUntil>plan.start() && t.trainUntil<t.calibrateUntil && t.calibrateUntil<plan.end()
                 && t.watermark>=plan.end()+plan.horizon() && t.watermark<=Math.multiplyExact(cutoff,1000L)
@@ -89,12 +105,16 @@ public final class ObjectiveSamplesJob implements OfflineJob {
         var eventOwners=new HashMap<String,String>();
         List<Row> output=new ArrayList<>();
         int skipped=0;
+        var omitted=new Integer[]{0,0,0};
+        boolean four=t.schema==2;
         for(var row:rows) {
             var e=row.fact();
             origins.merge(e.user(),e.at(),Math::min);
             long end=e.at()+plan.horizon();
-            String split=e.at()<t.trainUntil?"train":e.at()<t.calibrateUntil?"calibrate":"test";
-            boolean embargoed=e.at()<t.trainUntil && end>t.trainUntil || e.at()<t.calibrateUntil && end>t.calibrateUntil;
+            String split=e.at()<t.trainUntil?"train":e.at()>=t.calibrateUntil?"test":
+                    !four?"calibrate":e.at()<t.fitUntil?"calibration_fit":"calibration_select";
+            boolean embargoed=e.at()<t.trainUntil && end>t.trainUntil
+                    || four && e.at()<t.fitUntil && end>t.fitUntil || e.at()<t.calibrateUntil && end>t.calibrateUntil;
             Observation label=labels.remove(e.id());
             Integer play=null, favorite=null, completed=null;
             Double watched=null;
@@ -122,7 +142,12 @@ public final class ObjectiveSamplesJob implements OfflineJob {
                     }
                 }
             }
-            if(embargoed) { skipped++;continue; }
+            if(embargoed) {
+                // 每行按起始窗口计一次，即使长归因窗越过多个边界。
+                omitted[split.equals("train")?0:split.equals("calibration_fit")?1:2]++;
+                skipped++;
+                continue;
+            }
             output.add(new Row(split,row.dense(),length,row.firstClick()==null?0:1,play,watched,completed,favorite));
         }
         require(labels.isEmpty() && !output.isEmpty());
@@ -137,8 +162,10 @@ public final class ObjectiveSamplesJob implements OfflineJob {
             total++;
             if(r.returnedAt!=null) retained++;
         }
-        return new Samples(1,t.scope,t.dataset,t.source,t.features,t.observations,digest,FeatureAssembler.FEATURE_ORDER,
-                List.copyOf(output),skipped,retained,total,origins.size());
+        return new Samples(t.schema,t.scope,t.dataset,t.source,t.features,t.observations,digest,FeatureAssembler.FEATURE_ORDER,
+                List.copyOf(output),skipped,retained,total,origins.size(),
+                four?new Windows(List.of(plan.start(),t.trainUntil,t.fitUntil,t.calibrateUntil,plan.end()),
+                        plan.horizon(),List.of(omitted)):null);
     }
 
     /** 重投、拖动和多设备重叠只算区间并集，长内容不会按秒数压倒短内容。 */

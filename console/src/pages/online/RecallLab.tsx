@@ -83,6 +83,7 @@ function LegacyRecallLab() {
   const meta = useItemMeta(items.map((it) => it.itemId));
 
   const liveChannels = stats.filter((s) => (s.rawCount ?? 0) > 0).length;
+  // 只描述最终列表上的标签，不能推算原始交集。
   const multiHit = items.filter((it) => new Set(it.recallFrom).size >= 2).length;
   const rawTotal = stats.reduce((s, c) => s + (c.rawCount ?? 0), 0);
 
@@ -144,6 +145,7 @@ function LegacyRecallLab() {
         </Space>
       </Card>
       <DebugSnapshot applied={applied} dirty={dirty} />
+      <p>仅列本次召回贡献。缺少同批原始集合，不能计算交集或独有数。</p>
       <ItemMetaNotice meta={meta} />
 
       {query.isError ? (
@@ -194,7 +196,7 @@ function LegacyRecallLab() {
             </Col>
             <Col xs={12} sm={12} lg={6}>
               <StatCard
-                title="多路协同命中"
+                title="最终条目含多路标签"
                 value={multiHit}
                 icon={<NodeIndexOutlined />}
                 accent={ACCENTS.gsp}

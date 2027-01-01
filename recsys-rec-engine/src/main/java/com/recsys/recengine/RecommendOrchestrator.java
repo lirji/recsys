@@ -65,6 +65,8 @@ public class RecommendOrchestrator {
     private static final Logger log = LoggerFactory.getLogger(RecommendOrchestrator.class);
 
     private final RecallService recallService;
+    @org.springframework.beans.factory.annotation.Value("${recsys.operations.enabled:false}")
+    private boolean operations;
     private final RankRouter rankRouter;
     private final PreRankService preRankService;
     private final ContentGateway contentGateway;
@@ -385,6 +387,7 @@ public class RecommendOrchestrator {
             var profile = live ? recentVectors.resolve(req.userId()) : null;
             boolean cold = profile == null && coldStartDetector.isCold(req.userId());
             ExperimentDecision decision = frozen.assign(req.userId(), req.scene());
+            String assigned = decision.bucketTag();
             // 策略对比台:强制覆盖本次的 rank/rerank/召回路,绕过分桶(applyTo 保留各层其它参数)。
             if (override != null) {
                 override.applyTo(decision);
@@ -497,7 +500,7 @@ public class RecommendOrchestrator {
             List<RankedItem> ranked;
             if (preview) {
                 ranked = rankRouter.preview(req.userId(), candidateIds, req.scene(), decision.rankStrategy()).items();
-            } else if (capture || measured || personal != null) {
+            } else if (capture || measured || personal != null || explain && operations) {
                 scoring = rankRouter.rankWithEvidence(req.userId(), candidateIds, req.scene(), decision.rankStrategy());
                 ranked = scoring.items();
             } else {
@@ -617,6 +620,13 @@ public class RecommendOrchestrator {
                             recalled.size(), recallScore.size(), preRankIn, candidateIds.size(),
                             ranked.size(), fused.size(), items.size())
                     : null;
+            if (operations && explainObj!=null && scoring!=null) {
+                var execution = new RecommendExplain.Execution(cacheVersion,assigned,bucketTag,scoring.requested(),
+                        scoring.served(),scoring.reason(),scoring.artifact(),rerankStrategy,
+                        queryTerms.stream().map(TermWeight::term).toList());
+                explainObj = new RecommendExplain(explainObj.stages(),explainObj.channelRecall(),
+                        explainObj.channelContribution(),explainObj.scores(),execution);
+            }
             RecommendResponse resp = new RecommendResponse(req.userId(), req.scene(), items, traceId, explainObj);
 
             // 只有普通交付才写入曝光与结果缓存，可靠交付开关也不能改变试跑语义。

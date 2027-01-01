@@ -39,13 +39,23 @@ public class SandboxDeliveryGrpcService extends SandboxDeliveryServiceGrpc.Sandb
     @org.springframework.beans.factory.annotation.Autowired
     private org.springframework.beans.factory.ObjectProvider<com.recsys.ad.billing.FeedCandidateService> feedCandidates;
 
+    @Value("${recsys.ad.feed-candidates.enabled:false}")
+    private boolean boundedCandidates;
+
     /** 与已有方法使用相同可信 engine 身份校验；owner 缺能力时必须传播失败。 */
     @Override
     public void feedCandidates(CandidateQuery request, StreamObserver<CandidateReply> observer) {
         respond(observer, () -> {
             var owner=feedCandidates==null?null:feedCandidates.getIfAvailable();
             if(owner==null) throw GrpcErrors.exception(Status.Code.UNAVAILABLE, ErrorCode.RPC_DELIVERY_FEED_DISABLED);
-            return CandidateReply.newBuilder().addAllCandidates(owner.candidates(DeliveryProtoMapper.fromProto(request))
+            var query=DeliveryProtoMapper.fromProto(request);
+            var deadline=io.grpc.Context.current().getDeadline();
+            if(boundedCandidates && (deadline==null || deadline.isExpired()))
+                throw GrpcErrors.exception(Status.Code.DEADLINE_EXCEEDED,ErrorCode.RPC_DELIVERY_RESULT_UNKNOWN);
+            // 只将传输剩余时长转为本机预算，准备写按原 RPC 处理，不在此重试。
+            var list=boundedCandidates?owner.candidates(query,com.recsys.ad.AdDeadline.remaining(
+                    deadline.timeRemaining(java.util.concurrent.TimeUnit.NANOSECONDS))):owner.candidates(query);
+            return CandidateReply.newBuilder().addAllCandidates(list
                     .stream().map(DeliveryProtoMapper::toProto).toList()).build();
         });
     }

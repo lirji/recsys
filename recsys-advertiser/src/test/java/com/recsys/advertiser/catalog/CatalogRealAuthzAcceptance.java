@@ -108,7 +108,19 @@ public final class CatalogRealAuthzAcceptance {
             assertThat(app.call(runtime,"PUT","/api/advertiser/ad/102","{\"title\":\"不允许view代edit\"}","reviewer","ADVERTISER",UUID.randomUUID()).statusCode()).isEqualTo(403);
             assertThat(app.call(runtime,"PUT","/api/advertiser/1","{\"name\":\"不允许edit代manage\"}","editor","ADVERTISER",UUID.randomUUID()).statusCode()).isEqualTo(403);
             assertThat(app.call(runtime,"PUT","/api/advertiser/ad/102","{\"title\":\"不能仅靠ADMIN\"}","stranger","ADMIN",UUID.randomUUID()).statusCode()).isEqualTo(403);
-            assertThat(app.call(runtime,"POST","/api/advertiser/ad/102/review?decision=approve",null,"reviewer","ADVERTISER",UUID.randomUUID()).statusCode()).isEqualTo(200);
+            assertThat(app.call(runtime,"POST","/api/advertiser/ad/102/submit-review",null,"owner","ADVERTISER",UUID.randomUUID()).statusCode()).isEqualTo(200);
+            String queue="/api/advertiser/review-queue?owner=1&ad=102";
+            assertThat(app.call(runtime,"GET",queue,null,"owner","ADVERTISER",null).statusCode()).isEqualTo(403);
+            assertThat(app.call(runtime,"GET",queue.replace("owner=1","owner=2"),null,"reviewer","ADVERTISER",null).statusCode()).isEqualTo(403);
+            var pending=app.call(runtime,"GET",queue,null,"reviewer","ADVERTISER",null);
+            assertThat(pending.statusCode()).isEqualTo(200);
+            assertThat(JSON.readTree(pending.body()).at("/items/0/version").asText()).isEqualTo("3");
+            var reviewId=UUID.randomUUID();
+            var reviewPath="/api/advertiser/ad/102/review?expectedVersion=3&decision=approve";
+            assertThat(app.call(runtime,"POST",reviewPath,null,"reviewer","ADVERTISER",reviewId).statusCode()).isEqualTo(200);
+            assertThat(app.call(runtime,"GET","/api/advertiser/1/catalog-commands/"+reviewId,null,"reviewer","ADVERTISER",null).statusCode()).isEqualTo(200);
+            var approved=app.call(runtime,"GET",queue,null,"reviewer","ADVERTISER",null);
+            assertThat(JSON.readTree(approved.body()).at("/items/0/history/0/decision").asText()).isEqualTo("approve");
             assertThat(app.call(runtime,"PUT","/api/advertiser/1","{\"name\":\"真实manage\",\"dailyBudget\":20}","owner","ADVERTISER",UUID.randomUUID()).statusCode()).isEqualTo(200);
             }
             // 确认 SDK、双库和开户权限均可读取，避免把冷启动的 503 当成丢回执。
@@ -159,11 +171,13 @@ public final class CatalogRealAuthzAcceptance {
         var resources=new java.util.LinkedHashMap<>(Map.of("observation","traces","metric","recommendation-p95","report","ab-report-day.csv",
                 "trace_resource","engine/r1","incident","service:gateway","experiment","current","experience","build.1",
                 "pipeline","RELEASE_AUDIT","ad_operations","7","registry","models"));
+        resources.put("console_operation","strategies/home");
         resources.put("console_user","7");
         resources.put("console_business","items");
         for (var entry:resources.entrySet()) {
             String type=entry.getKey(), id=ResourceAccess.objectId("test",entry.getValue());
             var permissions=switch(type) {
+                case "console_operation" -> List.of("view","publish");
                 case "console_business" -> List.of("view","manage");
                 case "console_user" -> List.of("view","diagnose","override","deliver","auction","edit_interests","report");
                 case "incident" -> List.of("view","logs","log_trace","claim","transfer","resolve");

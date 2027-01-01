@@ -57,6 +57,13 @@ def require(ok, detail):
         raise ValueError(detail)
 
 
+def private_shards(port):
+    """分片数据源只读取完整 URL，不从普通的 PG_PORT 推断端口。"""
+    require(type(port) is int and 1024 < port <= 65535 and port != 5432, '拒绝默认或非法 PG 端口')
+    prefix = f'jdbc:postgresql://{HOST}:{port}/'
+    return dict(PG_JDBC_URL=prefix+'rehearsal_ds0', PG_DS1_JDBC_URL=prefix+'rehearsal_ds1')
+
+
 def run(*cmd):
     return subprocess.check_output(cmd, timeout=150).decode().strip()
 
@@ -188,11 +195,16 @@ class Lab:
                         '--pwfile='+str(password)], env=base, check=True)
         password.unlink()
         self.ports['db'] = free_port()
+        shards = private_shards(self.ports['db'])
         self.pg = dict(base, PGHOST=HOST, PGPORT=str(self.ports['db']), PGUSER='postgres',
                        PGPASSWORD=secret, PGDATABASE='postgres')
         db = self.launch('db', ['postgres', '-D', data, '-h', HOST, '-p', self.pg['PGPORT'],
                                 '-c', 'unix_socket_directories=', '-c', 'max_parallel_maintenance_workers=0'], base)
         wait(lambda: db.poll() is None and subprocess.run(['pg_isready'], env=self.pg).returncode == 0)
+        self.verify_local_db()
+        # 不涉及广告的预演使用空物理库，意外访问业务表时必须失败。
+        for name in ('rehearsal_ds0', 'rehearsal_ds1'):
+            self.sql('CREATE DATABASE '+name)
         subprocess.run(['pg_restore', '--exit-on-error', '-d', 'postgres', self.root/'derived.dump'],
                        env=self.pg, check=True, timeout=180)
         self.ports['cache'] = free_port()
@@ -227,7 +239,7 @@ class Lab:
         password = self.work/'reader'
         password.write_text(reader)
         password.chmod(0o400)
-        self.common_db = dict(PG_HOST=HOST, PG_PORT=self.pg['PGPORT'], PG_DB='postgres', PG_USER='engine',
+        self.common_db = dict(**shards, PG_HOST=HOST, PG_PORT=self.pg['PGPORT'], PG_DB='postgres', PG_USER='engine',
                               PG_PASSWORD=writer, REDIS_HOST=HOST, REDIS_PORT=self.ports['cache'],
                               SPRING_DATA_REDIS_PASSWORD=self.rc['REDISCLI_AUTH'],
                               DERIVED_PG_DB='postgres', DERIVED_PG_USER='reader', DERIVED_PG_PASSWORD_FILE=password)
@@ -245,6 +257,14 @@ class Lab:
         rows = self.redis('ZREVRANGE', self.hot, '0', '-1', 'WITHSCORES').splitlines()
         return [[int(i), float(v)] for i, v in zip(rows[::2], rows[1::2], strict=True)] == self.m['reference']['leaderboard']
 
+    def verify_local_db(self):
+        db = self.nodes['db']
+        folder = self.work/'pg'
+        lines = (folder/'postmaster.pid').read_text().splitlines()
+        require(db.poll() is None and len(lines) >= 4 and int(lines[0]) == db.pid
+                and Path(lines[1]).resolve() == folder.resolve() and int(lines[3]) == self.ports['db']
+                and self.pg['PGHOST'] == HOST and self.pg['PGPORT'] == lines[3], '预演 PG 实例归属漂移')
+
     def app(self, name, env, gateway=False):
         module = 'recsys-gateway' if gateway else 'recsys-rec-engine'
         jar, = (ROOT/module/'target').glob(module+'-*.jar')
@@ -261,6 +281,12 @@ class Lab:
                      'org.springframework.boot.loader.launch.PropertiesLauncher']
         properties = dict(self.common, **env, PATH=os.environ['PATH'], HOME=home, SERVER_ADDRESS=HOST,
                           SERVER_PORT=self.ports[name], SPRING_SECURITY_USER_PASSWORD=secrets.token_hex(25))
+        if not gateway:
+            self.verify_local_db()
+            for key in private_shards(self.ports['db']):
+                require(properties.get(key) == self.common_db[key] and
+                        properties[key].startswith(f"jdbc:postgresql://{HOST}:{self.ports['db']}/"),
+                        '私有分片地址漂移')
         return self.launch(name, args, {key: str(val) for key, val in properties.items()})
 
     def gateway(self):

@@ -18,6 +18,74 @@ class ScenariosTest(unittest.TestCase):
         self.plan = s.frozen(b, b.scenario_plan(['14'], 'all', self.root.name, 'b'*40))
         self.resources = dict(blocked='IDENTITY_INPUTS_MISSING')
 
+    @patch.object(b, 'cases_at', return_value=b.CASES)
+    def test_all_mappings_reject_missing_inputs_and_incomplete_evidence(self, _):
+        selection = b.scenario_plan(sorted(b.CASES), 'all', self.root.name, 'b'*40)
+        plan = s.frozen(b, selection)
+        self.assertEqual((21, 74), (len(b.CASES), len(plan['jobs'])))
+        s.execute(b, self.root, plan, self.resources)
+        summary = s.summarize(b, self.root, plan)
+        self.assertEqual(74, summary['totals']['BLOCKED'])
+        prior = set()
+        for key in s.ordered(plan):
+            item, case = key.split('/')
+            with self.subTest(scenario=key):
+                with self.assertRaises(ValueError):
+                    b.scenario_plan([item], case + '/unknown', self.root.name, 'b'*40)
+                spec = plan['jobs'][key]
+                reason = summary['attempts'][key]['reason']
+                self.assertIsNotNone(spec)
+                self.assertIn(spec['driver'], s.ADAPTERS)
+                self.assertTrue(set(spec['requires']) <= prior)
+                self.assertEqual('MISSING_DEPENDENCY' if spec['requires'] else self.resources['blocked'], reason)
+                prior.add(key)
+                # 即使提供了貌似成功的输出，也不能缺少准备记录及真实故障阶段。
+                with self.assertRaises(ValueError):
+                    s.observed(spec, [dict(stage='observed', data={'success': True})])
+                if spec['fault']:
+                    rows = [dict(stage=x, data=dict(target='one', fault=spec['fault'],
+                                                     effective=False, healthy=True))
+                            for x in ('ready', 'fault', 'observed', 'disabled', 'recovered')]
+                    with self.assertRaises(ValueError):
+                        s.observed(spec, rows)
+
+    def test_preflight_freezes_one_separate_personal_run(self):
+        data = self.root.parent
+        folder = data/'isolated'
+        folder.mkdir()
+        resources = dict(runId=self.root.name)
+        s.bind_personal_source(b, data, resources)
+        self.assertNotIn('personalSource', resources)
+        path = folder/'experiment-input.json'
+        pin = dict(runId=str(uuid.uuid4()), summary='d'*64)
+        for bad in [dict(pin, runId=self.root.name), dict(pin, summary='d'), [pin], dict(pin, extra=1)]:
+            path.write_text(json.dumps(bad))
+            with self.assertRaises(ValueError):
+                s.bind_personal_source(b, data, resources.copy())
+        path.write_text(json.dumps(pin))
+        s.bind_personal_source(b, data, resources)
+        self.assertEqual(pin, resources['personalSource'])
+
+    def test_failure_diagnostics_do_not_include_credentials(self):
+        try:
+            s.require(False, 'private-login-material')
+        except ValueError as err:
+            evidence = s.failure_location(err)
+        self.assertEqual('ValueError', evidence['error'])
+        self.assertEqual('require', evidence['locations'][-1]['function'])
+        self.assertNotIn('private-login-material', json.dumps(evidence))
+        self.assertNotIn(str(Path.home()), json.dumps(evidence))
+
+    def test_capacity_requires_verified_functional_checks(self):
+        spec = dict(driver='check_isolated_feed_load', requires=['08/cold'])
+        result = dict(status='MEASURED', reason='FUNCTIONAL_CHECKS_PASS')
+        prior = {'08/cold': result}
+        self.assertIsNone(s.prerequisite(spec, {}, prior))
+        self.assertEqual('MISSING_DEPENDENCY', s.prerequisite(dict(spec, driver='batch2_cvr'), {}, prior))
+        for key, value in [('status', 'FAIL'), ('reason', 'LATENCY_ONLY')]:
+            changed = {'08/cold': dict(result, **{key: value})}
+            self.assertEqual('MISSING_DEPENDENCY', s.prerequisite(spec, {}, changed))
+
     def test_all_and_missing_prerequisite(self):
         with patch.object(b, 'cases_at', return_value=b.CASES):
             s.execute(b, self.root, self.plan, self.resources)

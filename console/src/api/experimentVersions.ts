@@ -29,6 +29,15 @@ export type Snapshot = {
 };
 export type Version = { version: string; snapshot: Snapshot };
 export type CurrentVersion = Version & {
+  guard?: {
+    approval: string;
+    target: string;
+    mature: string;
+    minimum: string;
+    expiresAt: string;
+    breached: boolean;
+    passed: boolean;
+  };
   allowedActions: ExperimentAction[];
   versions: { version: string; effectiveAt: number }[];
 };
@@ -90,6 +99,18 @@ export function parseVersions(value: unknown): CurrentVersion {
   return {
     version: identifier(row.version),
     snapshot: parseSnapshot(row.snapshot),
+    guard:
+      row.guard == null
+        ? undefined
+        : ((g) => ({
+            approval: identifier(g.approval),
+            target: text(g.target, 64),
+            mature: text(g.mature, 20),
+            minimum: text(g.minimum, 20),
+            expiresAt: text(g.expiresAt, 64),
+            breached: bool(g.breached),
+            passed: bool(g.passed),
+          }))(object(row.guard)),
     allowedActions: distinct(
       array(row.allowedActions, actions.length).map((action) => oneOf(action, actions)),
       (a) => a,

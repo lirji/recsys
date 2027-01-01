@@ -25,7 +25,11 @@ public class SandboxPreparationService {
 
     /** 只读候选及签名证明，不创建报价、占用、曝光或旧事件。 */
     public List<Candidate> candidates(Query query) {
-        var expiry = repository.now().plusSeconds(300);
+        return candidates(query,repository.now());
+    }
+    /** 专用读通道仍取同一 owner 的数据库时刻，不能由请求指定。 */
+    List<Candidate> candidates(Query query, java.time.Instant now) {
+        var expiry = now.plusSeconds(300);
         return pipeline.sandboxCandidates(query.userId(), query.query(), query.slots(), query.scene(), query.reserve()).stream()
                 .map(q -> {
                     UUID id = UUID.randomUUID();

@@ -151,7 +151,7 @@ class LocalRankAdmissionIT {
     private void verifyMembers() throws Exception {
         var ds = new DriverManagerDataSource(PG.getJdbcUrl(), PG.getUsername(), PG.getPassword());
         var db = new JdbcTemplate(ds);
-        for (String file : List.of("V001__experiment_version.sql", "V002__rank_admission.sql")) {
+        for (String file : List.of("V001__experiment_version.sql", "V002__rank_admission.sql","V003__guard.sql")) {
             db.execute(new ClassPathResource("db/experiment-version/" + file).getContentAsString(StandardCharsets.UTF_8));
         }
         db.update("insert into experiment_membership values('local48',gen_random_uuid(),array['a','b'],1,9999999999999,60000)");
@@ -167,10 +167,18 @@ class LocalRankAdmissionIT {
             assertThat(db.update("update experiment_head set writable=true where scope='local48'")).isOne();
             assertThatThrownBy(() -> first.submit(enable(initial))).isInstanceOf(PublicHttpException.class)
                     .hasMessageContaining("409");
+            first.guards=true;
+            var target=first.loaded().payload().change(VersionPayload.Intent.read(enable(initial)));
+            var digest=VersionPayload.digest(target.frozen());
+            db.update("insert into experiment_guard values('local48',?,?,'lab',99,100,false,now()+interval '5 minutes')",initial,digest);
             member("b", false).run(b -> {
                 assertThat(b).hasNotFailed();
                 assertThat(b.getBean(RankAdmission.class).status()).isEqualTo("READY");
                 assertThat(b.getBean(OnnxRankService.class)).isNotSameAs(a.getBean(OnnxRankService.class));
+                assertThatThrownBy(() -> first.submit(enable(initial))).isInstanceOf(PublicHttpException.class);
+                db.update("update experiment_guard set mature=100,breached=true");
+                assertThatThrownBy(() -> first.submit(enable(initial))).isInstanceOf(PublicHttpException.class);
+                db.update("update experiment_guard set breached=false");
                 var current = first.submit(enable(initial));
                 first.refresh();
                 var second = b.getBean(ExperimentAuthority.class);

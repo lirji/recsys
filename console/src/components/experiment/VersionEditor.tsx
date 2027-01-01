@@ -1,3 +1,4 @@
+import Readiness from '../jobs/Readiness';
 import { useRef, useState } from 'react';
 import { Alert, Button, Card, InputNumber, Modal, Select, Space, Spin, Switch } from 'antd';
 import { useQuery } from '@tanstack/react-query';
@@ -222,6 +223,30 @@ function Workspace({ identity }: { identity: ExposureIdentity }) {
       {issue && !restricted && <Alert type="warning" showIcon message={issue} />}
       {data && plan && (
         <>
+          {features.operations && (
+            <Card title="放量保护" size="small">
+              {data.guard ? (
+                <>
+                  <p>
+                    审批 {data.guard.approval} · 成熟 {data.guard.mature} / 最低{' '}
+                    {data.guard.minimum} ·{' '}
+                    {data.guard.breached
+                      ? '触发停止'
+                      : data.guard.passed
+                        ? '通过，提交时核验目标'
+                        : '未通过'}
+                  </p>
+                  <p style={{ overflowWrap: 'anywhere' }}>
+                    批准目标 {data.guard.target} · 有效期至 {data.guard.expiresAt}
+                  </p>
+                </>
+              ) : (
+                <p>缺少审批与护栏证明，不可向实验臂放量。</p>
+              )}
+              <p>影响当前配置集内符合分桶条件的请求。发布后需核对实例和实际采用。</p>
+              {features.readiness && <Readiness />}
+            </Card>
+          )}
           {recent?.state === 'COMPLETED' && recent.version !== data.version && (
             <Alert
               type="warning"
@@ -284,6 +309,19 @@ function Workspace({ identity }: { identity: ExposureIdentity }) {
                     {Object.entries(layer.variants).map(([variant, value]) => {
                       const key = name + '/' + variant;
                       const actual = field(key, value) as number | null;
+                      const weights = Object.entries(layer.variants).map(([id, w]) =>
+                        field(name + '/' + id, w),
+                      );
+                      const total = weights.reduce<number>((sum, v) => sum + Number(v), 0);
+                      const base = Object.keys(layer.variants)[0] === variant;
+                      const share =
+                        !field('', data.snapshot.enabled) ||
+                        !field(name, layer.enabled) ||
+                        total === 0
+                          ? base
+                            ? '100'
+                            : '0'
+                          : ((100 * Number(actual)) / total).toFixed(1);
                       return (
                         <label key={key} className="catalog-links exp-variant">
                           {variant}
@@ -296,6 +334,9 @@ function Workspace({ identity }: { identity: ExposureIdentity }) {
                             onChange={(v) => change(key, v)}
                             status={value !== actual ? 'warning' : undefined}
                           />
+                          {features.operations && (
+                            <span>预计 {weights.includes(null) ? '未知' : share + '%'}</span>
+                          )}
                         </label>
                       );
                     })}

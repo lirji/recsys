@@ -1,3 +1,4 @@
+import './shell.css';
 import { features, isolatedRecall, isolatedRank } from '../config/features';
 import { showApiError } from '../api/errors';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
@@ -9,7 +10,6 @@ import {
   Dropdown,
   Drawer,
   Grid,
-  InputNumber,
   Layout,
   Menu,
   Select,
@@ -51,46 +51,15 @@ import { DEMO_USERS, getCurrentUser, type Role } from '../api/auth';
 import { NAV_DESTINATIONS, showsDebugContext } from '../api/nav';
 import { canAccess } from '../api/access';
 import { DEMO_USER_META, ROLE_META } from '../auth/roleMeta';
-import CommandPalette from './CommandPalette';
-import { openCommandPalette } from '../hooks/useCommandPalette';
-import { BRAND, SURFACE, LAYOUT, rgba } from '../theme/tokens';
+import { lazy, Suspense } from 'react';
+import { openCommandPalette, useCommandPalette } from '../hooks/useCommandPalette';
+import { BRAND, SURFACE, LAYOUT } from '../theme/tokens';
+
+// 仅调试栏和开户弹窗需要数字控件，避免登录及只读列表加载其依赖。
+const InputNumber = lazy(() => import('antd/es/input-number'));
 
 const { Header, Sider, Content } = Layout;
 const { useBreakpoint } = Grid;
-
-// 外壳作用域样式(.shell-*):侧边栏渐变字 brand + 顶栏吸顶阴影。AppLayout 单实例,故内联 <style> 只注入一次。
-const SHELL_CSS = `
-.shell-brand{padding:16px 20px 14px;display:flex;align-items:center;gap:10px;border-bottom:1px solid #f0f0f0;}
-.shell-logo-badge{
-  width:28px;height:28px;border-radius:9px;flex:0 0 auto;
-  display:inline-flex;align-items:center;justify-content:center;font-size:15px;
-  background:linear-gradient(135deg, ${rgba(BRAND, 0.16)}, rgba(6,182,212,0.16));
-  border:1px solid ${rgba(BRAND, 0.28)};
-}
-.shell-logo{
-  font-size:17px;font-weight:800;letter-spacing:.3px;
-  background:linear-gradient(120deg, ${BRAND}, #6366f1, #06b6d4);
-  -webkit-background-clip:text;background-clip:text;
-  -webkit-text-fill-color:transparent;color:transparent;
-}
-.shell-brand--collapsed{justify-content:center;padding-inline:0;}
-.shell-header{
-  position:sticky;top:0;z-index:10;
-  box-shadow:0 1px 8px -3px rgba(20,40,90,0.14);
-}
-.shell-fold{
-  font-size:17px;color:#5b6b86;
-}
-.shell-fold:hover{color:${BRAND};}
-/* 选中项左侧强调条,给菜单更多色彩识别度 */
-.shell-sider .ant-menu-item{position:relative;}
-.shell-sider .ant-menu-item-selected::before{
-  content:'';position:absolute;left:0;top:6px;bottom:6px;width:3px;
-  border-radius:0 3px 3px 0;background:${BRAND};
-}
-/* 收起成图标栏时:隐藏分组标题,让它是干净的图标轨 */
-.shell-sider .ant-menu-inline-collapsed .ant-menu-item-group-title{display:none;}
-`;
 
 // 按角色重划的 5 大域导航:在线链路 / 实验与增长 / 广告平台 / 数据与模型 / 平台运维。
 // 目的地清单从 api/nav.ts 的 NAV_DESTINATIONS 派生 —— 与命令面板(⌘K)「同源」,只在此处补图标(视觉)。
@@ -100,6 +69,9 @@ const NAV_ICON: Record<string, ReactNode> = {
   '/me/feed': <HeartOutlined />,
   '/me/search': <SearchOutlined />,
   '/me/preferences': <ControlOutlined />,
+  '/strategies': <ControlOutlined />,
+  '/search-ops': <SearchOutlined />,
+  '/recommendation-quality': <BarChartOutlined />,
   '/dashboard': <DashboardOutlined />,
   '/items': <ControlOutlined />,
   '/users': <UserOutlined />,
@@ -121,6 +93,7 @@ const NAV_ICON: Record<string, ReactNode> = {
   '/experiment': <ExperimentOutlined />,
   '/bucket-board': <BarChartOutlined />,
   '/user-interests': <HeartOutlined />,
+  '/ad-reviews': <ShopOutlined />,
   '/advertiser': <ShopOutlined />,
   '/reports': <BarChartOutlined />,
 };
@@ -148,12 +121,14 @@ const GROUP_ICON: Record<(typeof GROUP_ORDER)[number], ReactNode> = {
   平台运维: <CloudServerOutlined />,
 };
 
-function buildMenuItems(roles: Role[]) {
+function buildMenuItems(roles: Role[], review: boolean) {
   return GROUP_ORDER.map((g) => ({
     key: `grp-${g}`,
     label: g,
     icon: GROUP_ICON[g],
-    children: NAV_DESTINATIONS.filter((d) => d.group === g && canAccess(d, roles)).map((d) => ({
+    children: NAV_DESTINATIONS.filter(
+      (d) => d.group === g && canAccess(d, roles) && (d.path !== '/ad-reviews' || review),
+    ).map((d) => ({
       key: d.path,
       icon: NAV_ICON[d.path],
       label: d.label,
@@ -383,13 +358,44 @@ function IdentitySwitcher() {
   );
 }
 
+// 保留全局快捷键监听，只有打开时加载命令面板和授权目的地。
+const CommandPalette = lazy(() => import('./CommandPalette'));
 export default function AppLayout({ children }: { children: React.ReactNode }) {
   const location = useLocation();
   const navigate = useNavigate();
   const { user } = useAuth();
   const { userId, scene, setUserId, setScene } = useGlobalUser();
   const screens = useBreakpoint();
-  const menuItems = useMemo(() => buildMenuItems(user?.roles ?? []), [user?.roles]);
+  const palette = useCommandPalette();
+  const reviewer =
+    features.adReviews && user?.roles.some((r) => r === 'ADMIN' || r === 'ADVERTISER')
+      ? user.username
+      : undefined;
+  const [authorized, setAuthorized] = useState<string>();
+  useEffect(() => {
+    setAuthorized(undefined);
+    if (!reviewer) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    let timer: number;
+    async function refresh() {
+      try {
+        const { getAdvertiserPermissions } = await import('../api/advertiser');
+        const permissions = await getAdvertiserPermissions(undefined, signal);
+        if (!signal.aborted) setAuthorized(permissions.reviewAds ? reviewer : undefined);
+      } catch {
+        if (!signal.aborted) setAuthorized(undefined);
+      }
+      if (!signal.aborted) timer = window.setTimeout(refresh, 30000);
+    }
+    void refresh();
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [reviewer]);
+  const review = !!reviewer && authorized === reviewer;
+  const menuItems = useMemo(() => buildMenuItems(user?.roles ?? [], review), [user?.roles, review]);
   // 侧边栏收起状态,持久化到 localStorage,刷新后保持。
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem('sider-collapsed') === '1');
   const mobile = !screens.lg;
@@ -463,14 +469,16 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     <div className="shell-context">
       <label>
         调试用户
-        <InputNumber
-          aria-label="调试用户"
-          min={1}
-          max={Number.MAX_SAFE_INTEGER}
-          precision={0}
-          value={userId}
-          onChange={(v) => v && setUserId(v)}
-        />
+        <Suspense fallback={null}>
+          <InputNumber
+            aria-label="调试用户"
+            min={1}
+            max={Number.MAX_SAFE_INTEGER}
+            precision={0}
+            value={userId}
+            onChange={(v) => typeof v === 'number' && v && setUserId(v)}
+          />
+        </Suspense>
       </label>
       {showScene && (
         <label>
@@ -492,7 +500,6 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       <a href="#main-content" className="skip-link">
         跳到主内容
       </a>
-      <style>{SHELL_CSS}</style>
       {mobile ? (
         <Drawer
           placement="left"
@@ -563,7 +570,11 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         </Content>
       </Layout>
       {/* 命令面板全局挂载一次(⌘K / 顶栏按钮触发),Modal 走 portal,置于外壳内即可。 */}
-      <CommandPalette />
+      {palette.open && (
+        <Suspense fallback={null}>
+          <CommandPalette review={review} {...palette} />
+        </Suspense>
+      )}
     </Layout>
   );
 }

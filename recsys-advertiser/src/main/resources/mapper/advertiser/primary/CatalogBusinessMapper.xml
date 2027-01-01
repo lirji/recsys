@@ -35,6 +35,32 @@
     WHERE shard_id=#{shard} AND ad_id=#{ad} AND reserved_version=#{version} AND last_materialized_version&lt;#{version}</update>
   <insert id="insertRoot">INSERT INTO advertiser(advertiser_id,name,daily_budget,status) VALUES(#{root.advertiserId},#{root.name},#{root.dailyBudget},#{root.status})</insert>
   <update id="updateRoot">UPDATE advertiser SET name=#{root.name},daily_budget=#{root.dailyBudget},status=#{root.status} WHERE advertiser_id=#{root.advertiserId}</update>
+  <select id="reviews" resultType="com.recsys.advertiser.persistence.mapper.primary.CatalogBusinessMapper$Review">
+    SELECT a.advertiser_id,a.ad_id,a.title,a.review_status AS status,a.review_reason AS reason,g.last_materialized_version AS version,g.updated_at AS changed_at
+    FROM ad a JOIN catalog_aggregate g ON g.ad_id=a.ad_id AND g.advertiser_id=a.advertiser_id
+    WHERE g.shard_id=#{shard} AND a.advertiser_id IN
+      <foreach collection="owners" item="owner" open="(" separator="," close=")">#{owner}</foreach>
+      AND g.deleted=false AND g.reserved_version=g.last_materialized_version AND a.ad_id &gt; #{after}
+      <if test="status!=null">AND a.review_status=#{status}</if>
+      <if test="ad!=null">AND a.ad_id=#{ad}</if>
+      <if test="from!=null">AND g.updated_at &gt;= #{from}</if>
+      <if test="to!=null">AND g.updated_at &lt; #{to}</if>
+    ORDER BY a.ad_id LIMIT 11
+  </select>
+  <select id="decisions" resultType="com.recsys.advertiser.persistence.mapper.primary.CatalogBusinessMapper$Decision">
+    SELECT s.aggregate_version AS version,c.updated_at AS at_time,c.request_bytes AS payload
+    FROM catalog_step s JOIN catalog_command c ON s.source_id=c.source_id AND s.command_id=c.command_id
+      AND s.advertiser_id=c.advertiser_id
+    WHERE s.shard_id=#{shard} AND c.shard_id=#{shard} AND s.source_id=#{source}
+      AND s.advertiser_id=#{owner} AND s.ad_id=#{ad} AND s.aggregate_version &lt;= #{version}
+      AND s.step_id='FINAL' AND s.state='APPLIED' AND c.kind='AD_REVIEW' AND c.state='COMPLETED'
+    ORDER BY s.aggregate_version DESC LIMIT 5
+  </select>
+  <update id="applyReview">
+    UPDATE ad SET review_status=#{ad.reviewStatus},review_reason=#{ad.reviewReason}
+    WHERE advertiser_id=#{ad.advertiserId} AND ad_id=#{ad.adId} AND review_status='pending_review'
+      AND #{lockedVersion}=#{expected}
+  </update>
   <update id="updateAd">UPDATE ad SET item_id=#{ad.itemId},title=#{ad.title},landing_url=#{ad.landingUrl},quality_score=#{ad.qualityScore},status=#{ad.status},
     review_status=#{ad.reviewStatus},review_reason=#{ad.reviewReason},optimization_type=#{ad.optimizationType},target_cpa=#{ad.targetCpa},audience_id=#{ad.audienceId}
     WHERE advertiser_id=#{ad.advertiserId} AND ad_id=#{ad.adId}</update>

@@ -71,7 +71,7 @@ public final class CatalogCommandService {
             if(observed!=null && observed.completed())return observed;
             boolean invalid=error instanceof ResponseStatusException h && h.getStatusCode().value()==400
                     || error instanceof CatalogException c && (c.failure()==Failure.NOT_FOUND || c.failure()==Failure.FANOUT_NOT_AVAILABLE
-                    || Kind.ROOT_STATUS.name().equals(claim.kind()) && c.failure()==Failure.CONFLICT);
+                    || (Kind.ROOT_STATUS.name().equals(claim.kind()) || Kind.AD_REVIEW.name().equals(claim.kind())) && c.failure()==Failure.CONFLICT);
             if(invalid && PHASE_PREPARE.equals(claim.phase()) && key.scopeKind()==ScopeKind.ADVERTISER && !steps.ownerApplied(claim)) {
                 commands.rejectUnstarted(claim,error instanceof CatalogException c?c.failure():Failure.INVALID_INPUT);throw error;
             }

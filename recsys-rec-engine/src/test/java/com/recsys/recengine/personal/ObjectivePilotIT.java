@@ -95,7 +95,15 @@ class ObjectivePilotIT {
         assertThrows(IllegalArgumentException.class,()->new ObjectivePilot(scope,dir,pin,version,true,redis,registry));
         try(var pilot=new ObjectivePilot(scope,dir,pin,version,false,redis,registry);
             var missing=new ObjectivePilot(scope,dir,"0".repeat(64),version,false,redis,registry)) {
+            try(var stale=new ObjectivePilot(scope,dir,pin,scope+":"+UUID.randomUUID(),false,redis,registry)) {
+                assertEquals("NOT_READY",stale.target(p,null,1).evaluate(rows,items,Set.of()).outcome());
+            }
             var target=pilot.target(p,null,1);
+            var broken=new ObjectivePilot.Target(pin,target.policy(),r->Map.of(1L,
+                    new MultiObjectivePolicy.Heads(.5,.5,Double.NaN,.5,.5)),Map.of(),registry);
+            var invalidPage=broken.evaluate(rows,items,Set.of());
+            assertEquals("FAILED",invalidPage.outcome());
+            assertTrue(invalidPage.scores().isEmpty());
             checkPipeline(target,missing.target(p,null,1),rows,items,registry);
             var decision=target.evaluate(rows,items,Set.of(1L));
             assertTrue(decision.applied());assertEquals(6,decision.scores().size());

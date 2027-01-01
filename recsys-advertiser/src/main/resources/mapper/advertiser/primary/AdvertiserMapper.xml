@@ -164,4 +164,11 @@
     <select id="reportStats" resultMap="reportStats">
         SELECT ad_id,SUM(CASE WHEN event_type='IMPRESSION' THEN 1 ELSE 0 END) AS impr,SUM(CASE WHEN event_type='CLICK' THEN 1 ELSE 0 END) AS clk,SUM(CASE WHEN event_type='CONVERSION' THEN 1 ELSE 0 END) AS conv,COALESCE(SUM(CASE WHEN event_type='CLICK' THEN charged_price ELSE 0 END),0) AS spend FROM ad_event WHERE ad_id = ANY(#{ids,typeHandler=com.recsys.persistence.typehandler.LongArrayTypeHandler}) GROUP BY ad_id
     </select>
+    <select id="daily" resultType="com.recsys.advertiser.persistence.mapper.primary.AdvertiserMapper$Day">
+        SELECT business_day AS day,ad_id AS ad,impressions,clicks,conversions,posted_fen AS posted,pending_fen AS pending
+        FROM isolated_ad_day WHERE scope=#{scope} AND batch=#{batch} AND advertiser_id=#{owner} AND currency='CNY'
+        AND business_day BETWEEN #{start} AND #{end}
+        <if test="ad!=null">AND ad_id=#{ad}</if>
+        ORDER BY business_day DESC,ad_id LIMIT 1001
+    </select>
 </mapper>

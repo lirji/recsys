@@ -236,6 +236,9 @@ test('开户先验证严格准入，丢失回执只读原号且不换成广告�
 
 test('广告服务端筛选和分页保持精确归属，删除末条回到前批且能查删除命令', async ({ page }) => {
   await permissions(page);
+  await page.route('**/api/advertiser/review-queue?ad=9', (r) =>
+    r.fulfill({ json: { items: [], nextCursor: null } }),
+  );
   const cursors: (string | null)[] = [];
   let deleted = false;
   let command = '';

@@ -5,6 +5,8 @@ export function consoleFeatures(keys = '', build = '', rate = '') {
   const sampleRate = /^(0(\.\d+)?|1(\.0+)?)$/.test(rate) ? Number(rate) : 0;
   const buildId = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,47}$/.test(build) ? build : '';
   return {
+    operations: has('operations'),
+    operationWrites: has('operations') && has('operation-writes'),
     business: has('business'),
     businessWrites: has('business') && has('business-writes'),
     businessPreview: has('business') && has('business-preview'),
@@ -41,6 +43,8 @@ export function consoleFeatures(keys = '', build = '', rate = '') {
     financeWrites: has('pilot-finance') && has('pilot-finance-writes'),
     catalogCommands: has('catalog-commands'),
     catalogWrites: has('catalog-commands') && has('catalog-writes'),
+    adReviews: has('ad-reviews'),
+    dailyReports: has('daily-reports') && has('pilot-finance'),
     catalogPages: has('catalog-pages'),
     experimentHistory: has('experiment-history'),
     experimentVersions: has('experiment-versions'),

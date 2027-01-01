@@ -116,3 +116,11 @@ definition console_business {
     permission view = grant_view
     permission manage = grant_manage
 }
+
+// C 的规则与策略按域和场景授权，读取并不自动授予发布。
+definition console_operation {
+    relation grant_view: user
+    relation grant_publish: user
+    permission view = grant_view
+    permission publish = grant_publish
+}

@@ -44,7 +44,12 @@ class Ops1IncidentProbe {
 
     /** 不修改时钟或生产采集周期，保留真正的同分钟重试与跨分钟持续信号。 */
     private static void nextMinute() throws InterruptedException {
-        Thread.sleep(60_050 - System.currentTimeMillis() % 60_000);
+        // sleep 按经过时间等待，墙钟校正可能令醒来时仍是上一分钟。以真实墙钟再次确认。
+        long target = (System.currentTimeMillis() / 60_000 + 1) * 60_000 + 500;
+        long remaining;
+        while ((remaining = target - System.currentTimeMillis()) > 0) {
+            Thread.sleep(remaining);
+        }
     }
 
     private static ResourceAccess duty(String name) {
@@ -176,6 +181,7 @@ class Ops1IncidentProbe {
             collector.sample();
             Files.delete(marker);
             var reopened = mapper.active("ops1",KEY);
+            assertThat(reopened).as("新分钟故障必须重新开单").isNotNull();
             assertThat(reopened.incidentId()).isNotEqualTo(opened.incidentId());
             nextMinute();
             collector.sample();

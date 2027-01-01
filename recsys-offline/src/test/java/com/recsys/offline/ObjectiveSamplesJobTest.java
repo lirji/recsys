@@ -16,13 +16,15 @@ class ObjectiveSamplesJobTest {
     final long day=86_400_000L;
 
     private Targets targets(String pin,List<Observation> observations,long watermark,long split) {
-        return new Targets(1,pin,"scope",DATA,"release-1","SANDBOX","approved",T+split,T+70,watermark,
+        return new Targets(1,pin,"scope",DATA,"release-1","SANDBOX","approved",T+split,null,T+70,watermark,
                 true,observations,List.of(new Retention("u0",T,true,T+7*day),new Retention("u1",T+1,true,null)));
     }
     private DefaultApplicationArguments prepare(List<Observation> observations,long watermark,long split) throws Exception {
         Path input=dir.resolve("snapshot.json"),side=dir.resolve("side.json");
         String pin=write(input,sample("scope",DATA,"SANDBOX",T,120,4));
-        byte[] data=JSON.writeValueAsBytes(targets(pin,observations,watermark,split));
+        var target=JSON.valueToTree(targets(pin,observations,watermark,split));
+        ((com.fasterxml.jackson.databind.node.ObjectNode)target).remove("fitUntil");
+        byte[] data=JSON.writeValueAsBytes(target);
         Files.write(side,data);
         return new DefaultApplicationArguments("--observations="+input,"--observations-sha256="+pin,
                 "--targets="+side,"--targets-sha256="+ExperimentReportBinding.digest(data),
@@ -32,6 +34,34 @@ class ObjectiveSamplesJobTest {
         String raw=Files.readString(dir.resolve("out.json"));
         for(var v:List.of("e0","u0","item","qualified","event-1")) assertFalse(raw.contains("\""+v+"\""));
         return JSON.readValue(raw,Samples.class);
+    }
+
+    @Test void fourWindowsFollowVisibleTimeAndCountCrossings() throws Exception {
+        var snapshot=JSON.valueToTree(sample("scope",DATA,"SANDBOX",T,120,7));
+        int[] times={0,1,20,21,40,41,60};
+        for(var v:snapshot.get("visible")) {
+            var fact=(com.fasterxml.jackson.databind.node.ObjectNode)v.get("fact");
+            fact.put("at",T+times[Integer.parseInt(fact.path("id").asText().substring(1))]);
+        }
+        var input=dir.resolve("snapshot.json");
+        var bytes=JSON.writeValueAsBytes(snapshot);
+        Files.write(input,bytes);
+        String pin=ExperimentReportBinding.digest(bytes);
+        var args=new DefaultApplicationArguments("--observations="+input,"--observations-sha256="+pin,"--cutoff=1000000");
+        var frozen=FrozenFeedback.read(args,null);
+        for(long boundary:List.of(T+20,T+40,T+60)) {
+            var targets=new Targets(2,pin,"scope",DATA,"release-1","SANDBOX","approved",T+20,boundary,T+60,
+                    T+8*day,true,List.of(),List.of());
+            if(boundary!=T+40) {
+                assertThrows(PublicErrorException.class,()->ObjectiveSamplesJob.build(frozen,targets,DATA,1000000));
+                continue;
+            }
+            var rows=ObjectiveSamplesJob.build(frozen,targets,DATA,1000000);
+            assertEquals(List.of("train","calibration_fit","calibration_select","test"),
+                    rows.rows().stream().map(Row::split).toList());
+            assertEquals(List.of(1,1,1),rows.windows().skipped());
+            assertEquals(3,rows.embargoed());
+        }
     }
 
     @Test void replaySeekMaturityAndConditionalMasking() throws Exception {

@@ -35,7 +35,7 @@ public final class ObjectivePilot implements AutoCloseable {
                           @Value("${recsys.feature.release:}") String release,
                           @Value("${recsys.personal.verified:false}") boolean verified,
                           StringRedisTemplate redis,MeterRegistry metrics) {
-        if(verified || !pin.matches("[0-9a-f]{64}") || !scope.equals(FeatureRelease.parse(release).scope())) {
+        if(verified || !pin.matches("[0-9a-f]{64}")) {
             throw new IllegalArgumentException("多目标试点来源或版本不符");
         }
         this.scope=scope;
@@ -43,7 +43,10 @@ public final class ObjectivePilot implements AutoCloseable {
         this.metrics=metrics;
         ObjectiveModel loaded=null;
         try {
-            String meta=redis.opsForValue().get(FeatureRelease.parse(release).manifest());
+            // 特征代无效或错域时禁用整个组，不在构造阶段阻断原融合。
+            var generation=FeatureRelease.parse(release);
+            if(!scope.equals(generation.scope())) throw new IllegalArgumentException("特征版本不符");
+            String meta=redis.opsForValue().get(generation.manifest());
             if(FeatureRelease.validManifest(meta)) {
                 loaded=ObjectiveModel.open(Path.of(dir),pin,scope,release,meta.split("[|]")[1]);
             }

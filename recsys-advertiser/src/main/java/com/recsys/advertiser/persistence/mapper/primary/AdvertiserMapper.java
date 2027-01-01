@@ -115,5 +115,8 @@ public interface AdvertiserMapper {
     /** 报表组装所需广告标题，不暴露额外广告字段。 */
     record AdTitle(long adId, String title) { }
     /** 原事件聚合计数；费用只计CLICK。 */
+    record Day(java.time.LocalDate day,long ad,long impressions,long clicks,long conversions,long posted,long pending) {}
+    java.util.List<Day> daily(@Param("scope") String scope,@Param("batch") String batch,@Param("owner") long owner,
+            @Param("start") java.time.LocalDate start,@Param("end") java.time.LocalDate end,@Param("ad") Long ad);
     record ReportStats(long adId, long impressions, long clicks, long conversions, double spend) { }
 }

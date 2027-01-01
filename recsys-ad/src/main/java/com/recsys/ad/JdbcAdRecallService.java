@@ -45,6 +45,8 @@ public class JdbcAdRecallService implements AdRecallService {
 
     private static final Logger log = LoggerFactory.getLogger(JdbcAdRecallService.class);
 
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private AdRecallLanes bounded;
     private final AdRepository repo;
     private final StringRedisTemplate redis;
     private final AdProperties props;
@@ -68,6 +70,20 @@ public class JdbcAdRecallService implements AdRecallService {
     @Override
     public List<AdCandidate> recall(AdRecallContext ctx) {
         StructuredQuery q = ctx.query();
+        if(AdDeadline.current()!=null && bounded!=null) {
+            var work=new java.util.EnumMap<AdRecallLanes.Route,Supplier<List<AdCandidate>>>(AdRecallLanes.Route.class);
+            var config=props.getRecall();
+            if(q!=null && (ctx.isEnabled(AdChannel.KW_EXACT)||ctx.isEnabled(AdChannel.KW_BROAD)))
+                work.put(AdRecallLanes.Route.KEYWORD,()->keywordPath(ctx,q));
+            if(q!=null && q.hasEmbedding() && ctx.isEnabled(AdChannel.SEMANTIC_AD))
+                work.put(AdRecallLanes.Route.SEMANTIC,()->bounded.reads.nearest(
+                        new com.pgvector.PGvector(q.embedding()),config.getSemantic(),AdChannel.SEMANTIC_AD));
+            if(ctx.userId()>0 && ctx.isEnabled(AdChannel.U2A))
+                work.put(AdRecallLanes.Route.PERSONAL,()->bounded.reads.personal(ctx.userId(),config.getU2a()));
+            if(ctx.isEnabled(AdChannel.HOT_AD))
+                work.put(AdRecallLanes.Route.HOT,()->bounded.reads.hot(config.getHot()));
+            return bounded.collect(ctx.userId(),work);
+        }
 
         // 四路并行发起(各自内部判 enable,不启用则返回空);随后按固定顺序 keyword→semantic→u2a→hot
         // 合并——mergeKeep 冲突解析只看 channel 优先级/取 max,与合并顺序无关;LinkedHashMap 插入顺序也
@@ -166,6 +182,11 @@ public class JdbcAdRecallService implements AdRecallService {
         if (!fromRedis.isEmpty()) {
             return fromRedis;
         }
+        if(AdDeadline.current()!=null && bounded!=null) {
+            // Redis 返回时可能已经过期，不能再启动 PG 兜底。
+            AdDeadline.current().check();
+            return bounded.reads.words(keywords,exactTerms,limit);
+        }
         return repo.kwByDb(keywords, exactTerms, limit);
     }
 
@@ -173,6 +194,9 @@ public class JdbcAdRecallService implements AdRecallService {
         try {
             List<AdCandidate> out = new ArrayList<>();
             for (String kw : keywords) {
+                var deadline=AdDeadline.current();
+                if(deadline!=null && bounded!=null && deadline.remainingNanos()<=TimeUnit.MILLISECONDS.toNanos(bounded.reads.redisMs))
+                    return List.of();
                 AdChannel ch = exactTerms.contains(kw) ? AdChannel.KW_EXACT : AdChannel.KW_BROAD;
                 Set<ZSetOperations.TypedTuple<String>> hits =
                         redis.opsForZSet().reverseRangeWithScores(RedisKeys.bidwordInv(kw), 0, limit - 1);
@@ -198,7 +222,7 @@ public class JdbcAdRecallService implements AdRecallService {
     }
 
     /** 合并:保留优先级更高的主路(priority 小者),召回分取最大。 */
-    private static void mergeKeep(Map<Long, AdCandidate> merged, AdCandidate c) {
+    static void mergeKeep(Map<Long, AdCandidate> merged, AdCandidate c) {
         merged.merge(c.adId(), c, (old, cur) -> {
             AdChannel ch = old.channel().priority() <= cur.channel().priority()
                     ? old.channel() : cur.channel();

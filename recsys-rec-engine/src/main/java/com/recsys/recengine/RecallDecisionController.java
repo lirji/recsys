@@ -50,7 +50,9 @@ public class RecallDecisionController {
         if(subject<=0 || limit<=0 || limit>100) throw new IllegalArgumentException("隔离召回配置错误");
     }
 
-    record Side(String status,List<String> items) {}
+    record Side(String status,List<String> items,Integer raw,Long micros) {
+        Side(String status,List<String> items) {this(status,items,null,null);}
+    }
     record Batch(UUID batch,UUID generation,int seeds,Side i2i,Side swing) {}
 
     /** 同一测试主体只读一次种子；客户端不能选择用户、场景、特征代或路由。 */
@@ -82,12 +84,14 @@ public class RecallDecisionController {
     private Future<Side> submit(ChannelRecaller channel,RecallContext ctx) {
         try {
             return pool.submit(()->{
+                long started=System.nanoTime();
                 var rows=channel.recall(ctx);
                 if(rows.stream().anyMatch(r->r.itemId()<=0 || !Double.isFinite(r.recallScore())
                         || r.channel()!=channel.channel())) throw new IllegalStateException();
                 var ids=rows.stream().sorted(Comparator.comparingDouble(RecallItem::recallScore).reversed()
                         .thenComparingLong(RecallItem::itemId)).map(r->Long.toString(r.itemId())).distinct().limit(100).toList();
-                return new Side(ids.isEmpty()?"EMPTY":"OK",ids);
+                if (rows.stream().map(RecallItem::itemId).distinct().count()>100) throw new IllegalStateException();
+                return new Side(ids.isEmpty()?"EMPTY":"OK",ids,rows.size(),(System.nanoTime()-started)/1000);
             });
         } catch(RejectedExecutionException busy) {
             return CompletableFuture.completedFuture(new Side("BUSY",List.of()));

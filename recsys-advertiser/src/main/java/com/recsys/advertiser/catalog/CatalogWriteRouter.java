@@ -16,6 +16,8 @@ import static com.recsys.advertiser.catalog.CatalogProtocol.*;
 /** 四个真实Controller的可靠分支；默认无此bean时仍走原legacy服务，启用后绝不降回旧双写。 */
 public final class CatalogWriteRouter {
     public static final String COMMAND_HEADER="X-Catalog-Command-Id",OWNER_HEADER="X-Catalog-Advertiser-Id";
+    @org.springframework.beans.factory.annotation.Value("${recsys.ad.catalog.reviews-enabled:false}")
+    private boolean reviewsEnabled;
     private final UUID source;
     private final boolean admission;
     private final CatalogCommandRepository commands;
@@ -56,6 +58,12 @@ public final class CatalogWriteRouter {
             Request saved=json.decode(original.requestBytes(),Request.class);
             if(!json.tree(saved.mutation()).equals(json.tree(mutation)) || !original.actor().equals(actor))throw publicFailure(Failure.CONFLICT);
         } else {
+            if(mutation.kind()==Kind.AD_REVIEW) {
+                if(!reviewsEnabled)throw publicFailure(Failure.NOT_READY);
+                if(mutation.expectedVersion()==null || mutation.expectedVersion()<1
+                        || !Set.of("approve","reject").contains(mutation.decision())
+                        || mutation.reason()!=null && mutation.reason().length()>500)throw badInput();
+            }
             if(!admission)throw publicFailure(Failure.NOT_READY);
             if(root)CatalogBusinessPolicy.requireNewRoot(mutation.advertiser());
             if(mutation.kind()==Kind.AD_CREATE && mutation.ad()!=null && mutation.ad().bidwords()!=null
@@ -96,7 +104,10 @@ public final class CatalogWriteRouter {
         } catch(org.springframework.dao.DataAccessException dependency){throw publicFailure(Failure.RESULT_UNKNOWN);}
     }
     private void authorize(Kind kind,long owner) {
-        if(kind==Kind.AD_REVIEW)authz.requirePlatform("review");
+        if(kind==Kind.AD_REVIEW) {
+            authz.requirePlatform("review");
+            authz.requireAdvertiser("view",owner);
+        }
         else authz.requireAdvertiser(kind==Kind.ROOT_UPDATE?"manage":"edit",owner);
     }
     private long resolveAd(CatalogMutation m) {

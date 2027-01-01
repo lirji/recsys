@@ -335,3 +335,131 @@ test('按冻结快照提交，启动号等于运行号', async ({ page }) => {
   await page.getByText('确认提交').click();
   await expect(page.getByText('已排队')).toBeVisible();
 });
+
+test('隔离日账含冲正，重验导出与撤权', async ({ page }) => {
+  let denied = false;
+  await page.route('**/api' + path + '/report', (r) => r.fulfill({ json: [] }));
+  await page.route('**/api' + path + '/daily-report?*', (r) => {
+    const p = new URL(r.request().url()).searchParams;
+    if (p.has('download')) {
+      expect(p.get('download')).toBe('D1');
+      if (denied) return r.fulfill({ status: 403, json: { code: 'FORBIDDEN' } });
+    }
+    const day = p.get('end');
+    const rows = ['124', '-1'].map((postedFen, i) => ({
+      day,
+      postedFen,
+      adId: String(i + 1),
+      clicks: '1',
+      impressions: '4',
+      conversions: '0',
+      pendingFen: '7',
+    }));
+    return r.fulfill({
+      json: { owner, traffic: 'ISOLATED', currency: 'CNY', batch: 'D1', canExport: true, rows },
+    });
+  });
+  await page.goto(path + '/report?budgetDate=2026-12-31');
+  await expect(page.getByText('入账净额 123 分 · 未决 14 分')).toBeVisible();
+  await screens(page, 'd-daily');
+  await page.getByText('近 7 天').click();
+  await expect(page).toHaveURL(/start=/);
+  const download = page.waitForEvent('download');
+  await page.getByText('导出当前筛选', { exact: false }).click();
+  expect((await download).suggestedFilename()).toContain(owner);
+  denied = true;
+  await page.getByText('导出当前筛选', { exact: false }).click();
+  await expect(page.getByText('无法确认当前广告主的操作权限')).toBeVisible();
+  await expect(page.getByText('入账净额 123 分 · 未决 14 分')).toHaveCount(0);
+});
+
+test('搜索候选入口不自动请求投放或回传', async ({ page }) => {
+  await page.goto('/search-ads');
+  await expect(page.getByText('候选与投放凭证')).toBeVisible();
+  await page.getByLabel('隔离账户编号').fill(owner);
+  await expect(page.getByText(/核对.*隔离账务/)).toHaveAttribute('href', path + '/report');
+  await page.getByText('按原号回查沙箱凭证').click();
+  const key = page.getByLabel('资格号（UUID）');
+  await key.fill('123');
+  await expect(page.getByText('查询原号')).toBeDisabled();
+  const instant = '2026-12-31T11:00:00Z';
+  await page.route('**/api/sandbox/click-settlements/' + uuid, (route) => {
+    expect(route.request().method()).toBe('GET');
+    return route.fulfill({
+      json: {
+        qualificationId: uuid,
+        decision: 'HELD',
+        state: 'HELD',
+        progress: 'WAITING_FOR_CLICK',
+        budgetDate: '2026-12-31',
+        quotedAmount: '2.000000',
+        chargedAmount: null,
+        ledgerId: null,
+        version: 1,
+        visibleReceiptId: uuid.replace('8', '9'),
+        clickReceiptId: null,
+        issuedAt: instant,
+        expiresAt: '2026-12-31T12:00:00Z',
+        preparedAt: instant,
+        closedAt: null,
+        closeReason: null,
+      },
+    });
+  });
+  await key.fill(uuid);
+  await page.getByText('查询原号').click();
+  await expect(page.getByText(/报价 ¥2.000000 · 实收 未确认/)).toBeVisible();
+  await screens(page, 'd-search');
+});
+
+test('驾驶舱保持正式收入不可用，同日核对单户隔离日账', async ({ page }) => {
+  let day = '';
+  await page.route('**/api/console/access', (r) =>
+    r.fulfill({ json: { areas: ['events'], jobs: [], manage: false } }),
+  );
+  await page.route('**/api/console/analytics/overview?*', (r) => {
+    day = new URL(r.request().url()).searchParams.get('date')!;
+    return r.fulfill({
+      json: {
+        source: 'events',
+        batch: 'D1',
+        asOf: '2026-12-31',
+        coverage: '隔离',
+        items: [{ id: day, ctr: '25%', cvr: '0%' }],
+      },
+    });
+  });
+  await page.route('**/api' + path + '/report', (r) => r.fulfill({ json: [] }));
+  await page.route('**/api' + path + '/daily-report?*', (r) => {
+    const p = new URL(r.request().url()).searchParams;
+    expect(p.get('start')).toBe(day);
+    expect(p.get('end')).toBe(day);
+    return r.fulfill({
+      json: {
+        owner,
+        batch: 'D1',
+        currency: 'CNY',
+        traffic: 'ISOLATED',
+        canExport: false,
+        rows: [
+          {
+            day,
+            postedFen: '123',
+            pendingFen: '14',
+            adId: '1',
+            clicks: '1',
+            impressions: '4',
+            conversions: '0',
+          },
+        ],
+      },
+    });
+  });
+  await page.goto('/dashboard');
+  await expect(page.getByText('账本未接入')).toBeVisible();
+  await page.getByLabel('隔离账户编号').fill(owner);
+  await screens(page, 'd-dashboard');
+  await page.getByText(/核对.*隔离账务/).click();
+  await expect(page.getByText('入账净额 123 分 · 未决 14 分')).toBeVisible();
+  await expect(page.getByText(/导出当前筛选/)).toHaveCount(0);
+});

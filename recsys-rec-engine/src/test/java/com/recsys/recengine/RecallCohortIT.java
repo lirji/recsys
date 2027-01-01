@@ -76,6 +76,108 @@ class RecallCohortIT {
         }
     }
 
+    private final ObjectMapper json = new ObjectMapper();
+    private final List<Object> channels = new ArrayList<>();
+    private final Map<String, Object> evidence = new LinkedHashMap<>();
+
+    /** 召回器读库中已发布的时点事件，CSV 只用于独立核对。 */
+    private void histories(PostgreSQLContainer<?> pg, Map<Long,List<Long>> expected) throws Exception {
+        var db = new org.springframework.jdbc.core.JdbcTemplate(new org.springframework.jdbc.datasource
+                .DriverManagerDataSource(pg.getJdbcUrl(), "reader", readerSecret));
+        var found = new HashMap<Long,List<Long>>();
+        db.query("select user_id,item_id from training_v1.published_rating where dataset_id=? "
+                + "and rating>=4 and event_seconds<=? order by event_seconds,item_id",
+                (org.springframework.jdbc.core.RowCallbackHandler) rs -> {
+                    found.computeIfAbsent(rs.getLong(1), k -> new ArrayList<>()).add(rs.getLong(2));
+                }, DATA, 1537799250);
+        expected.replaceAll((id, items) -> {
+            var read = found.getOrDefault(id, List.of());
+            assertEquals(items, read);
+            return read;
+        });
+        evidence.put("movies", db.queryForObject("select count(*) from training_v1.published_movie", Integer.class));
+        evidence.put("positiveUsers",found.size());
+        evidence.put("profiles", db.queryForObject("select count(*) from training_v1.recall_graph_user", Integer.class));
+        evidence.put("missing442", db.queryForObject("select count(*) from training_v1.recall_graph_user where user_id=442", Integer.class));
+    }
+
+    /** 首次请求和恢复请求使用相同探针；同桶、OOV 和无画像单独核实。 */
+    private Map<String,Object> probe(PostgreSQLContainer<?> pg, Path dir, boolean damaged) {
+        var inputs = mock(RecallInputMapper.class);
+        when(inputs.latestPositiveEvents(eq(1L), anyInt())).thenReturn(List.of(1L));
+        var result = new LinkedHashMap<String,Object>();
+        LocalIndexesIT.app(dir,true,inputs,pg.getJdbcUrl(),"reader",readerSecret,PIN).run(ctx -> {
+            var request = new RecallContext(1,10,"feed").withBehaviorSequence(List.of(1L,155168L));
+            var tower = ctx.getBean(TwoTowerRecaller.class);
+            var mind = ctx.getBean(MultiInterestRecaller.class);
+            var graph = ctx.getBean(GraphRecaller.class);
+            var tiger = ctx.getBean(TigerRecaller.class);
+            assertEquals(!damaged,tower.isReady());
+            assertTrue(mind.isReady() && tiger.isReady());
+            var hits = tower.recall(request);
+            assertEquals(hits,tower.recall(new RecallContext(5001,10,"feed")));
+            assertTrue(mind.recall(request.withBehaviorSequence(List.of(Long.MAX_VALUE))).isEmpty());
+            assertTrue(graph.recall(new RecallContext(442,10,"feed")).isEmpty());
+            // 两种兴趣在长度边界处形成同一个后缀，较早的第 51 项必须被截去。
+            var history=new ArrayList<Long>();
+            for(int i=0;i<25;i++) history.addAll(List.of(1L,155168L));
+            var tail=mind.recall(request.withBehaviorSequence(List.copyOf(history)));
+            history.addFirst(2L);
+            assertFalse(tail.isEmpty());
+            assertEquals(tail,mind.recall(request.withBehaviorSequence(history)));
+            result.put("mindBoundary",tail.getFirst().itemId());
+            result.put("tower",hits.stream().limit(2).map(RecallItem::itemId).toList());
+            result.put("graph",graph.recall(request).stream().map(RecallItem::itemId).toList());
+            result.put("mind",mind.recall(request).stream().map(RecallItem::itemId).toList());
+            result.put("tiger",tiger.recall(request).stream().map(RecallItem::itemId).toList());
+        });
+        return result;
+    }
+
+    /** 每个故障只改本次容器或临时目录，核实失败原因，防止把连接故障当作拒载。 */
+    private void damage(PostgreSQLContainer<?> pg, Path bundle) throws Exception {
+        var copy = Files.createDirectory(logs.resolve("broken"));
+        try(var files=Files.list(bundle)) {
+            for(var file:files.toList()) Files.copy(file,copy.resolve(file.getFileName()));
+        }
+        Files.writeString(copy.resolve("user_tower.onnx"),"wrong");
+        evidence.put("damaged",probe(pg,copy,true));
+        var db = new org.springframework.jdbc.core.JdbcTemplate(new org.springframework.jdbc.datasource
+                .DriverManagerDataSource(pg.getJdbcUrl(),pg.getUsername(),pg.getPassword()));
+        var rejected = new LinkedHashMap<String,String>();
+        for(var kind:List.of("digest","marker","scope","dataset")) {
+            var pin = PIN;
+            var dir = bundle;
+            if(kind.equals("marker")) assertEquals(1,db.update("update training_v1.recall_release set published_at=null"));
+            if(kind.equals("digest")) pin="0".repeat(64);
+            if(kind.equals("scope") || kind.equals("dataset")) {
+                var changed = Files.createDirectory(logs.resolve(kind));
+                var content = Files.readString(bundle.resolve("manifest.json"))
+                        .replace(kind.equals("scope")?"local48":DATA,kind.equals("scope")?"other":"0".repeat(64));
+                Files.writeString(changed.resolve("manifest.json"),content);
+                pin = HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(content.getBytes()));
+                dir = changed;
+            }
+            LocalIndexesIT.app(dir,true,mock(RecallInputMapper.class),pg.getJdbcUrl(),"reader",readerSecret,pin).run(ctx->{
+                Throwable cause = ctx.getStartupFailure();
+                assertNotNull(cause);
+                while(cause.getCause()!=null) cause=cause.getCause();
+                rejected.put(kind,cause.getMessage());
+            });
+            if(kind.equals("marker")) assertEquals(1,db.update("update training_v1.recall_release set published_at=now()"));
+        }
+        evidence.put("rejected",rejected);
+        evidence.put("after",probe(pg,bundle,false));
+    }
+
+    private void export() throws Exception {
+        var output=System.getenv("BATCH2_CHANNELS");
+        if(output!=null) {
+            evidence.put("channels",channels);
+            Files.writeString(Path.of(output),json.writeValueAsString(evidence),java.nio.file.StandardOpenOption.CREATE_NEW);
+        }
+    }
+
     @Test void compareEveryUserAndChannel() throws Exception {
         var bundle=Path.of(System.getenv("PROBE_RECALL_DIR"));
         var rows=new ObjectMapper().readTree(Path.of(System.getenv("BATCH2_COHORT")).toFile());
@@ -93,8 +195,18 @@ class RecallCohortIT {
                 .reversed().stream().limit(call.<Integer>getArgument(1)).toList());
         var image=DockerImageName.parse("pgvector/pgvector:pg16").asCompatibleSubstituteFor("postgres");
         try(var pg=new PostgreSQLContainer<>(image)) {
+            var run = System.getenv("BATCH2_OWNER");
+            if(run!=null) pg.withLabel("recsys.batch2.rank",run);
             pg.start();
             load(pg,bundle);
+            histories(pg,histories);
+            evidence.put("before",probe(pg,bundle,false));
+            var mode = System.getenv("BATCH2_MODE");
+            if("cohort".equals(mode)) {
+                export();
+                return;
+            }
+            if("bad-bundle".equals(mode)) damage(pg,bundle);
             LocalIndexesIT.app(bundle,true,inputs,pg.getJdbcUrl(),"reader",readerSecret,PIN)
                     .withUserConfiguration(RecentPositiveItemsSource.class, BehaviorSequenceSource.class)
                     .run(ctx->{
@@ -135,6 +247,9 @@ class RecallCohortIT {
                                 execution);
                         verifyCohort(rows, histories, tower, mind, graph, tiger, service, timed);
                         timed.report();
+                        evidence.put("budget",timed.outcomes);
+                        evidence.put("complete",timed.complete);
+                        evidence.put("overBudget",timed.overBudget);
                     } finally {
                         execution.close();
                     }
@@ -142,6 +257,7 @@ class RecallCohortIT {
                     meters.close();
                 }
             });
+            export();
         }
     }
 
@@ -160,6 +276,16 @@ class RecallCohortIT {
             check(row,"mind",raw.get(mind.channel()));
             check(row,"graph",raw.get(graph.channel()));
             check(row,"tiger",raw.get(tiger.channel()));
+            var actual = new LinkedHashMap<String,Object>();
+            actual.put("user",id);
+            for(var entry:Map.of("tower",tower.channel(),"mind",mind.channel(),"graph",graph.channel(),"tiger",tiger.channel()).entrySet()) {
+                var items = raw.get(entry.getValue()).stream();
+                if(entry.getKey().equals("tiger")) items=items.sorted(Comparator.comparingDouble(RecallItem::recallScore)
+                        .reversed().thenComparingLong(RecallItem::itemId));
+                actual.put(entry.getKey(),items.limit(row.required(entry.getKey()).size())
+                        .map(i->List.of(i.itemId(),i.recallScore())).toList());
+            }
+            channels.add(actual);
             timed.compare(id, raw);
             merged += compareContributions(service, request, raw, totals);
         }
@@ -168,6 +294,7 @@ class RecallCohortIT {
         int unionSize = merged;
         totals.forEach((channel, stats) -> {
             assertTrue(stats.exclusive > 0, channel.name());
+            evidence.put(channel.name(),List.of(stats.users,stats.raw,stats.exclusive,stats.primary,unionSize));
             System.out.printf("recall %s users=%d/%d raw=%d shared=%d exclusive=%d primary=%d merged=%d%n",
                     channel, stats.users, rows.size(), stats.raw, stats.raw - stats.exclusive,
                     stats.exclusive, stats.primary, unionSize);

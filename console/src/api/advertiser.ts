@@ -1,6 +1,8 @@
+import { features } from '../config/features';
+import { resolveIdentity } from './scoped';
 import { catalogWrite } from './catalogWrites';
 import { http } from './client';
-import { ClientError } from './errors';
+import { ClientError, toApiError } from './errors';
 import { exposureRequestOptions, type ExposureIdentity } from './exposure';
 import { assertIdentity } from './scoped';
 import {
@@ -93,11 +95,30 @@ export async function listAds(advertiserId: string): Promise<AdView[]> {
     throw new ClientError('ADVERTISER_RESPONSE_INVALID');
   return rows;
 }
-export async function getAd(adId: string): Promise<AdView> {
-  const { data } = await http.get<AdWire>(`/api/advertiser/ad/${exactId(adId)}`);
+export async function getAd(adId: string, signal = new AbortController().signal): Promise<AdView> {
+  // 先取得版本再读详情；间隔内若有变化，旧版本只能被后端拒绝。
+  const identity = features.adReviews ? await resolveIdentity() : null;
+  let row: import('./reviews').ReviewRow | undefined;
+  if (identity && (await getAdvertiserPermissions(undefined, signal)).reviewAds) {
+    try {
+      const { reviewQueue } = await import('./reviews');
+      row = (await reviewQueue(identity, signal, { ad: adId })).items[0];
+    } catch (error) {
+      // 回退阶段保留单条读取，但不提供无版本审核。
+      if (![404, 503].includes(toApiError(error).status ?? 0)) throw error;
+    }
+  }
+  const { data } = await http.get<AdWire>(`/api/advertiser/ad/${exactId(adId)}`, { signal });
   const ad = normalizeAd(data);
   if (ad.adId !== adId) throw new ClientError('ADVERTISER_RESPONSE_INVALID');
-  return ad;
+  if (identity) await assertIdentity(identity, signal);
+  if (row && row.advertiserId !== ad.advertiserId)
+    throw new ClientError('ADVERTISER_RESPONSE_INVALID');
+  return {
+    ...ad,
+    history: row?.history,
+    reviewVersion: row?.status === ad.reviewStatus ? row?.version : undefined,
+  };
 }
 export async function createAd(advertiserId: string, req: AdUpsert): Promise<AdView> {
   return catalogWrite({
@@ -146,8 +167,9 @@ export async function setAdStatus(adId: string, status: string, owner?: string):
 export async function reviewAd(
   adId: string,
   decision: 'approve' | 'reject',
-  reason?: string,
-  owner?: string,
+  reason: string | undefined,
+  owner: string,
+  expectedVersion: string,
 ): Promise<AdView> {
   return catalogWrite({
     action: decision === 'approve' ? '审核通过' : '审核驳回',
@@ -155,7 +177,7 @@ export async function reviewAd(
     method: 'post',
     path: `/api/advertiser/ad/${exactId(adId)}/review`,
     body: null,
-    params: { decision, reason: reason || undefined },
+    params: { decision, expectedVersion: exactId(expectedVersion), reason: reason || undefined },
     decode: adResult(adId, owner),
   });
 }

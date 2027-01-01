@@ -13,6 +13,7 @@ export default function ItemCard({
   item,
   rank,
   maxScore,
+  highlight,
   actions,
   meta,
   breakdown,
@@ -20,6 +21,7 @@ export default function ItemCard({
   item: RecommendItem;
   rank: number;
   maxScore: number;
+  highlight?: string;
   actions?: ReactNode;
   meta?: ItemMeta;
   breakdown?: ScoreBreakdown;
@@ -47,7 +49,14 @@ export default function ItemCard({
           {meta?.title ? (
             <>
               <Typography.Text strong className="item-title">
-                {meta.title}
+                {highlight
+                  ? meta.title.split(highlight).map((part, i) => (
+                      <span key={i}>
+                        {i > 0 && <mark>{highlight}</mark>}
+                        {part}
+                      </span>
+                    ))
+                  : meta.title}
               </Typography.Text>
               <Typography.Text type="secondary" className="mono" style={{ fontSize: 12 }}>
                 {Number.isSafeInteger(item.itemId) ? '#' + item.itemId : 'ID 不可核验'}

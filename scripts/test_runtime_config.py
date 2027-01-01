@@ -67,10 +67,20 @@ class DeploymentTest(unittest.TestCase):
         check(self.services)
 
     def test_write_dependencies(self):
-        for key in ("incident-actions", "catalog-writes", "experiment-commands", "job-commands"):
+        for key in ("operation-writes","incident-actions", "catalog-writes", "experiment-commands", "job-commands"):
             self.args["VITE_CONSOLE_FEATURES"] = key
             with self.assertRaisesRegex(Rejected, "缺少"):
                 check(self.services)
+
+    def test_operations_need_scope_and_write_permission(self):
+        engine = self.services["rec-engine"]["environment"]
+        self.args["VITE_CONSOLE_FEATURES"] = "operations,operation-writes"
+        with self.assertRaisesRegex(Rejected, "运营演练"):
+            check(self.services)
+        engine.update(RECSYS_OPERATIONS_ENABLED="true", RECSYS_SECURITY_ENABLED="true",
+                      RECSYS_INTERNAL_SECRET="isolated", RECSYS_INTEGRATION_SCOPE="lab")
+        with self.assertRaisesRegex(Rejected, "未允许写入"):
+            check(self.services)
 
     def test_release_controls_require_proof_and_scoped_inbox(self):
         self.args["VITE_CONSOLE_FEATURES"] = "readiness"

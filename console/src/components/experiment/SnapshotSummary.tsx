@@ -17,7 +17,13 @@ export default function SnapshotSummary({ snapshot }: { snapshot: Snapshot }) {
           <Tag>{layer.enabled ? '启用' : '停用'}</Tag>
           {Object.entries(layer.variants).map(([k, v]) => (
             <span key={k}>
-              {k} {v}
+              {k} {v} · 预计{' '}
+              {snapshot.enabled && layer.enabled && Object.values(layer.variants).some(Boolean)
+                ? ((100 * v) / Object.values(layer.variants).reduce((a, b) => a + b, 0)).toFixed(1)
+                : Object.keys(layer.variants)[0] === k
+                  ? '100'
+                  : '0'}
+              %
             </span>
           ))}
         </div>

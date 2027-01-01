@@ -38,6 +38,13 @@ export interface NavDestination {
 // 按角色/领域重划的 八个顶层域(group)。改 group 值即重划侧边菜单与命令面板分组,路由 path 不变。
 // 域顺序在 AppLayout 的 GROUP_ORDER 里定义,两处 group 名必须逐字一致。
 export const NAV_DESTINATIONS: NavDestination[] = [
+  ...(features.operations
+    ? [
+        ['/strategies', '推荐策略管理', '推荐与搜索'],
+        ['/search-ops', '搜索运营', '推荐与搜索'],
+        ['/recommendation-quality', '推荐效果分析', '实验与增长'],
+      ].map(([path, label, group]): NavDestination => ({ path, label, group, roles: ['ADMIN'] }))
+    : []),
   ...(features.business
     ? [
         ['/dashboard', '业务驾驶舱', '首页'],
@@ -146,6 +153,16 @@ export const NAV_DESTINATIONS: NavDestination[] = [
     roles: ['ADMIN'],
   },
   // —— 广告平台 ——
+  ...(features.adReviews
+    ? [
+        {
+          path: '/ad-reviews',
+          label: '广告审核',
+          group: '广告平台',
+          roles: ['ADMIN', 'ADVERTISER'],
+        } satisfies NavDestination,
+      ]
+    : []),
   {
     path: '/advertiser',
     label: '广告主 / 广告',
