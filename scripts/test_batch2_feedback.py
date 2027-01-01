@@ -51,3 +51,11 @@ class Feedback(unittest.TestCase):
         for change in (dict(unknown=0),dict(writes=1)):
             with self.assertRaises(ValueError):
                 f.bypassed(dict(row,**change))
+
+    def test_sampling_bounds_and_timeout(self):
+        sample=dict(t=[100,150,145,190],sample=[132,145,3],commit=[110,132,2],deadline=300)
+        self.assertEqual([13],f.latency([sample])['resolutionNs'])
+        with self.assertRaises(ValueError):
+            f.latency([dict(sample,sample=[146,145,3])])
+        with self.assertRaises(ValueError):
+            f.latency([dict(sample,t=[100,150,None,None],sample=[143,170,3])])

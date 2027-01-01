@@ -308,6 +308,22 @@ public class Batch2FeedbackHost extends VersionedSeenKafkaRedisTest {
         return ran;
     }
 
+    /** 独立线程记录可见区间。下界用前次未命中的请求开始时刻，避免缩小轮询误差。 */
+    static List<Long> observe(java.util.function.BooleanSupplier ready,long start,long deadline) throws Exception {
+        long lower=start,polls=0;
+        while(System.nanoTime()<deadline){
+            long attempt=System.nanoTime();
+            polls++;
+            boolean present=ready.getAsBoolean();
+            long end=System.nanoTime();
+            if(present && end<=deadline)return List.of(lower,end,polls);
+            if(present)break;
+            lower=attempt;
+            Thread.sleep(1);
+        }
+        return List.of(lower,-1L,polls);
+    }
+
     /** 每源独占进程与库。投影流只从实际发件读取；单调时钟覆盖受理、可读和下一页。 */
     List<Object> measure(String source,String mode) throws Exception {
         boolean replica=source.equals("replica");
@@ -318,6 +334,7 @@ public class Batch2FeedbackHost extends VersionedSeenKafkaRedisTest {
         setup();
         var dest=BehaviorEventRepository.Destination.LIVE;
         try(var live=runtime(LIVE);
+            var pool=java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor();
             var publisher=new BehaviorKafkaPublisher(new KafkaProducer<>(Map.of("bootstrap.servers",KAFKA.bootstrap(),
                     "key.serializer",StringSerializer.class,"value.serializer",StringSerializer.class,"acks","all")),
                     dest,topics.get(LIVE));
@@ -341,20 +358,33 @@ public class Batch2FeedbackHost extends VersionedSeenKafkaRedisTest {
                 String ref=first.get("exposures").get(0).asText();
                 var event=new BehaviorEvent(user,1L,ActionType.CLICK,1,"feed",null,System.currentTimeMillis(),ref);
                 long t0=System.nanoTime();
+                long deadline=t0+TimeUnit.SECONDS.toNanos(10);
+                var commit=pool.submit(()->observe(()->jdbc.queryForObject(
+                        "SELECT count(*) FROM feedback_v1.member WHERE user_id=? AND item_id=1",Integer.class,user)==1,
+                        t0,deadline));
+                var projection=replica?pool.submit(()->observe(()->live.redis.opsForSet().isMember("seen:"+user,"1"),
+                        t0,deadline)):commit;
                 record.put("accepted",repo.accept(event).toString());
                 long t1=System.nanoTime();
                 if(replica)assertTrue(relay.relayOne());
                 long publish=System.nanoTime();
-                if(replica)await(()->live.redis.opsForSet().isMember("seen:"+user,"1"),10);
-                else assertEquals(1,jdbc.queryForObject("SELECT count(*) FROM feedback_v1.member WHERE user_id=? AND item_id=1",
-                        Integer.class,user));
-                long t2=System.nanoTime();
-                record.put("later",page.read(user));
-                record.put("t",List.of(t0,t1,t2,System.nanoTime()));
+                var sample=projection.get(15,TimeUnit.SECONDS);
+                long t2=sample.get(1);
+                record.put("deadline",deadline);
+                record.put("sample",sample);
+                if(t2!=-1){
+                    record.put("later",page.read(user));
+                    record.put("t",List.of(t0,t1,t2,System.nanoTime()));
+                }else{
+                    assertEquals("delay",mode);
+                    record.put("t",Arrays.asList(t0,t1,null,null));
+                }
+                record.put("commit",commit.get(15,TimeUnit.SECONDS));
                 record.put("publish",publish);
-                var outbox=jdbc.queryForMap("SELECT event_id,status,wire_payload_sha256 FROM behavior_event_outbox o "
+                var outbox=jdbc.queryForMap("SELECT event_id,status,wire_payload_sha256,floor(extract(epoch FROM o.created_at)*1000)::bigint AS captured_ms, floor(extract(epoch FROM o.published_at)*1000)::bigint AS published_ms FROM behavior_event_outbox o "
                         +"JOIN user_behavior u ON u.id=o.behavior_id WHERE u.exposure_id=?",ref);
                 record.put("outbox",outbox);
+                if(t2==-1){result.add(record);continue;}
                 if(replica) {
                     var observed=f.jdbc.queryForMap("SELECT partition_id,record_offset,encode(sha256(value_bytes),'hex') AS sha,"
                             +"status FROM seen_record WHERE convert_from(value_bytes,'UTF8')::json->>'eventId'=?",outbox.get("event_id"));

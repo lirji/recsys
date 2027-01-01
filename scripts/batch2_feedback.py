@@ -13,13 +13,28 @@ SCENARIOS = {
 
 def latency(records):
     report = dict(total=len(records), timeout=0, visibleAtAck=0, lowerNs=[], acceptedNs=[], projectionNs=[],
-                  nextPageNs=[], totalNs=[])
+                  nextPageNs=[], totalNs=[], resolutionNs=[],commitNs=[])
     for row in records:
         start, accept, readable, page = row['t']
         require(0 <= start <= accept, '受理时钟错序')
         report['acceptedNs'].append(accept-start)
+        if 'sample' in row:
+            lower,upper,polls=row['sample']
+            commit_lower,commit,commit_polls=row['commit']
+            require(start<=lower<=row['deadline'] and polls>=1 and start<=commit_lower<=row['deadline']
+                    and commit_polls>=1,'缺失独立观察区间')
+            if commit==-1:
+                require(readable is None,'已投影却无提交观察')
+            else:
+                require(commit_lower<=commit<=row['deadline'],'提交超出观察区间')
+                report['commitNs'].append(commit-start)
+            if readable is not None:
+                require(lower<=upper==readable<=row['deadline'],'首次可读超出采样边界')
+                report['resolutionNs'].append(upper-lower)
+            else:
+                require(upper==-1,'截止前已有读数')
         if page is None:
-            require(row['deadline']>=accept, '截止早于受理')
+            require(readable is None and row['deadline']>=accept, '截止早于受理或漏记后继页')
             report['timeout']+=1
             report['lowerNs'].append(row['deadline']-start)
             continue
@@ -98,7 +113,15 @@ def validate(mode, evidence):
     for source,rows in evidence.items():
         require(len(rows)==(101 if mode=='delay' else 2),'样本不全')
         offsets=[0,0]
+        unresolved=0
         for n,r in enumerate(rows):
+            if mode=='delay':
+                require(r['sample'] and r['commit'] and r['outbox']['captured_ms']>0
+                        and r['t'][1]<=r['publish'] and r['accepted']=='INSERTED','缺独立时钟或受理证据')
+                if r['t'][2] is None:
+                    require(r['t'][3] is None and 'later' not in r,'超时后仍有交付')
+                    unresolved+=1
+                    continue
             first,second,later,again=(r[k] for k in ('first','second','later','again'))
             for index,page in enumerate((first,second,later,again)):
                 require(page['status']==200 and page['user']==810000+n
@@ -110,15 +133,18 @@ def validate(mode, evidence):
                     and second['hits']==first['hits']+1 and second['calls']==first['calls']
                     and first['generation']==second['generation']==later['generation']-1==again['generation']-1,
                     '进程、代次或缓存不符')
-            require(r['accepted']=='INSERTED' and r['duplicate']=='DUPLICATE' and r['t'][1]<=r['publish']<=r['t'][2],
+            require(r['accepted']=='INSERTED' and r['duplicate']=='DUPLICATE' and r['t'][1]<=r['publish']<=r['t'][3],
                     '提交或原号重放失败')
             if source=='replica':
                 p=r['projection']
                 part=p['partition_id']
-                require(part in (0,1) and p['record_offset']==offsets[part]==r['next']-1
+                require(part in (0,1) and p['record_offset']==r['next']-1
                         and p['sha']==r['outbox']['wire_payload_sha256'] and p['status']=='APPLIED'
                         and r['outbox']['status']=='PUBLISHED','发件与位点不一致')
-                offsets[part]+=1
+                gap=p['record_offset']-offsets[part]
+                require(0<=gap<=unresolved,'无法由超时样本解释的位点跳跃')
+                unresolved-=gap
+                offsets[part]=r['next']
             if mode=='unknown':
                 bypassed(r['compat'])
                 require(all(p['unknown']>0 and p['writes']==0 for p in r['bad'])
@@ -126,6 +152,8 @@ def validate(mode, evidence):
                         '未知当空集或恢复缺失')
         result[source]=dict(cold=latency(rows[:1]),warm=latency(rows[1:]),next=offsets,
                             same=(len(rows)-1)//2,cross=len(rows)//2)
+        if mode=='delay':
+            result[source].update(same=latency(rows[2::2]),cross=latency(rows[1::2]))
         if mode=='unknown' and source=='replica':
             recovery=rows[-1]['loss']
             for key in ('missingSet','missingMetadata'):
