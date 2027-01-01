@@ -37,6 +37,23 @@ class Feedback(unittest.TestCase):
         self.assertTrue(f.boundary('edge',2998,42))
         self.assertTrue(f.boundary('expired',2998,-2))
 
+    def test_edge_overshoot_never_qualifies_as_a_sample(self):
+        page=dict(pid=11,generation=2,cache='cache:recommend:v2:probe',calls=1,hits=0)
+        miss=dict(first=page,second=dict(page,hits=1),ttl=2925,remaining=-2,expired=-2)
+        row=dict(first=dict(page,calls=2,hits=1),second=dict(page,calls=2,hits=2),
+                 ttl=2990,remaining=81,missed=[miss])
+        self.assertEqual(len(f.probes(row,'edge')),1)
+        for changed in (dict(remaining=81),dict(remaining=-1),dict(expired=1),dict(ttl=0),
+                        dict(second=dict(page,hits=0)),dict(first=dict(page,generation=3))):
+            with self.assertRaises(ValueError):
+                f.probes(dict(row,missed=[dict(miss,**changed)]),'edge')
+        for change in (dict(remaining=-2),dict(remaining=91),dict(missed=[miss]*3),dict(first=page)):
+            with self.assertRaises(ValueError):
+                f.probes(dict(row,**change),'edge')
+        self.assertEqual(len(f.probes(dict(row,remaining=1494,missed=[dict(miss,remaining=1342)]),'middle')),1)
+        with self.assertRaises(ValueError):
+            f.probes(dict(row,remaining=1494,missed=[dict(miss,remaining=1343)]),'middle')
+
     def test_late_fill_missing_after_review(self):
         evidence=dict(A=list(map(str,range(132))),B=list(map(str,range(132,264))),
                       ACalls=2,BCalls=2,next=5,attempts=[
