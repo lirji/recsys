@@ -80,7 +80,7 @@ def run_case(key, root, resources, emit):
     if mode=='overlap' and not all((data_root/p).is_file() for p in ('release/inputs.json','bge/model.onnx')):
         emit('blocked',dict(reason='RANK_RELEASE_REQUIRED'))
         return
-    emit('ready', dict(members=MEMBERS, gap=15000, old=digest(tags(60))))
+    emit('ready', dict(scoreRule='affinity-v2', members=MEMBERS, gap=15000, old=digest(tags(60))))
     output = root/'membership.json'
     extra = {}
     if mode in ('publish', 'rollback'):
@@ -114,7 +114,7 @@ def rule_scores_match(scores):
         for score, value in zip(scores, expected))
 
 
-def validate(name, data):
+def validate(name, data, score_check=rule_scores_match):
     versions = data['versions']
     require(len(versions) == {'bootstrap':1,'overlap':1,'publish':2,'rollback':3}[name]
             and data['readOnly'] is True, '写入边界异常')
@@ -137,7 +137,7 @@ def validate(name, data):
         require([h['instance'] for h in hits] == MEMBERS, '成员缺失')
         for hit in hits:
             require(hit['version'] == version and hit['tags'] == tags(weight)
-                    and hit['served'] == 'rule' and hit['requested'] == 'v1' and rule_scores_match(hit['scores'])
+                    and hit['served'] == 'rule' and hit['requested'] == 'v1' and score_check(hit['scores'])
                     and any(w['version']==version and w['from_ms']<=hit['at']<w['to_ms'] for w in windows),
                     '分桶或服务证据不符')
     check_hits(data['initial'],base,60)
@@ -174,11 +174,14 @@ def validate(name, data):
 
 def verify_case(spec, rows):
     try:
-        require(rows[0]['data'] == dict(members=MEMBERS, gap=15000, old=digest(tags(60))), '基线变动')
+        # 封存批次沿用当次的分数断言，避免重试时改写失败结论。
+        baseline = dict(members=MEMBERS, gap=15000, old=digest(tags(60)))
+        legacy = rows[0]['data'] == baseline
+        require(legacy or rows[0]['data'] == dict(baseline, scoreRule='affinity-v2'), '基线变动')
         case=rows[0]['binding']['case']
         if case!='bootstrap':
             require(rows[1]['data']['gateway']['runId']==rows[0]['binding']['runId'], '接流批次不符')
-        validate(case,rows[1]['data'])
+        validate(case, rows[1]['data'], (lambda scores: scores == [.3, 0]) if legacy else rule_scores_match)
         return 'PASS','VERSION_WINDOW_VERIFIED'
     except (TypeError, KeyError, IndexError, ValueError, AttributeError, OverflowError):
         return 'FAIL','VERSION_WINDOW_MISMATCH'
