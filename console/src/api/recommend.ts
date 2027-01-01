@@ -15,7 +15,12 @@ function checked(data: RecommendResponse, userId: number, scene?: string) {
     !Array.isArray(data.items)
   )
     throw forwardObservation(data, new ClientError('CONSOLE_USER_DATA_UNAVAILABLE'));
-  return data;
+  return forwardObservation(data, {
+    ...data,
+    items: data.items.map((item) =>
+      Number.isSafeInteger(item.itemId) && item.itemId > 0 ? item : { ...item, itemId: NaN },
+    ),
+  });
 }
 
 export async function getRecommend(p: {

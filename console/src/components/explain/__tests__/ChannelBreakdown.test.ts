@@ -5,7 +5,12 @@ import type { RecommendExplain, RecommendItem } from '../../../api/types';
 // deriveChannelStats 把 explain 的逐路计数(channelRecall/channelContribution)+ final items 的
 // recallFrom 归约成逐通道三级统计(rawCount → contribution → survived)。纯函数,这里只断言归约口径。
 
-const item = (itemId: number, recallFrom: string[]): RecommendItem => ({ itemId, score: 1, recallFrom, reason: '' });
+const item = (itemId: number, recallFrom: string[]): RecommendItem => ({
+  itemId,
+  score: 1,
+  recallFrom,
+  reason: '',
+});
 
 describe('deriveChannelStats', () => {
   it('returns [] for empty explain and no items', () => {

@@ -9,6 +9,8 @@ import { getUserProfile } from '../../../api/user360';
 import ColdStartInterests from '../ColdStartInterests';
 import User360 from '../../project/User360';
 
+const rights = vi.hoisted(() => ({ editInterests: true }));
+vi.mock('../../../hooks/useUserActions', () => ({ useUserActions: () => rights }));
 vi.mock('../../../api/user', () => ({ getInterests: vi.fn(), saveInterests: vi.fn() }));
 vi.mock('../../../api/user360', () => ({ getUserProfile: vi.fn() }));
 vi.mock('../../../hooks/useGlobalUser', () => ({
@@ -38,6 +40,7 @@ function mount(children: ReactNode) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  rights.editInterests = true;
   vi.stubGlobal(
     'matchMedia',
     vi.fn().mockImplementation((query: string) => ({
@@ -60,6 +63,13 @@ describe('兴趣读取的真实页面错误展示', () => {
     expect(await screen.findByText(publicMessage)).toBeInTheDocument();
     expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
     expect(screen.queryByText(/private SQL token/)).not.toBeInTheDocument();
+  });
+
+  it('已授权读取不代表可以保存', async () => {
+    rights.editInterests = false;
+    vi.mocked(getInterests).mockResolvedValue({ userId: 1, categories: [] });
+    mount(<ColdStartInterests />);
+    expect(await screen.findByRole('button', { name: /保.*存/ })).toBeDisabled();
   });
 
   it('真实空兴趣仍允许用户编辑保存', async () => {

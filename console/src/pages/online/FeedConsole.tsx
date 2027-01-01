@@ -45,7 +45,7 @@ function LegacyFeedConsole() {
     q !== applied.q ||
     scene !== applied.scene ||
     size !== applied.size;
-  const [started,setStarted]=useState(false);
+  const [started, setStarted] = useState(false);
   const query = useQuery({
     enabled: started,
     ...executionOptions,
@@ -56,7 +56,9 @@ function LegacyFeedConsole() {
   const entries = useMemo(() => query.data?.entries ?? [], [query.data]);
   const adCount = entries.filter((e) => e.ad).length;
   // 只给自然结果查元数据(广告标题走广告侧,feed entry 未携带);裸 #itemId 显示成真实标题。
-  const meta = useItemMeta(entries.filter((e) => !e.ad && Number.isSafeInteger(e.itemId)).map((e) => e.itemId));
+  const meta = useItemMeta(
+    entries.filter((e) => !e.ad && Number.isSafeInteger(e.itemId)).map((e) => e.itemId),
+  );
   const stages = useMemo(() => deriveFeedStages(entries), [entries]);
   const flowing = !!query.data && !query.isFetching;
 
@@ -111,7 +113,7 @@ function LegacyFeedConsole() {
             title="Ad Load"
             value={entries.length ? (adCount / entries.length) * 100 : '无样本'}
             precision={1}
-            suffix={entries.length?'%':''}
+            suffix={entries.length ? '%' : ''}
           />
         </Space>
       )}
@@ -128,7 +130,9 @@ function LegacyFeedConsole() {
           ) : null
         }
       >
-        {query.isPending && !query.isFetching ? <Typography.Text>手动拉取会更新频控</Typography.Text> : query.isError ? (
+        {query.isPending && !query.isFetching ? (
+          <Typography.Text>手动拉取会更新频控</Typography.Text>
+        ) : query.isError ? (
           <DebugError error={query.error} />
         ) : query.isFetching && !query.data ? (
           <Typography.Text type="secondary">加载中…</Typography.Text>
@@ -148,7 +152,7 @@ function LegacyFeedConsole() {
           <Space direction="vertical" size={8} style={{ width: '100%' }}>
             {entries.map((e) => (
               <div
-                key={`${e.position}-${e.ad ? 'ad' : 'nat'}-${e.ad ? e.adId : e.itemIdText}`}
+                key={`${e.position}-${e.ad ? 'ad' : 'nat'}-${e.ad ? e.adIdText : e.itemIdText}`}
                 className="itc-row"
                 style={{
                   background: e.ad ? '#fffbe6' : '#fff',

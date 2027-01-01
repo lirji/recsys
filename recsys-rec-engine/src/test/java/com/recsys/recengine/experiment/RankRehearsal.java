@@ -45,14 +45,17 @@ public class RankRehearsal {
         return Files.exists(Path.of(System.getenv("FAULT_DIR"), name));
     }
 
-    /** 隔离关系夹具只给本批管理员授予当前实验的三个动作，网关和下游认证照常执行。 */
+    /** 隔离关系夹具仅授予当前实验三个动作和 24 个隔离样本的正常推荐，网关和下游认证照常执行。 */
     @Bean @Primary
     AuthzEngine rehearsalPermissions() {
         return (AuthzEngine) Proxy.newProxyInstance(AuthzEngine.class.getClassLoader(),
                 new Class<?>[]{AuthzEngine.class}, (proxy, method, args) -> switch (method.getName()) {
                     case "check" -> !fault("revoked") && SubjectRef.user("reviewer").equals(args[0])
-                            && Set.of("view", "apply", "rollback").contains(args[1])
-                            && ResourceRef.of("experiment", ResourceAccess.objectId("local48", "current")).equals(args[2]);
+                            && (Set.of("view", "apply", "rollback").contains(args[1])
+                            && ResourceRef.of("experiment", ResourceAccess.objectId("local48", "current")).equals(args[2])
+                            || "deliver".equals(args[1]) && java.util.stream.IntStream.rangeClosed(1, 24)
+                            .anyMatch(id -> ResourceRef.of("console_user",
+                                    ResourceAccess.objectId("local48", Integer.toString(id))).equals(args[2])));
                     case "toString" -> "isolated-rank";
                     case "hashCode" -> System.identityHashCode(proxy);
                     case "equals" -> proxy == args[0];

@@ -1,5 +1,5 @@
 import { formatError } from '../../api/errors';
-import {useSessionValue} from '../../hooks/useSessionValue';
+import { useSessionValue } from '../../hooks/useSessionValue';
 import { RequestLink } from '../debug/DebugSnapshot';
 import { traceCandidate } from '../../api/observations';
 import { useMemo, useState, type ReactNode } from 'react';
@@ -42,7 +42,10 @@ export default function TracePanel({
   raw: unknown;
 }) {
   const { message } = App.useApp();
-  const [expanded, setExpanded] = useSessionValue('trace:'+window.location.pathname+':'+(traceId??requestId),false);
+  const [expanded, setExpanded] = useSessionValue(
+    'trace:' + window.location.pathname + ':' + (traceId ?? requestId),
+    false,
+  );
   const [kw, setKw] = useState('');
   const json = useMemo(
     () => (expanded ? JSON.stringify(redactExposureSecrets(raw), null, 2) : ''),
@@ -123,7 +126,8 @@ export default function TracePanel({
 
   return (
     <Collapse
-      activeKey={expanded?['trace']:[]}      ghost
+      activeKey={expanded ? ['trace'] : []}
+      ghost
       onChange={(keys) => setExpanded(keys.length > 0)}
       items={[{ key: 'trace', label, children: body }]}
     />

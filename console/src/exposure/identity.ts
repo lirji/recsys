@@ -16,7 +16,9 @@ export function revokeExposureSession() {
   try {
     localStorage.removeItem('recsys.console.userId');
     localStorage.removeItem('recsys.console.scene');
-  } catch { /* 存储受限时仍继续清理内存 */ }
+  } catch {
+    /* 存储受限时仍继续清理内存 */
+  }
   try {
     for (const key of [
       'recsys.me.commands.v1',

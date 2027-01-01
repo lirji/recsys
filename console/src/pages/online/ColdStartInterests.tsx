@@ -1,5 +1,6 @@
+import { useUserActions } from '../../hooks/useUserActions';
 import { exposureEpoch } from '../../exposure/identity';
-import {useSessionValue} from '../../hooks/useSessionValue';
+import { useSessionValue } from '../../hooks/useSessionValue';
 import { useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { App, Alert, Button, Card, Popconfirm, Select, Space } from 'antd';
@@ -41,7 +42,7 @@ export default function ColdStartInterests() {
 function UserEditor({ userId }: { userId: number }) {
   const { message } = App.useApp();
   const queryClient = useQueryClient();
-  const [draft, setDraft] = useSessionValue<string[]|undefined>('interests:'+userId,undefined);
+  const [draft, setDraft] = useSessionValue<string[] | undefined>('interests:' + userId, undefined);
 
   const query = useQuery({
     queryKey: queryKeys.interests(userId),
@@ -60,7 +61,8 @@ function UserEditor({ userId }: { userId: number }) {
   const pendingReview = !!receipt && !receipt.verified;
   const busy = saving || query.isFetching;
   const clearing = changed && draft?.length === 0;
-  const noSubmit = busy || pendingReview || query.isError;
+  const actions = useUserActions(userId);
+  const noSubmit = !actions?.editInterests || busy || pendingReview || query.isError;
 
   const verify = async (submitted: NonNullable<typeof receipt>, epoch: number) => {
     const result = await query.refetch();

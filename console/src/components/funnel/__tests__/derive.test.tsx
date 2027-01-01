@@ -1,10 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import {
-  deriveRecStages,
-  deriveFeedStages,
-  deriveQueryStages,
-  deriveAdStages,
-} from '../derive';
+import { deriveRecStages, deriveFeedStages, deriveQueryStages, deriveAdStages } from '../derive';
 import type { FeedEntry, RecommendItem, SponsoredAd, StructuredQuery } from '../../../api/types';
 
 // derive.* 是把在线响应派生成漏斗 stage 数组的纯函数。这里只断言派生出的

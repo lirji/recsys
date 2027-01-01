@@ -22,7 +22,7 @@ export interface AuthCtx {
   /** legacy 专用:演示账号登录。oidc 模式下调用是编程错误,直接抛。 */
   signIn: (username: string, password: string) => Promise<void>;
   /** oidc 专用:跳 Casdoor 授权页(returnTo 经 OIDC state 往返,回调后回原页)。 */
-  signInOidc: (returnTo: string) => Promise<void>;
+  signInOidc: (returnTo: string, scope?: string) => Promise<void>;
   /** oidc 专用:回调页收口——完成 code 兑换、user 落状态后才返回(防守卫竞态),返回消毒后的 returnTo。 */
   completeSignIn: () => Promise<string>;
   switchUser: (username: string) => Promise<void>;

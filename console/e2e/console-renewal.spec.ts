@@ -45,12 +45,17 @@ test('同参重跑、物料独立恢复、追踪返回不重放', async ({ page 
   await page.goBack();
   await expect(page.getByText('恢复的物料')).toBeVisible();
   expect(runs).toBe(2);
-  await expect(page.getByText("历史 (2)")).toBeVisible();
+  await expect(page.getByText('历史 (2)')).toBeVisible();
+  await expect(page.getByText('查看请求记录')).toBeFocused();
   expect(lookups).toBe(2);
 });
 
-test('广告回传锁定请求和精确 ID，重复事件不显示新增', async ({ page }) => {
+test('广告仅手动读取，展示精确 ID，历史候选不回传', async ({ page }) => {
   await fixture(page);
+  let reads = 0;
+  page.on('request', (r) => {
+    if (r.url().includes('/api/search-ads?')) reads++;
+  });
   const writes: URL[] = [];
   const ad = {
     itemId: 7,
@@ -77,29 +82,15 @@ test('广告回传锁定请求和精确 ID，重复事件不显示新增', async
     return r.fulfill({ json: false });
   });
   await page.goto('/search-ads');
-  await expect(page.getByText(/缺少精确标识/)).toHaveCount(1);
-  const uid = page.getByLabel('调试用户', { exact: true });
-  const convert = page.getByRole('button', { name: /^转\s*化$/ });
-  await uid.fill('2');
-  await expect(convert).toBeDisabled();
+  await expect(page.getByText(/手动检索候选/)).toBeVisible();
+  expect(reads).toBe(0);
+  await page.getByText('检索广告').click();
+  await expect(page.getByText(/9007199254740993/).first()).toBeVisible();
+  await expect(page.getByRole('button', { name: /转\s*化|回传点击|outcome/ })).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByText(/手动检索候选/)).toBeVisible();
+  expect(reads).toBe(1);
   expect(writes).toHaveLength(0);
-  await uid.fill('1');
-  await convert.click();
-  await page.getByText('确认回传', { exact: true }).click();
-  await expect(page.getByText(/接口已接收/)).toBeVisible();
-  await expect(convert).toBeDisabled();
-  expect(Object.fromEntries(writes[0].searchParams)).toEqual({
-    userId: '1',
-    requestId: 'r-1',
-    adId: '9007199254740993',
-  });
-  await page.getByRole('button', { name: 'outcome' }).click();
-  await page
-    .getByRole('tooltip', { name: /确认回传outcome/ })
-    .getByText('确认回传', { exact: true })
-    .click();
-  await expect(page.getByText(/重复事件，未新增/)).toBeVisible();
-  expect(writes).toHaveLength(2);
 });
 
 test('普通用户不能读取观测页或发起指标请求', async ({ page }) => {
@@ -212,7 +203,7 @@ test('原报表与大盘保留同一个历史文件，非显著大值不混入�
   expect(new Set(reads)).toEqual(new Set([fileName]));
 });
 
-test('切换开关保留两层草稿，只保存当前层的差异', async ({ page }) => {
+test('兼容配置仅供核对，禁止旧开关和权重直写', async ({ page }) => {
   await fixture(page);
   let enabled = true;
   let value = 50;
@@ -239,21 +230,11 @@ test('切换开关保留两层草稿，只保存当前层的差异', async ({ pa
   });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/experiment');
-  const a = page.getByLabel('rank/A 权重');
-  const c = page.getByLabel('recall/C 权重');
-  await a.fill('42');
-  await c.fill('18');
-  await page.getByRole('switch', { name: '全局实验开关' }).click();
-  await expect(page.getByRole('switch', { name: '全局实验开关' })).not.toBeChecked();
-  await expect(a).toHaveValue('42');
-  await page
-    .getByRole('button', { name: /^保\s*存$/ })
-    .first()
-    .click();
-  await expect(page.getByText(/rank 层上次保存/)).toBeVisible();
-  await expect(c).toHaveValue('18');
-  expect(writes).toEqual(['/api/experiment/rank/A/weight?value=42']);
-  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+  await expect(page.getByLabel('rank/A 权重')).toBeDisabled();
+  await expect(page.getByLabel('recall/C 权重')).toBeDisabled();
+  await expect(page.getByLabel('全局实验开关')).toBeDisabled();
+  expect(enabled).toBe(true);
+  expect(writes).toEqual([]);
 });
 
 test('管理员切换普通账号期间卸载受保护视图，完成后不再发起指标请求', async ({ page }) => {
@@ -342,7 +323,7 @@ test('用户画像的晚到标题补齐原表，查询后更新链接与全局�
   await page.getByRole('button', { name: /查\s*询/ }).click();
   await expect(page).toHaveURL(/user360\?userId=3$/);
   await expect(page.getByText(/当前查询 · 用户 3/)).toBeVisible();
-  expect(await page.evaluate(() => localStorage.getItem('recsys.console.userId'))).toBe('3');
+  expect(await page.evaluate(() => localStorage.getItem('recsys.console.userId'))).toBeNull();
 });
 
 test('竞价图展开后才挂载，键盘收起再开不会重复下载或重查广告', async ({ page }) => {
@@ -376,6 +357,7 @@ test('竞价图展开后才挂载，键盘收起再开不会重复下载或重�
     });
   });
   await page.goto('/search-ads');
+  await page.getByText('检索广告').click();
   const toggle = page.getByRole('button', { name: /竞价报价 · 按各广告计费单位/ });
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
   expect(chunks).toHaveLength(0);

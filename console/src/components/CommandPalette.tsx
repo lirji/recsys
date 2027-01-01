@@ -31,14 +31,16 @@ export default function CommandPalette() {
   const destinations = useMemo<PaletteItem[]>(() => {
     const roles = user?.roles ?? [];
     const nav = NAV_DESTINATIONS.filter((d) => canAccess(d, roles));
-    const extras: PaletteItem[] = roles.includes('ADMIN') ? [
-      {
-        path: `/user360?userId=${userId}`,
-        label: `用户 360 · 当前 userId=${userId}`,
-        group: '深链',
-        keywords: 'user360 current yonghu',
-      },
-    ] : [];
+    const extras: PaletteItem[] = roles.includes('ADMIN')
+      ? [
+          {
+            path: `/user360?userId=${userId}`,
+            label: `用户 360 · 当前 userId=${userId}`,
+            group: '深链',
+            keywords: 'user360 current yonghu',
+          },
+        ]
+      : [];
     if (canAccess({ roles: ['ADMIN'] }, roles)) {
       extras.push({
         path: '/experiment',

@@ -24,6 +24,7 @@ public class RecommendController {
         this.orchestrator = orchestrator;
     }
 
+    @org.springframework.security.access.prepost.PreAuthorize("hasRole('ADMIN') and @resourceAccess.userAction(#userId, (#rankStrategy != null or #rerankStrategy != null or #recallChannels != null) ? 'override' : (#explain ? 'diagnose' : 'deliver'))")
     @GetMapping("/api/recommend")
     public RecommendResponse recommend(
             @RequestParam long userId,
@@ -39,6 +40,7 @@ public class RecommendController {
                 StrategyOverride.of(rankStrategy, rerankStrategy, recallChannels));
     }
 
+    @org.springframework.security.access.prepost.PreAuthorize("hasRole('ADMIN') and @resourceAccess.userAction(#userId,#explain ? 'diagnose' : 'deliver')")
     @GetMapping("/api/search")
     public RecommendResponse search(
             @RequestParam("q") String q,

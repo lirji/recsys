@@ -83,16 +83,79 @@ for (const id of [1, 2])
     ).toBeVisible();
     await expect(page.getByText(/9007199254740992/)).toHaveCount(0);
   });
-test('断点导航与无权返回',async({page})=>{
- await fixture(page)
- await page.goto('/unknown')
- for(const width of [390,767,768,991,992,1440]){
- await page.setViewportSize({width,height:844})
- await expect(page.locator('.shell-sider')).toHaveCount(width>=992?1:0)
- if(width<992)await page.getByLabel('展开菜单').click()
- await expect(page.getByRole('navigation').first()).toBeVisible()
- await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
- if(process.env.SHOTS) await page.screenshot({path:process.env.SHOTS+'/'+width+'.png',animations:'disabled'})
- if(width<992){await page.keyboard.press('Escape');await expect(page.getByRole('dialog')).toBeHidden()}
- }
-})
+test('断点导航与无权返回', async ({ page }) => {
+  await fixture(page);
+  await page.goto('/unknown');
+  for (const width of [390, 767, 768, 991, 992, 1440]) {
+    await page.setViewportSize({ width, height: 844 });
+    await expect(page.locator('.shell-sider')).toHaveCount(width >= 992 ? 1 : 0);
+    if (width < 992) await page.getByLabel('展开菜单').click();
+    await expect(page.getByRole('navigation').first()).toBeVisible();
+    await expect
+      .poll(() => page.evaluate(() => document.documentElement.scrollWidth))
+      .toBeLessThanOrEqual(width);
+    if (process.env.SHOTS)
+      await page.screenshot({
+        path: process.env.SHOTS + '/' + width + '.png',
+        animations: 'disabled',
+      });
+    if (width < 992) {
+      await page.keyboard.press('Escape');
+      await expect(page.getByRole('dialog')).toBeHidden();
+    }
+  }
+});
+
+test('对象撤权后历史和结果失效', async ({ page }) => {
+  await fixture(page);
+  let runs = 0;
+  await page.route('**/api/recommend?*', (r) =>
+    ++runs === 1
+      ? r.fulfill({
+          json: {
+            userId: 1,
+            scene: 'feed',
+            items: [{ itemId: 8, score: 1, reason: '撤权前结果', recallFrom: ['HOT'] }],
+          },
+        })
+      : r.fulfill({ status: 403, json: { code: 'FORBIDDEN' } }),
+  );
+  await page.goto('/recommend');
+  await expect(page.getByText('历史 (1)')).toBeVisible();
+  await page.getByText('获取推荐').click();
+  await expect(page.getByText('没有访问权限')).toBeVisible();
+  await expect(page.getByText('撤权前结果')).toHaveCount(0);
+  expect(runs).toBe(2);
+});
+
+for (const account of ['operator', 'other'])
+  test('401 后校验登录主体和筛选 ' + account, async ({ page }) => {
+    await fixture(page);
+    await page.route(
+      '**/api/console/user/7',
+      (r) => r.fulfill({ status: 401, json: { code: 'UNAUTHORIZED' } }),
+      { times: 1 },
+    );
+    await page.route('**/api/auth/login', (r) =>
+      r.fulfill({ json: { token: 'renewed', roles: ['ADMIN'] } }),
+    );
+    await page.goto('/user360?userId=7&token=private');
+    await expect(page.getByLabel('用户名', { exact: true })).toBeVisible();
+    expect(await page.evaluate(() => JSON.stringify(history.state))).not.toContain('private');
+    await page.getByLabel('用户名', { exact: true }).fill(account);
+    await page.getByLabel('密码', { exact: true }).press('Enter');
+    await expect(page).toHaveURL(account === 'operator' ? /user360[?]userId=7$/ : /overview$/);
+  });
+test('路由别名不能绕过角色校验', async ({ page }) => {
+  await fixture(page, 'USER');
+  let reads = 0;
+  await page.route('**/api/recommend?*', (r) => {
+    reads++;
+    return r.abort();
+  });
+  for (const path of ['/RECOMMEND', '/%72ecommend']) {
+    await page.goto(path);
+    await expect(page.getByText('页面不存在')).toBeVisible();
+  }
+  expect(reads).toBe(0);
+});

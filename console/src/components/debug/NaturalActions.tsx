@@ -1,3 +1,4 @@
+import { useUserActions } from '../../hooks/useUserActions';
 import { Button, Popconfirm, Space } from 'antd';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
@@ -35,13 +36,14 @@ export default function NaturalActions({
     Number.isSafeInteger(userId) &&
     userId > 0 &&
     !!scene.trim() &&
-    (exposureId == null ||
-      (typeof exposureId === 'string' &&
-        exposureId.length <= 128 &&
-        !!exposureId.trim() &&
-        exposureId.trim() === exposureId));
+    typeof exposureId === 'string' &&
+    exposureId.length <= 128 &&
+    !!exposureId.trim() &&
+    exposureId.trim() === exposureId;
+  const actions = useUserActions(userId, valid);
   if (!valid) return <span className="action-note">标识无效，无法回传</span>;
 
+  if (!actions?.report) return <span className="action-note">未获回传授权</span>;
   const blocked = (action: Action, saved = receipts) =>
     disabled || saved.some((r) => r.pending || r.action === action);
   const send = async (action: Action) => {
@@ -95,7 +97,7 @@ export default function NaturalActions({
           回传点击
         </Button>
       </Space>
-      {!exposureId && <span>缺曝光编号，无法精确归因</span>}
+
       <div role="status">
         {receipts.map((r) => (
           <div key={r.action}>

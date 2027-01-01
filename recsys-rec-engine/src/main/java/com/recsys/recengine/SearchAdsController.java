@@ -32,6 +32,7 @@ public class SearchAdsController {
         this.feedOrchestrator = feedOrchestrator;
     }
 
+    @org.springframework.security.access.prepost.PreAuthorize("hasRole('ADMIN') and @resourceAccess.userAction(#userId,'auction')")
     @GetMapping("/api/search-ads")
     public SearchAdsResponse searchAds(
             @RequestParam("q") String q,
@@ -42,6 +43,7 @@ public class SearchAdsController {
     }
 
     /** 混排信息流:自然结果 + 广告按 Ad Load 混排(广告带"赞助"标记)。 */
+    @org.springframework.security.access.prepost.PreAuthorize("hasRole('ADMIN') and @resourceAccess.userAction(#userId,'deliver')")
     @GetMapping("/api/feed")
     public BlendedFeedResponse feed(
             @RequestParam(required = false) String q,

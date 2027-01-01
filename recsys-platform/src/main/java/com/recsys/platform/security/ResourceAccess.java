@@ -83,4 +83,17 @@ public class ResourceAccess {
     public void require(String type, String id, String permission) {
         if (!allows(type, id, permission)) throw new PublicHttpException(ErrorCode.FORBIDDEN);
     }
+
+    /** 画像、诊断、兴趣变更和旧行为上报分别授予，禁止借调试用户代替当前主体。 */
+    public boolean userAction(long id,String action) {
+        return id>0 && allows("console_user",Long.toString(id),action);
+    }
+
+    /** 旧数组入口先核完整批，避免前半批产生业务效果后才遇到未授权对象。 */
+    public boolean behaviorBatch(java.util.List<com.recsys.common.dto.BehaviorEvent> events) {
+        return events!=null && !events.isEmpty() && events.size()<=1000
+                && events.stream().noneMatch(java.util.Objects::isNull)
+                && events.stream().map(com.recsys.common.dto.BehaviorEvent::userId).distinct()
+                        .allMatch(id->userAction(id,"report"));
+    }
 }

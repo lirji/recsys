@@ -111,7 +111,7 @@ describe('LoginPage portal auto-login', () => {
     expect(mocks.signInOidc).toHaveBeenCalledWith('/advertiser/5');
   });
 
-  it('router state.from 外链被清洗,登录跳回 /overview', async () => {
+  it('router state.from 外链被清洗,登录跳回角色首页', async () => {
     render(
       <AntdApp>
         <MemoryRouter
@@ -128,7 +128,7 @@ describe('LoginPage portal auto-login', () => {
     );
     fireEvent.click(screen.getByRole('button', { name: /使用统一身份登录/ }));
     await waitFor(() => expect(mocks.signInOidc).toHaveBeenCalledTimes(1));
-    expect(mocks.signInOidc).toHaveBeenCalledWith('/overview');
+    expect(mocks.signInOidc).toHaveBeenCalledWith('/');
   });
 
   it('legacy 模式即使带合法 portal 参数也不自动发起 OIDC', async () => {

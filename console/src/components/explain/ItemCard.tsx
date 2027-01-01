@@ -50,13 +50,13 @@ export default function ItemCard({
                 {meta.title}
               </Typography.Text>
               <Typography.Text type="secondary" className="mono" style={{ fontSize: 12 }}>
-                #{item.itemId}
+                {Number.isSafeInteger(item.itemId) ? '#' + item.itemId : 'ID 不可核验'}
               </Typography.Text>
               {meta.category ? <Tag color="blue">{meta.category}</Tag> : null}
             </>
           ) : (
             <Typography.Text strong className="mono">
-              #{item.itemId}
+              {Number.isSafeInteger(item.itemId) ? '#' + item.itemId : 'ID 不可核验'}
             </Typography.Text>
           )}
           <RecallTags channels={item.recallFrom} />

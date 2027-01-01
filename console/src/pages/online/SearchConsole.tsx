@@ -48,7 +48,10 @@ function LegacySearchConsole() {
     enabled: !!applied.q.trim(),
   });
 
-  const history = useRequestHistory<SearchParams, RecommendResponse>(20,'Search:'+applied.userId);
+  const history = useRequestHistory<SearchParams, RecommendResponse>(
+    20,
+    'Search:' + applied.userId,
+  );
   const fetchStart = useRef(0);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [compareOpen, setCompareOpen] = useState(false);
@@ -228,7 +231,11 @@ function LegacySearchConsole() {
             aItems={selectedEntries[1].data.items}
             bItems={selectedEntries[0].data.items}
             keyOf={(t) => t.itemId}
-            primary={(t) => <span className="mono">#{t.itemId}</span>}
+            primary={(t) => (
+              <span className="mono">
+                {Number.isSafeInteger(t.itemId) ? '#' + t.itemId : 'ID 不可核验'}
+              </span>
+            )}
             columns={[{ label: '分数', get: (t) => t.score, fmt: (n) => n.toFixed(4) }]}
           />
         ) : (

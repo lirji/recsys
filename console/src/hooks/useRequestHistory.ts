@@ -1,4 +1,4 @@
-import {useSessionValue} from './useSessionValue';
+import { useSessionValue } from './useSessionValue';
 import { useCallback, useState } from 'react';
 import { redactExposureSecrets } from '../exposure/redact';
 
@@ -12,12 +12,12 @@ export interface HistoryEntry<P = unknown, D = unknown> {
   data: D;
 }
 
-export function useRequestHistory<P, D>(max = 20, scope?:string) {
-  const [instance]=useState(()=>crypto.randomUUID());
-  const key='history:'+ (scope??instance);
-  const [entries, setEntries] = useSessionValue<HistoryEntry<P,D>[]>(key,[]);
+export function useRequestHistory<P, D>(max = 20, scope?: string) {
+  const [instance] = useState(() => crypto.randomUUID());
+  const key = 'history:' + (scope ?? instance);
+  const [entries, setEntries] = useSessionValue<HistoryEntry<P, D>[]>(key, []);
   // 选中做对比的条目 id(最多 2 条)。
-  const [selected, setSelected] = useSessionValue<string[]>(key+':selected',[]);
+  const [selected, setSelected] = useSessionValue<string[]>(key + ':selected', []);
 
   const push = useCallback(
     (params: P, data: D, durationMs: number) => {
@@ -30,7 +30,7 @@ export function useRequestHistory<P, D>(max = 20, scope?:string) {
       };
       setEntries((prev) => [e, ...prev].slice(0, max));
     },
-    [max,setEntries],
+    [max, setEntries],
   );
 
   const live = selected.filter((id) => entries.some((entry) => entry.id === id));
@@ -43,13 +43,13 @@ export function useRequestHistory<P, D>(max = 20, scope?:string) {
         return [...prev, id].slice(-2);
       });
     },
-    [entries,setSelected],
+    [entries, setSelected],
   );
 
   const clear = useCallback(() => {
     setEntries([]);
     setSelected([]);
-  }, [setEntries,setSelected]);
+  }, [setEntries, setSelected]);
 
   return { entries, push, clear, selected: live, toggleSelect };
 }

@@ -14,6 +14,10 @@
     <description>行为采集服务:埋点上报 → Kafka/库。反馈闭环的数据入口。Track E。</description>
 
     <dependencies>
+        <dependency>
+            <groupId>com.lrj.authz</groupId>
+            <artifactId>auth-platform-sdk</artifactId>
+        </dependency>
         <dependency><groupId>com.recsys</groupId><artifactId>recsys-persistence</artifactId></dependency>
         <dependency>
             <groupId>com.recsys</groupId>

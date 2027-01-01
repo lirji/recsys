@@ -62,7 +62,10 @@ function LegacyRecommendConsole() {
     queryFn: () => getRecommend({ ...applied, explain: true }),
   });
 
-  const history = useRequestHistory<RecParams, RecommendResponse>(20,'Recommend:'+applied.userId);
+  const history = useRequestHistory<RecParams, RecommendResponse>(
+    20,
+    'Recommend:' + applied.userId,
+  );
   const fetchStart = useRef(0);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [compareOpen, setCompareOpen] = useState(false);
@@ -240,7 +243,11 @@ function LegacyRecommendConsole() {
             aItems={selectedEntries[1].data.items}
             bItems={selectedEntries[0].data.items}
             keyOf={(t) => t.itemId}
-            primary={(t) => <span className="mono">#{t.itemId}</span>}
+            primary={(t) => (
+              <span className="mono">
+                {Number.isSafeInteger(t.itemId) ? '#' + t.itemId : 'ID 不可核验'}
+              </span>
+            )}
             columns={[{ label: '分数', get: (t) => t.score, fmt: (n) => n.toFixed(4) }]}
           />
         ) : (

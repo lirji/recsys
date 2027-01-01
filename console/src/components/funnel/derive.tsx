@@ -6,7 +6,6 @@ import {
   FunctionOutlined,
   LineChartOutlined,
   NodeIndexOutlined,
-
 } from '@ant-design/icons';
 import type { ReactNode } from 'react';
 import type { FunnelStage } from './FunnelBand';
@@ -26,19 +25,52 @@ import type {
 const fx = (n: number, d = 3) => (Number.isFinite(n) ? n.toFixed(d) : '—');
 
 // 真实 explain 的 6 阶段展示元信息(名字 → 标签/图标/配色)。
-const REC_STAGE_META: Record<string, { label: string; sub: string; accent: string; icon: ReactNode }> = {
-  recall: { label: '召回 Recall', sub: '多通道候选', accent: ACCENTS.recall, icon: <ClusterOutlined /> },
-  filter: { label: '已看过滤 / 去重', sub: '剔除已正反馈 + 跨路合并去重', accent: ACCENTS.recall, icon: <FilterOutlined /> },
-  preRank: { label: '粗排 PreRank', sub: '轻量打分砍到 top-K', accent: ACCENTS.rank, icon: <FunctionOutlined /> },
-  rank: { label: '精排 Rank', sub: 'ONNX / 规则打分', accent: ACCENTS.rank, icon: <LineChartOutlined /> },
-  fusion: { label: '融合 Fusion', sub: 'recall×rank + 通道加成 + 去偏', accent: ACCENTS.rerank, icon: <NodeIndexOutlined /> },
-  rerank: { label: '重排 / 截断', sub: 'diversity / mmr / dpp · top-N', accent: ACCENTS.rerank, icon: <DeploymentUnitOutlined /> },
+const REC_STAGE_META: Record<
+  string,
+  { label: string; sub: string; accent: string; icon: ReactNode }
+> = {
+  recall: {
+    label: '召回 Recall',
+    sub: '多通道候选',
+    accent: ACCENTS.recall,
+    icon: <ClusterOutlined />,
+  },
+  filter: {
+    label: '已看过滤 / 去重',
+    sub: '剔除已正反馈 + 跨路合并去重',
+    accent: ACCENTS.recall,
+    icon: <FilterOutlined />,
+  },
+  preRank: {
+    label: '粗排 PreRank',
+    sub: '轻量打分砍到 top-K',
+    accent: ACCENTS.rank,
+    icon: <FunctionOutlined />,
+  },
+  rank: {
+    label: '精排 Rank',
+    sub: 'ONNX / 规则打分',
+    accent: ACCENTS.rank,
+    icon: <LineChartOutlined />,
+  },
+  fusion: {
+    label: '融合 Fusion',
+    sub: 'recall×rank + 通道加成 + 去偏',
+    accent: ACCENTS.rerank,
+    icon: <NodeIndexOutlined />,
+  },
+  rerank: {
+    label: '重排 / 截断',
+    sub: 'diversity / mmr / dpp · top-N',
+    accent: ACCENTS.rerank,
+    icon: <DeploymentUnitOutlined />,
+  },
 };
 
 // 用真实 explain 的逐阶段 in/out 计数构造漏斗带(替代反推伪造值)。
 function deriveRecStagesFromExplain(explain: RecommendExplain): FunnelStage[] {
-  const rawTotal = (explain.channelRecall??[]).reduce((s, c) => s + c.rawCount, 0);
-  const liveChannels = (explain.channelRecall??[]).filter((c) => c.rawCount > 0).length;
+  const rawTotal = (explain.channelRecall ?? []).reduce((s, c) => s + c.rawCount, 0);
+  const liveChannels = (explain.channelRecall ?? []).filter((c) => c.rawCount > 0).length;
   return explain.stages.map((st) => {
     const meta = REC_STAGE_META[st.name] ?? {
       label: st.name,
@@ -64,7 +96,10 @@ function deriveRecStagesFromExplain(explain: RecommendExplain): FunnelStage[] {
 
 // ── 推荐 / 搜索:召回 → 排序 → 重排/截断 ──
 // explain 存在(?explain=true 返回)时用真实逐阶段计数;否则退回从最终扁平列表反推的口径(不虚构漏损)。
-export function deriveRecStages(items: RecommendItem[], explain?: RecommendExplain | null): FunnelStage[] {
+export function deriveRecStages(
+  items: RecommendItem[],
+  explain?: RecommendExplain | null,
+): FunnelStage[] {
   if (explain && explain.stages?.length) {
     return deriveRecStagesFromExplain(explain);
   }
@@ -72,18 +107,50 @@ export function deriveRecStages(items: RecommendItem[], explain?: RecommendExpla
   const channels = new Set(items.flatMap((i) => i.recallFrom)).size;
   const maxScore = items.reduce((m, i) => Math.max(m, i.score), 0);
   return [
-    {key:'channels',label:'结果来源',sub:'最终列表去重通道',accent:ACCENTS.recall,icon:<ClusterOutlined/>,count:has?channels:null,metric:has?{label:'结果',value:items.length}:null},
-    {key:'result',label:'最终返回',sub:'未提供阶段计数',accent:ACCENTS.rank,icon:<LineChartOutlined/>,count:has?items.length:null,metric:has?{label:'max 分',value:fx(maxScore)}:null}
+    {
+      key: 'channels',
+      label: '结果来源',
+      sub: '最终列表去重通道',
+      accent: ACCENTS.recall,
+      icon: <ClusterOutlined />,
+      count: has ? channels : null,
+      metric: has ? { label: '结果', value: items.length } : null,
+    },
+    {
+      key: 'result',
+      label: '最终返回',
+      sub: '未提供阶段计数',
+      accent: ACCENTS.rank,
+      icon: <LineChartOutlined />,
+      count: has ? items.length : null,
+      metric: has ? { label: 'max 分', value: fx(maxScore) } : null,
+    },
   ];
 }
 
 export function deriveAdStages(ads: SponsoredAd[]): FunnelStage[] {
   const has = ads.length > 0;
   const channels = new Set(ads.map((a) => a.channel)).size;
-  const pricedCount = ads.filter(a=>Number.isFinite(a.chargedPrice)).length;
+  const pricedCount = ads.filter((a) => Number.isFinite(a.chargedPrice)).length;
   return [
-    {key:'results',label:'返回广告',sub:'无逐阶段候选数',accent:ACCENTS.ad,icon:<ClusterOutlined/>,count:has?ads.length:null,metric:has?{label:'来源通道',value:channels}:null},
-    {key:'quotes',label:'有效报价',sub:'按广告计费单位统计条数',accent:ACCENTS.gsp,icon:<DollarOutlined/>,count:has?pricedCount:null,metric:has?{label:'有效报价',value:pricedCount}:null}
+    {
+      key: 'results',
+      label: '返回广告',
+      sub: '无逐阶段候选数',
+      accent: ACCENTS.ad,
+      icon: <ClusterOutlined />,
+      count: has ? ads.length : null,
+      metric: has ? { label: '来源通道', value: channels } : null,
+    },
+    {
+      key: 'quotes',
+      label: '有效报价',
+      sub: '按广告计费单位统计条数',
+      accent: ACCENTS.gsp,
+      icon: <DollarOutlined />,
+      count: has ? pricedCount : null,
+      metric: has ? { label: '有效报价', value: pricedCount } : null,
+    },
   ];
 }
 

@@ -121,7 +121,16 @@ const NAV_ICON: Record<string, ReactNode> = {
 };
 
 // 分组展示顺序(= 侧边菜单分区顺序)。必须与 nav.ts 的 group 值逐字一致。
-const GROUP_ORDER = ['首页','用户与内容','推荐与搜索','实验与增长','广告平台','数据与模型','平台运维','个人空间'] as const;
+const GROUP_ORDER = [
+  '首页',
+  '用户与内容',
+  '推荐与搜索',
+  '实验与增长',
+  '广告平台',
+  '数据与模型',
+  '平台运维',
+  '个人空间',
+] as const;
 
 const GROUP_ICON: Record<(typeof GROUP_ORDER)[number], ReactNode> = {
   个人空间: <UserOutlined />,
@@ -414,7 +423,8 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   const hasOwnControls =
     (isolatedRecall && path === '/recall-lab') ||
     (isolatedRank && path === '/strategy-lab') ||
-    (features.decisionExtensions && ['/feed', '/recommend', '/search', '/search-ads'].includes(path)) ||
+    (features.decisionExtensions &&
+      ['/feed', '/recommend', '/search', '/search-ads'].includes(path)) ||
     (import.meta.env.VITE_FEED_EXPOSURE_SANDBOX_ENABLED === 'true' && path === '/feed') ||
     (import.meta.env.VITE_NATURAL_EXPOSURE_SANDBOX_ENABLED === 'true' &&
       ['/recommend', '/search'].includes(path)) ||
@@ -426,7 +436,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     <nav aria-label="主导航">
       <Menu
         mode="inline"
-        selectedKeys={selectedKey?[selectedKey]:[]}
+        selectedKeys={selectedKey ? [selectedKey] : []}
         items={menuItems}
         onClick={({ key }) => {
           if (String(key).startsWith('/')) {
