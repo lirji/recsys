@@ -75,7 +75,8 @@ def broker(app):
     identity.wait(lambda: 'Kafka Server started' in identity.run('docker','logs',app.kafka), 'broker')
     for topic in (TOPIC, VISIBLE):
         identity.run('docker','exec',app.kafka,'/opt/kafka/bin/kafka-topics.sh','--bootstrap-server','localhost:9092',
-                     '--create','--topic',topic,'--partitions','1','--replication-factor','1')
+                     '--create','--topic',topic,'--partitions','1','--replication-factor','1','--config','cleanup.policy=delete',
+                     '--config','max.message.bytes=1048576')
     return target
 
 

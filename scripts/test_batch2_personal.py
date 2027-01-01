@@ -3,6 +3,16 @@ import batch2_personal as p
 
 
 class Personal(unittest.TestCase):
+    def test_broker_limits_match_seen(self):
+        from unittest.mock import Mock, patch
+        with patch.object(p.identity, 'run') as run, patch.object(p.identity, 'wait'):
+            p.broker(Mock())
+        calls=[call.args for call in run.call_args_list if '--create' in call.args]
+        self.assertEqual({args[args.index('--topic')+1] for args in calls},{p.TOPIC,p.VISIBLE})
+        for args in calls:
+            self.assertTrue({'cleanup.policy=delete','max.message.bytes=1048576'} <=
+                            {args[i+1] for i,key in enumerate(args) if key=='--config'})
+
     def test_binding_before_launch(self):
         out=[]
         p.run_case('15/visible-click', None, {}, lambda *args: out.append(args))
