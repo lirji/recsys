@@ -149,11 +149,13 @@ async function action(msg) {
     const offline=await request(pending,intent);
     await page.context().setOffline(false);
     const before=await request(pending,intent);
-    const seen=await page.waitForResponse(r=>r.url().startsWith(app+'/api/me/receipts/') &&
+    const seen=page.waitForResponse(r=>r.url().startsWith(app+'/api/me/receipts/') &&
       r.request().method()==='PUT' && r.request().postDataJSON().kind==='VISIBLE'
       && r.request().postDataJSON().exposureId===item.exposureId);
+    await page.getByRole('article').first().evaluate(el=>el.scrollIntoView({block:'end',behavior:'instant'}));
+    const qualified=await seen;
     const after=await request(pending);
-    return {lost,origin,lookup,same,conflict,other,offline,before,after,visible:await seen.json(),pending:pending.split('/').pop(),view:fresh.value};
+    return {lost,origin,lookup,same,conflict,other,offline,before,after,visible:await qualified.json(),pending:pending.split('/').pop(),view:fresh.value};
   }
   if(msg.kind==='pending')return request('/api/me/receipts/'+msg.id);
   throw Error('unknown');
