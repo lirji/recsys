@@ -1,3 +1,4 @@
+import { useSessionValue } from '../../hooks/useSessionValue';
 import { useState } from 'react';
 import { Alert, Button, Card, Grid, Input, Space, Table, Tag, Typography } from 'antd';
 import { DiffOutlined } from '@ant-design/icons';
@@ -76,6 +77,7 @@ function valid(result: Result, ids: number[]) {
 export default function ServingEvidence() {
   const { user } = useAuth();
   const compact = !Grid.useBreakpoint().md;
+  const [history, remember] = useSessionValue<Result[]>('serving-history', []);
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<Result>();
@@ -98,6 +100,7 @@ export default function ServingEvidence() {
       const { data } = await http.post<Result>('/api/debug/decisions', ids);
       if (!valid(data, ids)) throw new ClientError('CONSOLE_USER_DATA_UNAVAILABLE');
       setResult(data);
+      remember((old) => [data, ...old].slice(0, 20));
     } catch (e) {
       setFailure(toApiError(e).message);
     } finally {
@@ -150,6 +153,23 @@ export default function ServingEvidence() {
               </Space>
             </Space>
           </Card>
+          {history.length > 0 && (
+            <Space wrap>
+              {history.map((r, i) => (
+                <Button
+                  key={r.batch}
+                  disabled={busy}
+                  onClick={() => {
+                    setInput(r.rows.map((row) => row.itemId).join(', '));
+                    setResult(r);
+                    setFailure('');
+                  }}
+                >
+                  记录 {history.length - i} · {r.batch.slice(0, 8)}
+                </Button>
+              ))}
+            </Space>
+          )}
           {failure && <Alert type="error" showIcon message="对比失败" description={failure} />}
           {result && (
             <Card size="small" title={result.comparable ? '规则与 ONNX 排序' : '本次不可比较'}>
@@ -168,7 +188,8 @@ export default function ServingEvidence() {
                   />
                 )}
                 <Typography.Text type="secondary">
-                  批次 {result.batch} · 规则 {result.ruleMicros} μs · 模型 {result.modelMicros} μs
+                  请求 {result.requested} · 实际 {result.served} · {result.reason} · 批次{' '}
+                  {result.batch} · 规则 {result.ruleMicros} μs · 模型 {result.modelMicros} μs
                 </Typography.Text>
                 {result.comparable && (
                   <Typography.Text copyable={{ text: result.artifact ?? '' }}>

@@ -72,6 +72,7 @@ function Output({ batch }: { batch: Batch }) {
             请求 {labels[side.requested] ?? side.requested} · 实际执行{' '}
             {labels[side.served] ?? side.served}
           </p>
+          {side.artifact && <p>模型版本 {side.artifact}</p>}
           {side.reason && <p>{reasons[side.reason] ?? '本方案未完成，请检查诊断配置。'}</p>}
           <div className="action-note">
             {side.stages.map((s) => s.name + ' ' + s.ms.toFixed(2) + ' ms').join(' · ')}

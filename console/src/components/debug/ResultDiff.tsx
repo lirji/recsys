@@ -26,6 +26,7 @@ export default function ResultDiff<T>({
   keyOf,
   primary,
   columns,
+  independent = false,
   topK = 10,
 }: {
   aLabel: string;
@@ -35,8 +36,27 @@ export default function ResultDiff<T>({
   keyOf: (t: T) => number | string;
   primary: (t: T) => ReactNode;
   columns: DiffColumn<T>[];
+  independent?: boolean;
   topK?: number;
 }) {
+  if (independent)
+    return (
+      <>
+        <p>独立请求缺少同批候选与口径证明，仅并列快照。请在冻结模式进行名次对比。</p>
+        {[aItems, bItems].map((items, i) => (
+          <section key={i}>
+            <strong>{i ? bLabel : aLabel}</strong>
+            <ol>
+              {items.map((item, k) => (
+                <li key={k}>
+                  {primary(item)} · {columns.map((c) => c.label + ' ' + c.get(item)).join(' · ')}
+                </li>
+              ))}
+            </ol>
+          </section>
+        ))}
+      </>
+    );
   const mapA = new Map<string, { t: T; rank: number }>();
   aItems.forEach((t, i) => mapA.set(String(keyOf(t)), { t, rank: i + 1 }));
   const mapB = new Map<string, { t: T; rank: number }>();
@@ -66,7 +86,8 @@ export default function ResultDiff<T>({
   const onlyB = keys.filter((k) => mapB.has(k) && !mapA.has(k)).length; // 新增
   const onlyA = keys.filter((k) => mapA.has(k) && !mapB.has(k)).length; // 掉出
 
-  const fmt = (c: DiffColumn<T>, n: number | null) => (n == null ? '—' : c.fmt ? c.fmt(n) : String(n));
+  const fmt = (c: DiffColumn<T>, n: number | null) =>
+    n == null ? '—' : c.fmt ? c.fmt(n) : String(n);
 
   const rankCell = (rankA: number | null, rankB: number | null) => {
     if (rankA == null) return <Tag color="blue">新增 #{rankB}</Tag>;
@@ -86,7 +107,12 @@ export default function ResultDiff<T>({
   };
 
   const antdColumns = [
-    { title: '名次变化', key: 'rank', width: 168, render: (_: unknown, r: Row) => rankCell(r.rankA, r.rankB) },
+    {
+      title: '名次变化',
+      key: 'rank',
+      width: 168,
+      render: (_: unknown, r: Row) => rankCell(r.rankA, r.rankB),
+    },
     { title: '对象', key: 'name', render: (_: unknown, r: Row) => r.name },
     ...columns.map((c, ci) => ({
       title: c.label,
@@ -114,7 +140,15 @@ export default function ResultDiff<T>({
 
   return (
     <div>
-      <div style={{ marginBottom: 12, display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>
+      <div
+        style={{
+          marginBottom: 12,
+          display: 'flex',
+          gap: 12,
+          flexWrap: 'wrap',
+          alignItems: 'center',
+        }}
+      >
         <Typography.Text type="secondary" style={{ fontSize: 12 }}>
           A = {aLabel}
         </Typography.Text>

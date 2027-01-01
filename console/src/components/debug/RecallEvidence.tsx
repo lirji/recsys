@@ -26,7 +26,12 @@ function side(raw: unknown) {
       new Set(items).size === items.length &&
       (status === 'OK') === items.length > 0,
   );
-  return { status, items };
+  return {
+    status,
+    items,
+    raw: row.raw == null ? undefined : integer(row.raw, items.length, 100000),
+    micros: row.micros == null ? undefined : integer(row.micros, 0, Number.MAX_SAFE_INTEGER),
+  };
 }
 async function compare(identity: ExposureIdentity, signal: AbortSignal) {
   const response = await http.post<unknown>(
@@ -56,8 +61,9 @@ function Batch({ identity }: { identity: ExposureIdentity }) {
     retry: false,
   });
   const d = query.isFetching || query.isError ? undefined : query.data;
-  const common = d?.left.items.filter((id) => d.right.items.includes(id)) ?? [];
+
   const ok = d && d.left.status === 'OK' && d.right.status === 'OK';
+  const common = ok ? d.left.items.filter((id) => d.right.items.includes(id)) : [];
   return (
     <>
       <div>
@@ -90,6 +96,11 @@ function Batch({ identity }: { identity: ExposureIdentity }) {
           </Card>
           {[d.left, d.right].map((part, i) => (
             <Card key={i} title={i ? 'Swing' : 'ItemCF'} extra={<Tag>{labels[part.status]}</Tag>}>
+              <p>
+                原始 {part.raw ?? '未知'} · 去重贡献{' '}
+                {['OK', 'EMPTY'].includes(part.status) ? part.items.length : '未知'} · 耗时{' '}
+                {part.micros == null ? '未知' : part.micros + ' μs'}
+              </p>
               {part.items.length ? (
                 <div className="command-detail">
                   {part.items.map((id, k) => (

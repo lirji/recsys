@@ -350,6 +350,7 @@ function NaturalPage({ mode }: { mode: NaturalKind }) {
       >
         {selected.length === 2 && (
           <ResultDiff
+            independent
             aLabel={selected[0].params.query || '推荐 A'}
             bLabel={selected[1].params.query || '推荐 B'}
             aItems={selected[0].data.items}

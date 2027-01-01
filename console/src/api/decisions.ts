@@ -155,6 +155,7 @@ export function result(value: unknown, request: Compare, batchId?: string) {
     return {
       requested: s.requested,
       served,
+      artifact: s.artifact === undefined ? undefined : identifier(s.artifact),
       status,
       reason: s.reason === undefined ? '' : identifier(s.reason),
       stages,

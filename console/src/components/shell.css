@@ -1,0 +1,68 @@
+.shell-brand {
+  padding: var(--gap-section) var(--gap-page) 14px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border-bottom: 1px solid var(--divider);
+}
+.shell-logo-badge {
+  width: 28px;
+  height: 28px;
+  border-radius: 9px;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 15px;
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--brand) 16%, transparent),
+    rgba(6, 182, 212, 0.16)
+  );
+  border: 1px solid color-mix(in srgb, var(--brand) 28%, transparent);
+}
+.shell-logo {
+  font-size: 17px;
+  font-weight: 800;
+  letter-spacing: 0.3px;
+  background: linear-gradient(120deg, var(--brand), #6366f1, #06b6d4);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  color: transparent;
+}
+.shell-brand--collapsed {
+  justify-content: center;
+  padding-inline: 0;
+}
+.shell-header {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  box-shadow: 0 1px 8px -3px rgba(20, 40, 90, 0.14);
+}
+.shell-fold {
+  font-size: 17px;
+  color: var(--secondary);
+}
+.shell-fold:hover {
+  color: var(--brand);
+}
+/* 选中项左侧强调条,给菜单更多色彩识别度 */
+.shell-sider .ant-menu-item {
+  position: relative;
+}
+.shell-sider .ant-menu-item-selected::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 6px;
+  bottom: 6px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--brand);
+}
+/* 收起成图标栏时:隐藏分组标题,让它是干净的图标轨 */
+.shell-sider .ant-menu-inline-collapsed .ant-menu-item-group-title {
+  display: none;
+}

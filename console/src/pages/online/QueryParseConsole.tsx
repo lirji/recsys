@@ -1,3 +1,5 @@
+import { Link, useLocation } from 'react-router-dom';
+import { features } from '../../config/features';
 import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Button, Card, Descriptions, Input, Space, Table, Tag, Typography } from 'antd';
@@ -15,9 +17,10 @@ import TracePanel from '../../components/explain/TracePanel';
 type QueryParams = { userId: number; q: string };
 
 export default function QueryParseConsole() {
+  const draft = useLocation().state?.parseDraft;
   const { applied, setApplied, key, userId } = useDebugParams<QueryParams>({
     userId: 1,
-    q: 'action comedy',
+    q: features.operations && typeof draft === 'string' ? draft : 'action comedy',
   });
   const [q, setQ] = useState(applied.q);
 
@@ -59,6 +62,11 @@ export default function QueryParseConsole() {
           >
             解析
           </Button>
+          {features.operations && (
+            <Link to="/search" state={{ searchDraft: q }}>
+              带入搜索草稿
+            </Link>
+          )}
         </Space>
       </Card>
       <DebugSnapshot applied={applied} dirty={dirty} />
@@ -72,11 +80,22 @@ export default function QueryParseConsole() {
             <Descriptions.Item label="normalized">{sq.normalized}</Descriptions.Item>
             <Descriptions.Item label="rewrites">
               {sq.rewrites?.length ? (
-                sq.rewrites.map((r) => <Tag key={r}>{r}</Tag>)
+                sq.rewrites.map((r) => (
+                  <Tag key={r}>
+                    {r}
+                    {sq.evidence && ' · ' + sq.evidence.sources[sq.rewrites.indexOf(r)]}
+                  </Tag>
+                ))
               ) : (
                 <Typography.Text type="secondary">无</Typography.Text>
               )}
             </Descriptions.Item>
+            {features.operations && (
+              <Descriptions.Item label="向量耗时与状态">
+                {sq.evidence?.vectorMicros == null ? '未知' : sq.evidence.vectorMicros + ' μs'} ·{' '}
+                {sq.evidence?.vectorState ?? '未知'}
+              </Descriptions.Item>
+            )}
             <Descriptions.Item label="embedding">
               {embDim > 0 ? (
                 <span className="mono">
@@ -88,7 +107,7 @@ export default function QueryParseConsole() {
                   …]
                 </span>
               ) : (
-                <Typography.Text type="secondary">无(LLM/BGE 未就绪 → 词法兜底)</Typography.Text>
+                <Typography.Text type="secondary">未返回向量</Typography.Text>
               )}
             </Descriptions.Item>
           </Descriptions>

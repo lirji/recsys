@@ -1,3 +1,5 @@
+import { Link } from 'react-router-dom';
+import { features } from '../../config/features';
 import ItemMetaNotice from '../../components/explain/ItemMetaNotice';
 import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
@@ -54,6 +56,7 @@ function LegacyFeedConsole() {
   });
 
   const entries = useMemo(() => query.data?.entries ?? [], [query.data]);
+  const mix = query.data?.mix;
   const adCount = entries.filter((e) => e.ad).length;
   // 只给自然结果查元数据(广告标题走广告侧,feed entry 未携带);裸 #itemId 显示成真实标题。
   const meta = useItemMeta(
@@ -103,6 +106,23 @@ function LegacyFeedConsole() {
         </Space>
       </Card>
       <DebugSnapshot applied={applied} dirty={dirty} />
+      {features.operations && query.data && (
+        <p>
+          广告频控 ·{' '}
+          {mix?.state === 'ok'
+            ? mix.beforeCap + ' → ' + mix.afterCap
+            : mix?.state === 'disabled'
+              ? '未启用或缺查询词'
+              : mix?.state === 'unavailable'
+                ? '广告服务降级，保留自然结果'
+                : '缺少阶段证据'}{' '}
+          · 实际插入位{' '}
+          {entries
+            .filter((x) => x.ad)
+            .map((x) => x.position)
+            .join('、') || '无'}
+        </p>
+      )}
       <ItemMetaNotice meta={meta} />
 
       {query.isSuccess && (
@@ -170,7 +190,17 @@ function LegacyFeedConsole() {
                 </div>
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <Space size={8} wrap>
-                    {e.ad ? <Tag color="gold">赞助</Tag> : null}
+                    {e.ad ? (
+                      <>
+                        <Tag color="gold">赞助</Tag>
+                        {mix?.titles[e.adIdText ?? '']}
+                        {features.operations &&
+                          features.catalogPages &&
+                          /^[1-9]\d*$/.test(e.adIdText ?? '') && (
+                            <Link to={'/advertiser/ad/' + e.adIdText}>广告详情</Link>
+                          )}
+                      </>
+                    ) : null}
                     {!e.ad && meta.lookup(e.itemId)?.title ? (
                       <>
                         <Typography.Text strong className="item-title">

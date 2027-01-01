@@ -371,6 +371,7 @@ function FeedPage() {
       >
         {selected.length === 2 && (
           <ResultDiff
+            independent
             aLabel={selected[0].params.query || '混排 A'}
             bLabel={selected[1].params.query || '混排 B'}
             aItems={selected[0].data.items}
