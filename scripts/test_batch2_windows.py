@@ -5,6 +5,30 @@ import batch2_windows as win
 
 
 class Windows(unittest.TestCase):
+    def test_joint_mapper_classpath(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        engine, behavior = 'recsys-rec-engine', 'recsys-behavior'
+        with tempfile.TemporaryDirectory() as tmp, patch.object(win, 'execute') as run, \
+                patch.object(win, 'PROJECT', Path(tmp)):
+            base = Path(tmp)
+            jar = base/engine/'target/test-support/recsys-rec-engine-1.0-test-support.jar'
+            other = base/'other'/jar.name
+            for name in (engine, behavior):
+                target = base/name/'target'
+                target.mkdir(parents=True)
+                deps = [str(other)] + ([str(jar)] if name == behavior else [])
+                (target/'probe.txt').write_text(win.os.pathsep.join(deps))
+            for modules in ([behavior], [engine, behavior], [behavior, engine]):
+                _, java = win.compile_host(base, dict(m2=tmp), modules, 'Batch2FeedbackHost', 'probe')
+                paths = java[-1].split(win.os.pathsep)
+                self.assertEqual(paths.count(str(jar)), int(engine not in modules))
+                self.assertEqual(paths.count(str(base/engine/'target/classes')), int(engine in modules))
+                self.assertEqual(paths.count(str(other)), 1)
+                javac = run.call_args.args[0]
+                self.assertEqual(javac[javac.index('-cp')+1], java[-1])
+
     def setUp(self):
         self.events = []
         for n, (ts, item, action) in enumerate([(1, 2, 'CLICK'), (2, 3, 'CLICK'), (4, 2, 'IMPRESSION'),
