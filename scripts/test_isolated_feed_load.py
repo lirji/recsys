@@ -8,6 +8,14 @@ from check_isolated_feed_load import summarize
 
 
 class WindowTest(unittest.TestCase):
+    def test_gateway_method_signature(self):
+        for cls in ('RecallGatewayProbe', 'MixedGatewayProbe'):
+            xml = load.ElementTree.fromstring(f'<testsuite><testcase classname="com.recsys.recengine.{cls}" name="compare(Path)"/></testsuite>')
+            self.assertTrue(load.matches_methods(xml, cls, 'compare'))
+            self.assertFalse(load.matches_methods(xml, 'Other', 'compare'))
+            xml[0].set('name', 'compare(String)')
+            self.assertFalse(load.matches_methods(xml, cls, 'compare'))
+
     def setUp(self):
         self.rows = [
             {

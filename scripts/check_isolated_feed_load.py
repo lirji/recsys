@@ -279,6 +279,14 @@ def verify_cold(rows):
             check('first' not in r and 'second' not in r, 'COLD_NOT_READY')
 
 
+def matches_methods(doc, classname, tests):
+    # 两个网关探针共用注入 @TempDir Path 的方法，Surefire 报告包含形参类型。
+    expected = ['compare(Path)'] if classname in ('RecallGatewayProbe', 'MixedGatewayProbe') and tests == 'compare' else tests.split('+')
+    cases = doc.findall('testcase')
+    return (all(c.attrib['classname'] == 'com.recsys.recengine.' + classname for c in cases)
+            and sorted(c.attrib['name'] for c in cases) == sorted(expected))
+
+
 def suite(root, env, test, options, name):
     module = ROOT / 'recsys-rec-engine/target/surefire-reports'
     start = time.time_ns()
@@ -311,7 +319,7 @@ def suite(root, env, test, options, name):
     doc = ElementTree.parse(xml).getroot()
     check(
         result == 0
-        and sorted(case.attrib['name'] for case in doc.findall('testcase')) == sorted(tests.split('+'))
+        and matches_methods(doc, classname, tests)
         and all(int(doc.attrib[key]) == 0 for key in ('skipped', 'errors', 'failures')),
         'probe failed or skipped',
     )
