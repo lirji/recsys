@@ -33,6 +33,7 @@ export function profile(table: ReportTable) {
     missing: rate(missing),
     duplicates: rate(duplicates),
     cutoff: valid && cutoff && cutoff <= 8640000000000000 ? cutoff : null,
+    maxAgeMinutes: valid ? count('max_age_minutes') : undefined,
     rule: single('rule_version'),
     limits,
     failed,

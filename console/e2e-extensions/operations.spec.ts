@@ -27,7 +27,8 @@ test('质量中心保留文件筛选，区分零值与缺口', async ({ page }) 
           ['missing_count', '0'],
           ['sample_count', '10'],
           ['rule_version', 'behavior-v1'],
-          ['cutoff_ms', '1798761600000'],
+          ['cutoff_ms', '1577836800000'],
+          ['max_age_minutes', '60'],
         ],
       },
     }),
@@ -36,6 +37,7 @@ test('质量中心保留文件筛选，区分零值与缺口', async ({ page }) 
   await expect(page.getByText('检查失败').first()).toBeVisible({ timeout: 4000 });
   await expect(page.getByText('0.00%', { exact: true })).toBeVisible();
   await expect(page.getByText('未检查', { exact: true }).first()).toBeVisible();
+  await expect(page.getByText('已过期 · 时限 60 分钟')).toBeVisible();
   await screens(page, 'quality');
   await page.getByRole('link', { name: '查看原表' }).click();
   await expect(page.getByText('明细').first()).toBeVisible();

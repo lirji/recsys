@@ -33,6 +33,19 @@ function Profile({ table }: { table: ReportTable }) {
             : age < 0
               ? '时间超前，待核对'
               : '读取时距今 ' + Math.floor(age / 60000) + ' 分钟'}
+          {age !== null && age >= 0 && (
+            <div>
+              {p.maxAgeMinutes ? (
+                age > p.maxAgeMinutes * 60000 ? (
+                  <Tag color="warning">已过期 · 时限 {p.maxAgeMinutes} 分钟</Tag>
+                ) : (
+                  '时限内 · ' + p.maxAgeMinutes + ' 分钟'
+                )
+              ) : (
+                '未提供时限，无法判断是否过期'
+              )}
+            </div>
+          )}
         </div>
         <div>
           样本行数

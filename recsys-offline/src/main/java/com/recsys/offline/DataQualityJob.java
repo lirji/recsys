@@ -89,6 +89,12 @@ public class DataQualityJob implements OfflineJob {
 
         // 全量去重成本独立开关。记录最大事件时间，不以文件修改时间替代数据水位。
         if (args.containsOption("quality-profile")) {
+            // 时效由作业调用方显式提供，旧文件没有时限时不推断其有效性。
+            if (args.containsOption("quality-max-age-minutes")) {
+                int minutes = intArg(args, "quality-max-age-minutes", 0);
+                if (minutes <= 0) throw new PublicErrorException(ErrorCode.JOB_INVALID_ARGUMENT);
+                report.put("max_age_minutes", Integer.toString(minutes));
+            }
             report.put("rule_version", "behavior-v1");
             report.put("min_coverage", Double.toString(minCoverage));
             report.put("max_ece", Double.toString(maxEce));

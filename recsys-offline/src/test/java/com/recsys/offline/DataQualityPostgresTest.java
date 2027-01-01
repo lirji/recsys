@@ -42,7 +42,8 @@ class DataQualityPostgresTest {
     @Test void profileCountsExtraCompleteKeysAndSeparatesMissingRows() throws Exception {
         seed();
         primary.execute("INSERT INTO user_behavior(user_id,item_id,action,offset_s) VALUES (1,1,'CLICK',-864000)");
-        var m = metrics(run("freeze","--quality-profile"));
+        var m = metrics(run("freeze","--quality-profile","--quality-max-age-minutes=60"));
+        assertEquals("60",m.get("max_age_minutes"));
         assertEquals("7",m.get("sample_count"));
         assertEquals("1",m.get("missing_count"));
         assertEquals("1",m.get("duplicate_count"));
