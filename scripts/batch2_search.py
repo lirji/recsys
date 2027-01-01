@@ -177,6 +177,9 @@ def evaluate(queries, rows):
 
 # 场景相互独立建库。外部 14、34、08 等前置由总控按批次复核。
 SCENARIOS = {
+    '40/ablation': dict(requires=[], fault=None),
+    '40/budget': dict(requires=[], fault='SEMANTIC_TIMEOUT'),
+    '40/compare': dict(requires=['40/ablation'],fault=None),
     '39/suggest': dict(requires=[], fault=None),
     '39/ime': dict(requires=['39/suggest'], fault=None),
     '39/race': dict(requires=['39/suggest'], fault='REDIS_DISCONNECTED'),
@@ -537,6 +540,10 @@ def build(directory, m2, label, source='Batch2SearchHost'):
     env = {k: v for k, v in os.environ.items() if k in ('HOME', 'TMPDIR', 'PATH', 'USER', 'LANG', 'JAVA_HOME')}
     env['MAVEN_OPTS'] = '-XX:ActiveProcessorCount=2 -Xmx1g'
     modules = ['recsys-rec-engine', 'recsys-offline']
+    sources = [PROJECT/'scripts/Batch2SearchHost.java']
+    if source=='Batch2ImageHost':
+        modules.append('recsys-gateway')
+        sources.append(PROJECT/'scripts/Batch2ImageHost.java')
     with (directory/'build.log').open('w') as out:
         subprocess.run(['mvn', '-o', '-B', '-Dmaven.repo.local='+str(m2), '-Dsearch.owner='+label,
                         '-pl', ','.join(modules), '-am', 'test-compile', 'dependency:build-classpath',
@@ -549,9 +556,9 @@ def build(directory, m2, label, source='Batch2SearchHost'):
                        (target/'search-deps.txt').read_text().strip()])
         deps = os.pathsep.join(cp)
         subprocess.run(['javac', '-J-Dsearch.owner='+label, '-proc:none', '-cp', deps, '-d', directory,
-                        PROJECT/'scripts'/(source+'.java')], stdout=out, stderr=subprocess.STDOUT,
+                        *sources], stdout=out, stderr=subprocess.STDOUT,
                        cwd=PROJECT, env=env, timeout=60, check=True)
-    return env, ['java', '-XX:ActiveProcessorCount=2', '-Xmx1g', '-Dsearch.owner='+label,
+    return env, ['java', '-XX:ActiveProcessorCount=2', '-Xmx2g', '-Dsearch.owner='+label,
                  '-cp', deps, 'com.recsys.recengine.personal.'+source]
 
 
@@ -670,9 +677,202 @@ def verify_personal(case,rows):
     return 'PASS','SUGGESTION_RACES_VERIFIED'
 
 
+BGE = {'model.onnx':'2a8173184ec45ef297361ad784f6ee77196ffb8c08641b3276924c154f63dfb5',
+       'vocab.txt':'07eced375cec144d27c900241f3e339478dec958f92fddbc551f295c992038a3'}
+SPACE = '/'.join([*BGE.values(),'cls','true','256'])
+
+
+def compare_report(labels, rows, name):
+    summary = summarize_pool(labels,rows,ARMS)
+    stats = {}
+    index = {q['queryId']:q for q in labels}
+    order = {}
+    scores = []
+    for i,row in enumerate(rows):
+        q = index[row['queryId']]
+        family = q['familyId']
+        shift = order.setdefault(family,len(order)%5)
+        check(row['arm']==ARMS[(shift+i)%5] and row['queryId']==labels[i//5]['queryId'])
+        check(row['cold']==(name=='normal' and i<5))
+        if row['status'] in ('ok','fallback'):
+            if row['arm'] in ('english','semantic'):
+                check(row['routes']==[row['arm']])
+            else:
+                lex,sem,pair = row['routes']
+                check(all(x in ('OK','FAILED','TIMEOUT','OFF','REJECTED') for x in (lex,sem,pair)))
+                check(('OK' in (lex,sem)) and (sem=='OFF')==(row['arm']=='lexical')
+                      and (pair=='OFF' or row['arm']=='rerank') and row['model']==(pair=='OK'))
+                wanted = 'search-v1+lex'+('+sem' if row['arm']!='lexical' else '')+('+pair' if pair!='OFF' else '')
+                served = 'search-v1'+''.join('+'+k for k,status in zip(('lex','sem','pair'),(lex,sem,pair)) if status=='OK')
+                check((row['wanted'],row['served'])==(wanted,served)
+                      and (row['status']=='ok')==(wanted==served) and len(row['items'])==len(row['ranks']))
+                rr = []
+                for item,(l,s) in zip(row['items'],row['ranks']):
+                    check(type(l) is type(s) is int and 0<=l<=100 and 0<=s<=100 and l+s>0
+                          and (lex=='OK' or not l) and (sem=='OK' or not s))
+                    if q['group'] in ('year','wrong-year'):
+                        check(l>0)
+                    rr.append((-(1/(60+l) if l else 0)-(.8/(60+s) if s else 0),int(item)))
+                if not row['model']:
+                    check(rr==sorted(rr))
+        scores.append(dict(row,snapshot='fixed'))
+    # 稀疏真值中未匹配项全部是已标注的 0，不能把未知物品当成 0。
+    universe = {item for row in rows for item in row['items']}
+    pool = [dict(q,positive=bool(q['itemIds']),snapshot='fixed',
+                 grades={i:3 if i in q['itemIds'] else 0 for i in universe.union(q['itemIds'])}) for q in labels]
+    metrics = evaluate(pool,scores)
+    for arm in ARMS:
+        sample = [r for r in rows if r['arm']==arm]
+        stats[arm] = dict(model=sum(bool(r.get('model')) for r in sample),
+                          cold=[r['us'] for r in sample if r['cold']],
+                          warmP95=sorted(r['us'] for r in sample if not r['cold'])[ceil(sum(not r['cold'] for r in sample)*.95)-1])
+    return dict(groups=summary, comparisons=metrics['comparisons'], coverage=stats)
+
+
+def ablation(root,resources,emit):
+    data = Path(resources['data'])
+    python = Path(os.getenv('BATCH2_SEARCH_PYTHON',''))
+    if not python.is_absolute() or not python.is_file() or not (data/'search-public').is_dir() or not (data/'bge').is_dir():
+        emit('blocked',dict(reason='SEARCH_ARTIFACTS_REQUIRED'))
+        return
+    for filename,pin in BGE.items():
+        pinned(data/'bge'/filename,pin)
+    audit,groups = pools(data)
+    label = owner(resources['runId'],'ablation')
+    env,command = build(root,resources['m2'],label)
+    emit('ready',dict(space=SPACE, training=TRAIN, normal=[700,500,75],diagnostic=[2500,2000,300],
+                      threshold=.64, weights=[1,.8],limit=100, head=32, scope='test',
+                      omitted='LEGACY_NO_VECTOR_AUTHORIZATION', audit=audit))
+    results = {}
+    for key in ('public','independent'):
+        docs,labels = groups[key]
+        directory = root/key
+        meta = write_pool(directory,docs,labels,resources['revision'])
+        check((meta['snapshot'],meta['truth'])==POOL_PINS[key])
+        with (directory/'training.log').open('w') as log:
+            subprocess.run([python,'-B',PROJECT/'recsys-offline/train/train_search_pairs.py','--scope','test',
+                            '--dataset',meta['snapshot'],'--bundle',directory/'pair'],
+                           env=dict(env,OMP_NUM_THREADS='1',MKL_NUM_THREADS='1'),cwd=directory,
+                           stdout=log,stderr=subprocess.STDOUT,timeout=360,check=True)
+        pair = (directory/'pair/pair.json').read_bytes()
+        (directory/'inputs.json').write_bytes(encoded(dict(snapshot=meta['snapshot'],model=hashlib.sha256(pair).hexdigest())))
+        with database(label,'pgvector/pgvector:pg16') as (pg,cid), (directory/'host.log').open('w') as log:
+            subprocess.run([*command,'ablation',directory],env=dict(env,**pg,BGE_MODEL=str(data/'bge/model.onnx'),
+                            BGE_VOCAB=str(data/'bge/vocab.txt')),timeout=1200,check=True,stdout=log,stderr=subprocess.STDOUT)
+        raw = json.loads((directory/'arms.json').read_text())
+        raw.update(container=cid,truth=public_truth(labels),manifest=json.loads(pair),ids=sorted(str(d['itemId']) for d in docs))
+        with (directory/'arms.jsonl').open('wb') as stream:
+            for name in ('normal','diagnostic'):
+                for row in raw[name]:
+                    stream.write(encoded(dict(row,snapshot=meta['snapshot'],budget=name))+b'\n')
+        results[key] = raw
+    emit('observed',results)
+
+
+def compare_case(root,resources,emit):
+    # 只允许同一封存批次下已经通过的消融结果；不接受来自外部的替代排名。
+    directory = root.parents[1]/'ablation'/'1'
+    path = directory/'events.jsonl'
+    if not path.is_file() or not (directory/'result.json').is_file():
+        emit('blocked',dict(reason='SAME_RUN_ABLATION_REQUIRED'))
+        return
+    result = json.loads((directory/'result.json').read_text())
+    check(result['status']=='PASS' and result['runId']==resources['runId']
+          and result['revision']==resources['revision'] and result['case']=='ablation')
+    lines = pinned(path,result['eventsSha256']).splitlines()
+    source = [json.loads(line) for line in lines]
+    check([r['stage'] for r in source]==['begin','ready','observed','closed']
+          and all(r['binding']['runId']==resources['runId'] for r in source))
+    emit('ready',dict(source=result['eventsSha256'],config=source[1]['data'],draws=2000,seed=20261230))
+    values = source[2]['data']
+    reports = {}
+    with (root/'paired-deltas.csv').open('w',newline='') as f:
+        w = csv.writer(f)
+        w.writerow(['pool','budget','contrast','metric','queries','families','delta','p025','p975'])
+        for name,raw in values.items():
+            reports[name] = {}
+            for budget in ('normal','diagnostic'):
+                report = compare_report(raw['truth'],raw[budget],budget)
+                reports[name][budget] = report
+                for contrast,metrics in report['comparisons'].items():
+                    for metric,row in metrics.items():
+                        w.writerow([name,budget,contrast,metric,row['n'],row['families'],
+                                    row.get('delta'),*(row['interval'] or [None,None])])
+    emit('observed',dict(values=values,reports=reports))
+
+
+def budget_case(root,resources,emit):
+    label = owner(resources['runId'],'budget')
+    docs = [document(10,word('海上')),document(11,word('海上公园')),document(12,word('海岛'))]
+    (root/'catalog.json').write_bytes(encoded(docs))
+    (root/'inputs.json').write_bytes(encoded(dict(snapshot=digest(docs))))
+    env,command = build(root,resources['m2'],label)
+    with database(label) as (pg,cid), (root/'host.log').open('w') as log:
+        subprocess.run([*command,'budget',root],env=dict(env,**pg),timeout=150,
+                       stdout=log,stderr=subprocess.STDOUT,check=True)
+        raw = json.loads((root/'budget.json').read_text())
+        for stage in ('ready','fault','observed','disabled','recovered'):
+            emit(stage,dict(target=cid,**raw[stage]))
+
+
+def verify_budget(rows):
+    ready,fault,observed,disabled,restored = [r['data'] for r in rows]
+    golden = ['10','11','12']
+    check(fault['active']==2 and disabled['active']==0)
+    for row in (ready,restored['result']):
+        check(row['status']=='ok' and row['routes']==['OK','OK','OFF'] and row['items']==golden
+              and row['ranks']==[[1,3],[2,2],[0,1]])
+    for row in (fault['first'],fault['second']):
+        check(row['status']=='fallback' and row['us']>=499000 and row['routes']==['OK','TIMEOUT','OFF']
+              and row['items']==['10','11'])
+    check(observed['saturated']['routes']==['OK','REJECTED','OFF']
+          and observed['saturated']['items']==['10','11'])
+    for key in ('year','both'):
+        check(observed[key]['status']=='error' and not observed[key]['items'])
+    check(observed['version']['routes']==['FAILED','OK','OFF'] and observed['version']['items']==['12','11','10'])
+    for key in ('nan','short'):
+        check(observed[key]['status']=='fallback' and observed[key]['items']==golden
+              and observed[key]['routes']==['OK','OK','FAILED'])
+    return 'PASS','PIPELINE_BUDGET_VERIFIED'
+
+
+def verify_ablation(case,rows):
+    ready,raw = [r['data'] for r in rows]
+    if case=='compare':
+        check(ready['draws']==2000 and ready['seed']==20261230 and re.fullmatch('[a-f0-9]{64}',ready['source']))
+        ready,raw,reports = ready['config'],raw['values'],raw['reports']
+    check(ready['space']==SPACE and ready['training']==TRAIN and ready['normal']==[700,500,75]
+          and ready['diagnostic']==[2500,2000,300] and ready['threshold']==.64 and ready['weights']==[1,.8]
+          and ready['limit']==100 and ready['head']==32 and ready['scope']=='test'
+          and ready['omitted']=='LEGACY_NO_VECTOR_AUTHORIZATION' and set(raw)=={'public','independent'})
+    for key,group in raw.items():
+        snapshot,truth = POOL_PINS[key]
+        expected = hashlib.sha256(('title-genres-v1/mean-positive-v2/'+SPACE+'/test/'+snapshot+'/1537799250').encode()).hexdigest()
+        check(group['head']['dataset']==snapshot==group['manifest']['dataset'] and group['head']['active'] is True
+              and group['head']['valid'] is True and group['head']['tokenizer']=='title-grams-v1'
+              and group['head']['revision']==dict(public=9,independent=3)[key]
+              and group['manifest']['trainingFamilies']==500 and group['manifest']['heldoutFamilies']==100
+              and .95<=group['manifest']['correct']<=1
+              and group['space']==SPACE and group['vector']==expected and group['model']==digest(group['manifest'])
+              and group['manifest']['source']=='SANDBOX' and group['manifest']['scope']=='test'
+              and digest(group['truth'])==truth and digest(group['ids'])==ID_PINS[key]
+              and group['coverage']==len(group['ids']))
+        allowed = set(group['ids'])
+        for budget in ('normal','diagnostic'):
+            values = group[budget]
+            check(all(set(r['items'])<=allowed for r in values))
+            report = compare_report(group['truth'],values,budget)
+            check(report['coverage']['rerank']['model']>0)
+            if case=='compare':
+                check(report==reports[key][budget])
+    return 'PASS','SYNTHETIC_ABLATION_VERIFIED' if case=='ablation' else 'PAIRED_REPLAY_VERIFIED'
+
+
 def run_case(key, root, resources, emit):
     check(key in SCENARIOS)
     case = key.split('/')[1]
+    if key.startswith('40/'):
+        return {'ablation':ablation, 'budget':budget_case,'compare':compare_case}[case](root,resources,emit)
     if key.startswith('39/'):
         return personal_case(case,root,resources,emit)
     if case=='holdout':
@@ -693,6 +893,11 @@ def verify_case(spec, rows):
     """依据事务中断前后的原始水位、内容和排名复核，拒绝只提供故障标记。"""
     try:
         case = rows[0]['binding']['case']
+        if case in ('ablation','budget','compare'):
+            try:
+                return verify_budget(rows) if case=='budget' else verify_ablation(case,rows)
+            except (ValueError, KeyError, TypeError, IndexError):
+                return 'FAIL','SEARCH_ABLATION_MISMATCH'
         if case in ('suggest','ime','race'):
             try:
                 return verify_personal(case,rows)

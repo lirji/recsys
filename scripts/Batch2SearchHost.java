@@ -16,6 +16,12 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.sql.SQLException;
 import java.util.*;
+import com.recsys.recall.PublishedVectorIndex;
+import com.recsys.recall.persistence.mapper.derived.PublishedVectorMapper;
+import com.recsys.recall.CrossEncoderReranker;
+import com.recsys.embedding.EmbeddingProperties;
+import com.recsys.embedding.LocalBgeEmbeddingClient;
+import com.recsys.offline.DatasetVectorsJob;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
 import com.recsys.common.personal.PersonalIdentity;
@@ -53,7 +59,9 @@ public final class Batch2SearchHost {
     final String dataset="d".repeat(64);
     final TitleDictionary dictionary;
 
-    Batch2SearchHost(Path directory) throws Exception {
+    Batch2SearchHost(Path directory) throws Exception { this(directory,true); }
+
+    Batch2SearchHost(Path directory,boolean seed) throws Exception {
         root=directory;
         String port=System.getenv("PGPORT");
         if(!port.matches("[0-9]{1,5}")) throw new IllegalArgumentException();
@@ -63,15 +71,17 @@ public final class Batch2SearchHost {
         var source=new DriverManagerDataSource(url,user,password);
         db=new JdbcTemplate(source);
         sessions=new SqlSessionTemplate(SpringSqlSessions.create(source,"classpath*:mapper/content/primary/**/*.xml"));
-        db.execute("""
-            CREATE TABLE item(item_id bigint PRIMARY KEY,title text NOT NULL,category text NOT NULL);
-            COMMENT ON TABLE item IS '隔离合成目录';
-            COMMENT ON COLUMN item.item_id IS '测试物品编号';
-            COMMENT ON COLUMN item.title IS '目录标题';
-            COMMENT ON COLUMN item.category IS '目录分类';
-            """);
-        for(var script:List.of("V001__aliases.sql","V002__title_dictionary.sql"))
-            db.execute(new ClassPathResource("db/search/"+script).getContentAsString(StandardCharsets.UTF_8));
+        if(seed) {
+            db.execute("""
+                CREATE TABLE item(item_id bigint PRIMARY KEY,title text NOT NULL,category text NOT NULL);
+                COMMENT ON TABLE item IS '隔离合成目录';
+                COMMENT ON COLUMN item.item_id IS '测试物品编号';
+                COMMENT ON COLUMN item.title IS '目录标题';
+                COMMENT ON COLUMN item.category IS '目录分类';
+                """);
+            for(var script:List.of("V001__aliases.sql","V002__title_dictionary.sql"))
+                db.execute(new ClassPathResource("db/search/"+script).getContentAsString(StandardCharsets.UTF_8));
+        }
         inputs=JSON.readValue(root.resolve("inputs.json").toFile(),new com.fasterxml.jackson.core.type.TypeReference<>(){});
         dictionary=new TitleDictionary(sessions,CatalogTable.OWNED,new TitleDictionary.Key("test","g1"),dataset);
     }
@@ -545,11 +555,218 @@ public final class Batch2SearchHost {
         } finally { redis.destroy(); metrics.close(); }
     }
 
+    /** 专用合成视图不冒充 MovieLens。发布步骤使用真实 V002、离线编码器和画像作业。 */
+    PublishedVectorIndex publish(HikariDataSource ds,LocalBgeEmbeddingClient encoder,EmbeddingProperties props)
+            throws Exception {
+        String pin=inputs.get("snapshot");
+        if(titles.keySet().stream().anyMatch(id->id<73000001 || id>74000360))
+            throw new IllegalArgumentException("向量仅限合成目录");
+        db.execute("""
+            CREATE SCHEMA training_v1;
+            CREATE TABLE training_v1.dataset_batch(dataset_id text PRIMARY KEY, scope text, state text,
+              movie_count integer, cutoff_seconds bigint);
+            COMMENT ON TABLE training_v1.dataset_batch IS '隔离合成向量源';
+            COMMENT ON COLUMN training_v1.dataset_batch.dataset_id IS '目录摘要';
+            COMMENT ON COLUMN training_v1.dataset_batch.scope IS '隔离范围';
+            COMMENT ON COLUMN training_v1.dataset_batch.state IS '合成目录冻结状态';
+            COMMENT ON COLUMN training_v1.dataset_batch.movie_count IS '冻结目录总量';
+            COMMENT ON COLUMN training_v1.dataset_batch.cutoff_seconds IS '测试截点';
+            CREATE VIEW training_v1.published_movie AS
+              SELECT dataset_id,(row_number() over(order by item_id))::integer row_no,item_id,title,category genres
+                FROM item CROSS JOIN training_v1.dataset_batch WHERE state='PUBLISHED';
+            CREATE VIEW training_v1.published_rating AS
+              SELECT dataset_id,1::bigint user_id, item_id,4.5 rating,1::bigint event_seconds
+                FROM training_v1.published_movie WHERE row_no=1;
+            """);
+        db.update("INSERT INTO training_v1.dataset_batch VALUES(?,'test','PUBLISHED',?,1537799250)",pin,titles.size());
+        db.execute(new ClassPathResource("db/dataset/V002__vectors.sql").getContentAsString(StandardCharsets.UTF_8));
+        new DatasetVectorsJob(url,user,password,encoder,props).run(new DefaultApplicationArguments(
+            "--scope=test","--dataset-id="+pin,"--cutoff-seconds=1537799250","--item-budget="+titles.size()));
+        var sql=new SqlSessionTemplate(SpringSqlSessions.create(ds,"classpath*:mapper/recall/derived/PublishedVectorMapper.xml"));
+        String version=db.queryForObject("SELECT version FROM training_v1.vector_release WHERE published_at IS NOT NULL",String.class);
+        return new PublishedVectorIndex(sql.getMapper(PublishedVectorMapper.class),encoder,"test",pin,1537799250L,version);
+    }
+
+    /** 同一分母内五臂只改变检索路与精排，独立计时，失败仍占据原位置。 */
+    Map<String,Object> measure(String arm,String q,String id,TitleDictionary index,ItemCatalogMapper original,
+            SearchPipeline.Semantic semantic,SearchPipeline pipeline,boolean cold,boolean diagnostic) {
+        var row=new LinkedHashMap<String,Object>();
+        row.put("arm",arm);
+        row.put("queryId",id);
+        row.put("cold",cold);
+        long start=System.nanoTime();
+        var ids=List.<Long>of();
+        String status="ok";
+        try {
+            if("english".equals(arm) || "semantic".equals(arm)) {
+                var candidates="english".equals(arm)?original.lexicalSearch(CatalogTable.OWNED,q,100)
+                        .stream().map(i->i.itemId()).toList():semantic.reader().apply(q,100);
+                ids=filtered(q,candidates,index);
+                row.put("routes",List.of(arm));
+                if((System.nanoTime()-start)>(diagnostic?2000000000L:500000000L)) { status="timeout"; ids=List.of(); }
+            } else {
+                var d=pipeline.search(q,10,"sandbox",person,null);
+                pipeline.confirm(d);
+                row.put("routes",List.of(d.lexical(),d.semantic(),d.rerank()));
+                row.put("model",d.modelVersion()!=null);
+                row.put("wanted",d.result().scoring().requested());
+                row.put("served",d.result().scoring().served());
+                if(!d.result().scoring().requested().equals(d.result().scoring().served())) status="fallback";
+                ids=d.result().response().items().stream().map(i->i.itemId()).toList();
+                row.put("ranks",ids.stream().map(item->{
+                    var c=d.ranks().get(item);
+                    return List.of(c.lexicalRank(),c.semanticRank());
+                }).toList());
+            }
+        } catch(RuntimeException failure) {
+            status=System.nanoTime()-start>=500000000L?"timeout":"error";
+            row.put("failure",failure.getClass().getSimpleName());
+            ids=List.of();
+        }
+        row.put("us",(System.nanoTime()-start)/1000);
+        row.put("status",status);
+        row.put("items",ids.stream().map(String::valueOf).toList());
+        return row;
+    }
+
+    SearchPipeline pipeline(TitleDictionary index,SearchExecution workers,SearchPipeline.Semantic semantic,
+                            SearchPipeline.Reranker reranker,boolean diagnostic) {
+        var weights=new SearchFusion.Policy(60,1,semantic==null?0:.8,1,100,reranker==null?0:32);
+        var budget=diagnostic?new SearchPipeline.Policy(weights,2500,2000,300):
+                new SearchPipeline.Policy(weights,700,500,75);
+        return new SearchPipeline(index,workers,semantic,reranker,ids->titles,budget);
+    }
+
+    void ablation() throws Exception {
+        var settings=new EmbeddingProperties();
+        settings.setProvider("local");
+        settings.getLocal().setModelPath(System.getenv("BGE_MODEL"));
+        settings.getLocal().setVocabPath(System.getenv("BGE_VOCAB"));
+        var config=new HikariConfig();
+        config.setJdbcUrl(url);
+        config.setUsername(user);
+        config.setPassword(password);
+        config.setMaximumPoolSize(5);
+        var metrics=new SimpleMeterRegistry();
+        try(var ds=new HikariDataSource(config);var workers=new SearchExecution(metrics);
+            var context=new org.springframework.context.annotation.AnnotationConfigApplicationContext();
+            var model=CrossEncoderReranker.load(root.resolve("pair"),inputs.get("model"),"test",inputs.get("snapshot"))) {
+            context.registerBean(EmbeddingProperties.class,()->settings);
+            context.registerBean("encoder",LocalBgeEmbeddingClient.class,()->new LocalBgeEmbeddingClient(settings));
+            context.getEnvironment().getPropertySources().addFirst(new org.springframework.core.env.MapPropertySource(
+                "isolated",Map.of("recsys.embedding.provider","local")));
+            context.refresh();
+            var encoder=context.getBean(LocalBgeEmbeddingClient.class);
+            if(!encoder.isReady() || !encoder.localOnly()) throw new IllegalStateException();
+            var sql=new SqlSessionTemplate(SpringSqlSessions.create(ds,"classpath*:mapper/content/primary/**/*.xml"));
+            var dictionary=preparePool(sql);
+            var head=dictionary.current();
+            var vectors=publish(ds,encoder,settings);
+            var original=sql.getMapper(ItemCatalogMapper.class);
+            String revision=vectors.revision().version();
+            var semantic=new SearchPipeline.Semantic(revision,(q,k)->vectors.byLocalQuery(q,k,"test",
+                    head.dataset(),.64).stream().map(i->i.itemId()).toList());
+            var reranker=new SearchPipeline.Reranker(model.pin(),model::predict);
+            var result=new LinkedHashMap<String,Object>();
+            result.put("head",head);
+            result.put("space",encoder.indexSpace());
+            result.put("vector",revision);
+            result.put("model",model.pin());
+            result.put("coverage",db.queryForObject("SELECT count(*) FROM training_v1.item_vector_v2",Integer.class));
+            var families=new LinkedHashMap<String,Integer>();
+            for(boolean diagnostic:List.of(false,true)) {
+                var arms=Map.of("lexical",pipeline(dictionary,workers,null,null,diagnostic),
+                    "fusion",pipeline(dictionary,workers,semantic,null,diagnostic),
+                    "rerank",pipeline(dictionary,workers,semantic,reranker,diagnostic));
+                var rows=new ArrayList<Object>();
+                for(String line:Files.readAllLines(root.resolve("queries.jsonl"))) {
+                    var query=JSON.readTree(line);
+                    String family=query.get("familyId").asText();
+                    int shift=families.computeIfAbsent(family,f->families.size())%5;
+                    var order=new ArrayList<>(List.of("english","lexical","semantic","fusion","rerank"));
+                    Collections.rotate(order,-shift);
+                    for(String arm:order)
+                        rows.add(measure(arm,query.get("query").asText(),query.get("queryId").asText(),dictionary,
+                            original,semantic,arms.get(arm),!diagnostic && rows.size()<5,diagnostic));
+                }
+                result.put(diagnostic?"diagnostic":"normal",rows);
+            }
+            if(!head.equals(dictionary.current())) throw new IllegalStateException();
+            JSON.writeValue(root.resolve("arms.json").toFile(),result);
+        } finally { metrics.close(); }
+    }
+
+    /** 冻结真值来自独立测试物品。故障刻意晚于预算完成，核实工作线程真实占用。 */
+    void budget() throws Exception {
+        var trace=new LinkedHashMap<String,Object>();
+        var config=new HikariConfig();
+        config.setJdbcUrl(url);
+        config.setUsername(user);
+        config.setPassword(password);
+        config.setMaximumPoolSize(6);
+        var metrics=new SimpleMeterRegistry();
+        var working=new AtomicInteger();
+        var hold=new CountDownLatch(1);
+        var broken=new AtomicBoolean(false);
+        try(var ds=new HikariDataSource(config);var workers=new SearchExecution(metrics)) {
+            var sql=new SqlSessionTemplate(SpringSqlSessions.create(ds,"classpath*:mapper/content/primary/**/*.xml"));
+            var index=preparePool(sql);
+            var source=new SearchPipeline.Semantic("b".repeat(64),(q,k)->{
+                if(broken.get()) {
+                    working.incrementAndGet();
+                    long end=System.nanoTime()+TimeUnit.SECONDS.toNanos(4);
+                    try {
+                        while(hold.getCount()>0 && System.nanoTime()<end) {
+                            try { hold.await(20,TimeUnit.MILLISECONDS); }
+                            catch(InterruptedException ignored) { /* 模拟不可取消的本机推理 */ }
+                        }
+                    } finally { working.decrementAndGet(); }
+                }
+                return List.of(12L,11L,10L,12L);
+            });
+            var fusion=pipeline(index,workers,source,null,false);
+            var original=sql.getMapper(ItemCatalogMapper.class);
+            java.util.function.Function<SearchPipeline,Map<String,Object>> sample=p->
+                measure("fusion","海上","gold",index,original,source,p,false,false);
+            trace.put("ready",sample.apply(fusion));
+            broken.set(true);
+            var a=sample.apply(fusion);
+            var b=sample.apply(fusion);
+            int active=working.get();
+            trace.put("fault",Map.of("fault","SEMANTIC_TIMEOUT","active",active,"effective",active==2,
+                "first",a,"second",b));
+            var observed=new LinkedHashMap<String,Object>();
+            observed.put("saturated",sample.apply(fusion));
+            db.update("UPDATE search_v2.dictionary SET active=false");
+            observed.put("both",sample.apply(fusion));
+            broken.set(false);
+            hold.countDown();
+            long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(2);
+            while(working.get()>0 && System.nanoTime()<deadline) Thread.sleep(5);
+            observed.put("year",measure("fusion","海上 (2020)","year",index,original,source,fusion,false,false));
+            db.update("UPDATE search_v2.dictionary SET active=true");
+            var wrong=new TitleDictionary(sql,CatalogTable.OWNED,new TitleDictionary.Key("test","g1"),"0".repeat(64));
+            observed.put("version",sample.apply(pipeline(wrong,workers,source,null,false)));
+            for(String failure:List.of("nan","short")) {
+                var corrupt=new SearchPipeline.Reranker("a".repeat(64),(q,t)->"nan".equals(failure)?
+                        Collections.nCopies(t.size(),Double.NaN):List.of(.2));
+                observed.put(failure,sample.apply(pipeline(index,workers,source,corrupt,false)));
+            }
+            trace.put("observed",observed);
+            trace.put("disabled",Map.of("active",working.get(),"effective",broken.get()));
+            var restored=sample.apply(fusion);
+            trace.put("recovered",Map.of("healthy","ok".equals(restored.get("status")),"result",restored));
+            JSON.writeValue(root.resolve("budget.json").toFile(),trace);
+        } finally { hold.countDown(); metrics.close(); }
+    }
+
     /** 固定允许的本地场景，拒绝由外部指定宿主类。 */
     public static void main(String[] args) throws Exception {
         var host=new Batch2SearchHost(Path.of(args[1]));
         if("dictionary".equals(args[0])) host.experiment();
         else if("holdout".equals(args[0])) host.holdout();
+        else if("ablation".equals(args[0])) host.ablation();
+        else if("budget".equals(args[0])) host.budget();
         else if(Set.of("suggest","race").contains(args[0])) host.personal(args[0]);
         else throw new IllegalArgumentException();
     }
