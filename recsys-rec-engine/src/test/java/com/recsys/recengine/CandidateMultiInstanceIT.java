@@ -57,11 +57,19 @@ public class CandidateMultiInstanceIT {
             var b=worker(dir,redis,"B");
             try {
                 if(projection!=null) {
-                    // B 只在 A 停于签发前时请求换代。第二次换代触发两个进程并发回源。
+                    // A 停于签发前并发起换代，B 在投影完成后先读。第二次换代触发两个进程并发回源。
                     for(long item:List.of(1L,2L)) {
                         waitFor(dir.resolve("requested-"+item));
+                        long start = System.nanoTime();
                         projection.apply(item);
+                        long confirmed = System.nanoTime();
                         Files.createFile(dir.resolve("projected-"+item));
+                        if (item == 1) {
+                            waitFor(dir.resolve("advanced"));
+                            long page = System.nanoTime();
+                            System.out.printf("EVENT3 observer=parent projection_and_replay_us=%d barrier_to_B_page_us=%d total_us=%d%n",
+                                    (confirmed-start)/1000, (page-confirmed)/1000, (page-start)/1000);
+                        }
                     }
                 }
                 for(var proc:List.of(a,b)) {
@@ -70,6 +78,8 @@ public class CandidateMultiInstanceIT {
                     var role=proc==a?"A":"B";
                     assertEquals(0,proc.exitValue(),()->"子进程 "+role+" 失败");
                 }
+                System.out.printf("EVENT3 engines=2 consumer=%s callsA=%s callsB=%s damaged_rejected=2 recovered=2%n",
+                        projection != null, Files.readString(dir.resolve("A.calls")), Files.readString(dir.resolve("B.calls")));
                 var left=Files.readAllLines(dir.resolve("A.ids"));
                 var right=Files.readAllLines(dir.resolve("B.ids"));
                 int perEngine=projection==null?84:132; // 积压期间每进程无提示和有提示各 8 页，合计额外 48 个交付编号。

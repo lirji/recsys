@@ -63,6 +63,11 @@ final class FeedbackCacheProbe {
         when(rerank.rerank(anyString(),anyList(),any())).thenAnswer(call->{
             if(before && old && !Files.exists(dir.resolve("paused"))) {
                 Files.createFile(dir.resolve("paused"));
+                // A 持有旧请求。B 取得旧反馈基线后，A 才通知父进程向真实消费者投递。
+                if (consumer) {
+                    CandidateMultiInstanceIT.waitFor(dir.resolve("baseline"));
+                    Files.createFile(dir.resolve("requested-1"));
+                }
                 CandidateMultiInstanceIT.waitFor(dir.resolve("advanced"));
             }
             return call.<List<RerankCandidate>>getArgument(1).stream().map(RerankCandidate::itemId).sorted().limit(3)
@@ -91,7 +96,10 @@ final class FeedbackCacheProbe {
             } else {
                 CandidateMultiInstanceIT.waitFor(dir.resolve("paused"));
                 var previous=source.generation(user).orElseThrow();
-                CandidateMultiInstanceIT.advance(dir,redis,user,1L);
+                if (consumer) {
+                    Files.createFile(dir.resolve("baseline"));
+                    CandidateMultiInstanceIT.waitFor(dir.resolve("projected-1"));
+                } else CandidateMultiInstanceIT.advance(dir,redis,user,1L);
                 assertEquals(previous.generation()+1,source.generation(user).orElseThrow().generation());
                 assertEquals(List.of(2L,3L,4L),ids(orchestrator.recommend(req)));
                 Files.createFile(dir.resolve("advanced"));
@@ -143,6 +151,17 @@ final class FeedbackCacheProbe {
             }
             CandidateMultiInstanceIT.waitFor(dir.resolve("damaged"));
             assertEquals(503,assertThrows(PublicHttpException.class,()->orchestrator.recommend(req)).getStatusCode().value());
+            Files.createFile(dir.resolve(old ? "rejectedA" : "rejectedB"));
+            CandidateMultiInstanceIT.waitFor(dir.resolve(old ? "rejectedB" : "rejectedA"));
+            if (old) {
+                var keys = com.recsys.common.constant.RedisKeys.seenGeneration(user);
+                var members = redis.opsForSet().size(com.recsys.common.constant.RedisKeys.seenItems(user));
+                redis.opsForHash().put(keys, "members", Long.toString(Objects.requireNonNull(members)));
+                Files.createFile(dir.resolve("repaired"));
+            }
+            CandidateMultiInstanceIT.waitFor(dir.resolve("repaired"));
+            assertEquals(consumer ? List.of(3L,4L,5L) : List.of(2L,3L,4L), ids(orchestrator.recommend(req)));
+            Files.writeString(dir.resolve(old ? "A.calls" : "B.calls"), Integer.toString(count.get()));
             Files.write(dir.resolve(old?"A.ids":"B.ids"),issued);
             return;
         }

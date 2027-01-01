@@ -25,6 +25,27 @@ class CandidateFlightsTest {
         }
         try(var fresh=flights.enter(scope)) { assertTrue(fresh.leader()); }
     }
+    /** 同用户通过切换场景、反馈代制造不同键，不能耗尽所有人的回源名额。 */
+    @Test void invalidationStormLeavesRoomForColdUsers() {
+        var shared = new CandidateFlights(4, 2);
+        try (var first = shared.enter(scope);
+             var second = shared.enter(new RecCache.Scope(7, "feed", 1, null, "next"));
+             var waiter = shared.enter(scope)) {
+            assertTrue(first.leader());
+            assertTrue(second.leader());
+            assertFalse(waiter.leader());
+            assertThrows(PublicHttpException.class, () -> shared.enter(new RecCache.Scope(7, "other", 1, null)));
+            for (int i = 0; i < 100; i++) {
+                try (var cold = shared.enter(new RecCache.Scope(1000 + i, "feed", 1, null))) {
+                    assertTrue(cold.leader());
+                }
+            }
+        }
+        try (var retry = shared.enter(scope)) {
+            assertTrue(retry.leader());
+        }
+    }
+
     @Test void leaderFailureReleasesAllSlots() {
         var first=flights.enter(scope);
         try(var waiter=flights.enter(scope)) {
