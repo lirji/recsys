@@ -1,5 +1,6 @@
 """38/40 合成全标注池离线比较。拒绝缺臂、混用快照和未标注物品。"""
 import argparse
+import csv
 from contextlib import contextmanager
 import hashlib
 import os
@@ -176,6 +177,7 @@ def evaluate(queries, rows):
 
 # 场景相互独立建库。外部 14、34、08 等前置由总控按批次复核。
 SCENARIOS = {
+    '38/holdout': dict(requires=['38/dictionary'], fault=None),
     '38/dictionary': dict(requires=[], fault='MID_BATCH_DISCONNECT'),
 }
 PROJECT = Path(__file__).resolve().parents[1]
@@ -229,6 +231,261 @@ def dictionary_inputs(directory=None):
     batch('wrong', 3, old, delta)
     batch('delta', 3, last, delta)
     return pins
+
+
+OLD_LABELS = '102c8b7856cdb1c4b5d1c99a0e6b24ce8a46f0c24380b23df1e9000f4993ad43'
+OLD_CHAIN = 'c431bccd71a28bcb91fdae0ac686becf8b1fc8e2d439e868f76b92f7973bc67a'
+PUBLIC = '20b8d4d2d8ab9a2e6094343ceb2df4bf2b49054eba407c53685b43e9bd601145'
+TRAIN = '036ca34357ec70296f990ecf855b82874b1c66291c2ce6b4a2ccc745952e999a'
+
+
+def independent():
+    """只从独立目录产生意图和答案，检索输出不参与标注。"""
+    docs, labels = [], []
+    first = list(zip('竹帆曲荷墨柳松柏', 'zhu fan qu he mo liu song bai'.split()))
+    last = list(zip('港舟亭泉莲', 'gang zhou ting quan lian'.split()))
+    for a, pa in first:
+        for b, pb in last:
+            base = a+b
+            stem = pa+pb
+            n = len(labels)//9
+            for group, text, value, kind in [
+                    ('simplified', base+'修理铺', base+'修理铺', 'translation'),
+                    ('traditional', base+'鐘樓', base+'鐘樓', 'alias'),
+                    ('pinyin', stem+'jishi', pa+' '+pb+' ji shi', 'pinyin'),
+                    ('initials', pa[0]+pb[0]+'fn', (pa[0]+pb[0]+'fn').upper(), 'initials'),
+                    ('homophone', stem+'shiji', stem+'shiji', 'pinyin'),
+                    ('year', base+'码头 (2009)', base+'码头 (2009)', 'translation'),
+                    ('english', 'Amber '+pa+' '+pb+' Workshop', 'Amber '+pa+' '+pb+' Workshop', 'title'),
+                    ('long-tail', '悄悄抵达'+base+'的人', '悄悄抵达'+base+'的人', 'translation')]:
+                item = 74000001+len(docs)
+                targets = [str(item)]
+                title = text if kind == 'title' else f'Lantern {group} {stem}'
+                words = [word(title, 'title', 'en')]
+                if kind != 'title':
+                    words.append(word(text, kind))
+                if group == 'initials':
+                    words.append(word(base+'飞鸟', 'translation'))
+                if group == 'traditional':
+                    words.append(word(base+'钟楼', 'translation'))
+                if group == 'homophone':
+                    words.append(word(base+'诗集', 'translation'))
+                    targets.append(str(item+1))
+                docs.append(document(item, *words))
+                if group == 'homophone':
+                    docs.append(document(item+1, word('Archive '+stem, 'title', 'en'),
+                                         word(base+'市集', 'translation'), word(text, kind)))
+                family = 'f'+str(item)
+                labels.append(dict(queryId='h%04d'%len(labels), familyId=family, group=group, query=value,
+                                   aliases=[w['text'] for d in docs[-len(targets):] for w in d['words']],
+                                   itemIds=targets, exact=len(targets)==1))
+                if group == 'year':
+                    negative = [base+'码头 (2018)', base+'码投', '未编目'+base][n%3]
+                    labels.append(dict(queryId='h%04d'%len(labels), familyId=family, group='negative',
+                                       query=negative, itemIds=[], exact=False))
+    return docs, labels
+
+
+def training_terms():
+    # 按已冻结训练程序的字符生成器复现 500 训练和 100 调参族。程序变更须重核。
+    path = PROJECT/'recsys-offline/train/train_search_pairs.py'
+    check(hashlib.sha256(path.read_bytes()).hexdigest() == TRAIN)
+    rng, history, seen = Random(107), [], set()
+    while len(history) < 600:
+        alphabet = ('abcdefghijklmnopqrstuvwxyz','月夜海岸灯塔星空原野春夏秋冬四季岛旅行风花雪山远方光河沙路桥边荫草')[len(history)%2]
+        length = rng.randint(4,13)
+        key = ''.join(rng.choice(alphabet) for _ in range(length))
+        if key in seen:
+            continue
+        seen.add(key)
+        year = str(rng.randint(1900,2025))
+        wrong = ''.join(rng.choice(alphabet) for _ in range(length))
+        history.append(dict(query=key, familyId='train'+str(len(history)), aliases=[
+            key+year,key+wrong[:2],wrong,wrong[:length//2]+key[length//2:],key[::-1],wrong+year,key[:2]+wrong]))
+    return history
+
+
+def pinned(file, pin):
+    check(not file.is_symlink() and file.is_file())
+    raw = file.read_bytes()
+    check(hashlib.sha256(raw).hexdigest() == pin)
+    return raw
+
+
+def pools(data):
+    def old(pin):
+        return json.loads(pinned(data/'search-public'/(pin+'.json'), pin))
+    legacy = old(OLD_LABELS)
+    docs = [doc for pin in old(OLD_CHAIN)['batches'] for doc in old(pin)['documents']]
+    old_labels = [dict(queryId='r%03d'%i, familyId=r['family'], query=r['query'], group=r['group'],
+                       itemIds=list(map(str,r['truth'])), exact=r['group'] in
+                       ('en-exact','zh-title','zh-variant','pinyin','initials')) for i,r in enumerate(legacy)]
+    public = [json.loads(line) for line in pinned(data/'labs/search/queries.jsonl', PUBLIC).splitlines()]
+    public_labels = [dict(queryId=r['queryId'], familyId=r['familyId'], query=r['query'], group=r['group'],
+                          itemIds=[i for i,g in r['grades'].items() if g>=2],
+                          exact=r['positive'] and list(r['grades'].values()).count(3)==1) for r in public]
+    terms = defaultdict(list)
+    for filename in ('item','search_alias'):
+        with (data/'business'/(filename+'.csv')).open(encoding='utf8', newline='') as f:
+            for row in csv.DictReader(f):
+                if filename=='item':
+                    terms[int(row['item_id'])].append(word(row['title'],'title','en'))
+                elif (row['scope'],row['generation'],row['deleted']) == ('synthetic_parallel_v1','g1','False'):
+                    terms[int(row['item_id'])].append(word(row['norm'],row['kind'],row['locale']))
+    fixtures = [document(item, *words) for item,words in terms.items()]
+    holdout, labels = independent()
+    train = training_terms()
+    audit = audit_splits(regression=legacy, public=public, train=train[:500], tune=train[500:], holdout=labels)
+    # 历史池内可存在多个相同别名，逐个对照独立池，不能把它们拆到新池。
+    current = {normalized(w['text']) for d in holdout for w in d['words']}
+    check(not current.intersection(normalized(w['text']) for d in docs+fixtures for w in d['words']))
+    return audit, {'legacy':(docs,old_labels), 'public':(fixtures,public_labels), 'independent':(holdout,labels)}
+
+
+def public_truth(labels):
+    return [{k:q[k] for k in ('queryId','familyId','group','itemIds','exact')} for q in labels]
+
+
+def write_pool(directory, docs, labels, revision):
+    directory.mkdir(mode=0o700)
+    snapshot = digest(docs)
+    (directory/'inputs.json').write_bytes(encoded(dict(snapshot=snapshot)))
+    (directory/'catalog.json').write_bytes(encoded(docs))
+    with (directory/'queries.jsonl').open('wb') as f:
+        for q in labels:
+            row = {k:q[k] for k in ('queryId','familyId','group','query')}
+            f.write(encoded(dict(row, snapshot=snapshot, locale='zh', approval='synthetic-lab',
+                                 intent='match' if q['itemIds'] else 'empty', generation='g1'))+b'\n')
+    with (directory/'judgments.jsonl').open('wb') as f:
+        for q in labels:
+            f.write(encoded(dict(queryId=q['queryId'], grades={str(d['itemId']):3 if str(d['itemId'])
+                in q['itemIds'] else 0 for d in docs}, judgmentVersion='synthetic-v1', source='catalog',
+                adjudication='synthetic'))+b'\n')
+    meta = dict(snapshot=snapshot, revision=revision, groups=Counter(q['group'] for q in labels),
+                truth=digest(public_truth(labels)), algorithm='title-relevance-v1', metrics=METRICS,
+                files={n:hashlib.sha256((directory/n).read_bytes()).hexdigest()
+                       for n in ('queries.jsonl','judgments.jsonl','catalog.json')},
+                excluded=[], exactMissTolerance=0, deterministicFalseHitTolerance=0)
+    (directory/'freeze.json').write_bytes(encoded(meta))
+    return meta
+
+
+def summarize_pool(labels, rows, arms):
+    grouped = defaultdict(list)
+    seen = set()
+    index = {q['queryId']:q for q in labels}
+    check(len(index)==len(labels))
+    for row in rows:
+        key, arm, items = row['queryId'], row['arm'], row['items']
+        check(key in index and arm in arms and (key,arm) not in seen and type(row['us']) is int and row['us']>=0
+              and row['status'] in ('ok','timeout','error','fallback','refused')
+              and type(items) is list and len(set(items))==len(items)<=10
+              and all(isinstance(i,str) and i.isdigit() for i in items)
+              and (not items or row['status'] in ('ok','fallback')))
+        seen.add((key,arm))
+        q = index[key]
+        grades = {i:3 if i in q['itemIds'] else 0 for i in q['itemIds']+items}
+        result = score(grades, items) if q['itemIds'] else None
+        for group in ('all', q['group']):
+            grouped[arm,group].append((row, q, result))
+    check(len(seen) == len(index)*len(arms))
+    result = []
+    for (arm,group), values in sorted(grouped.items()):
+        times = sorted(r['us'] for r,_,_ in values)
+        ok = [(r,q,s) for r,q,s in values if r['status'] in ('ok','fallback')]
+        summary = dict(arm=arm, group=group, n=len(times), p95=times[ceil(.95*len(times))-1],
+                       p99=times[ceil(.99*len(times))-1], empty=sum(not r['items'] for r,_,_ in ok),
+                       falseHit=sum(bool(r['items']) for r,q,_ in ok if not q['itemIds']),
+                       exactMiss=sum(r['items'][:1]!=q['itemIds'] for r,q,_ in values if q['exact']))
+        for status in ('ok','fallback','timeout','error','refused'):
+            summary[status] = sum(r['status']==status for r,_,_ in values)
+        for subset in ('all','success'):
+            scores = [s for r,_,s in values if s and (subset=='all' or r['status']=='ok')]
+            summary[subset+'Positive'] = len(scores)
+            for j,m in enumerate(METRICS):
+                summary[subset+m] = mean(s[j] for s in scores) if scores else None
+        result.append(summary)
+    return result
+
+
+# 由已冻结目录和独立标签生成，变化时必须重建、重新批准该输入，不能根据检索结果调标签。
+POOL_PINS = {
+    'legacy': ('bbed48c584a3c318fb04317cf6fbd4f15d4c437d0b9ced39f74c66cba0c3be7b',
+               '0ff6933acf25c66f45eb3e0e867d49dce2059b85333316d4b2d21c324125580b'),
+    'public': ('8345cdfe713190cfe99b8d9efd804e56835cc72dacec122fafab67352e7e4854',
+               'f0ecc2dc993dac62b7391730930032d4c3f73586027dc02cb89b60a90c48e705'),
+    'independent': ('014b926d1049d60e343ef41e9f4959993770b7e0f83fcc6380874ae0b7916610',
+                    'f372a91a9a3b560547afaeb5bc21a46c268941d15531f8b56e49714f177ba2b7'),
+}
+
+
+ID_PINS = {
+    'legacy':'77ea2fe1e8d4e6417d3aaa1840a3dbbac900ca16e1bc89a0445cd856463b709c',
+    'public':'01280d87ce3429c238194b4eefbd5f048db9d6861272f0286d3514375e872f12',
+    'independent':'2f4e73114a2405bd81f0dcfa70aaf3588346f7f1f7631d2dc57c6c94ddde1a33'
+}
+
+
+def holdout(root, resources, emit):
+    data = Path(resources['data'])
+    if not (data/'search-public').is_dir():
+        emit('blocked', dict(reason='SEARCH_PUBLIC_POOL_MISSING'))
+        return
+    audit, groups = pools(data)
+    (root/'split-audit.json').write_bytes(encoded(audit))
+    freeze = {}
+    for name,(docs,labels) in groups.items():
+        meta = write_pool(root/name, docs, labels, resources['revision'])
+        check((meta['snapshot'],meta['truth'])==POOL_PINS[name])
+        freeze[name] = meta
+    emit('ready',dict(audit=audit, freeze=freeze, train=TRAIN, official=False))
+    label = owner(resources['runId'],'holdout')
+    env, command = build(root, resources['m2'], label)
+    results = {}
+    with (root/'quality-by-group.csv').open('w',newline='') as f:
+        for name,(docs,labels) in groups.items():
+            directory = root/name
+            with database(label) as (pg, container), (directory/'host.log').open('w') as log:
+                subprocess.run([*command, 'holdout', directory], env=dict(env, **pg), check=True, timeout=600,
+                               stdout=log, stderr=subprocess.STDOUT)
+            raw = json.loads((directory/'raw.json').read_text())
+            summary = summarize_pool(labels,raw['rows'],ARMS[:2])
+            results[name] = dict(raw, container=container, truth=public_truth(labels), summary=summary,
+                                 ids=sorted(str(d['itemId']) for d in docs))
+            writer = csv.DictWriter(f,fieldnames=['pool',*summary[0]])
+            if name=='legacy':
+                writer.writeheader()
+            writer.writerows(dict(pool=name,**row) for row in summary)
+    emit('observed',results)
+
+
+def verify_holdout(rows):
+    ready, results = [r['data'] for r in rows]
+    check(ready['train']==TRAIN and ready['official'] is False and set(results)==set(POOL_PINS)
+          and len({r['container'] for r in results.values()})==3)
+    for key,(families,queries) in dict(regression=(37,78),public=(340,451),train=(500,500),
+                                       tune=(100,100),holdout=(320,360)).items():
+        check(ready['audit'][key]==dict(families=families,uniqueQueries=queries))
+    for key,(snapshot,truth) in POOL_PINS.items():
+        raw = results[key]
+        meta = ready['freeze'][key]
+        head = raw['head']
+        check(meta['revision']==rows[0]['binding']['revision'] and meta['snapshot']==snapshot==head['dataset']
+              and meta['truth']==truth==digest(raw['truth']) and head['valid'] is head['active'] is True
+              and head['approval']=='synthetic-lab' and head['tokenizer']=='title-grams-v1'
+              and head['revision']==dict(legacy=78,public=9,independent=3)[key]
+              and re.fullmatch('[a-f0-9]{64}',head['digest']) and head['digest']!=ZERO
+              and re.fullmatch('[a-f0-9]{64}',raw['container']))
+        allowed = set(raw['ids'])
+        check(digest(raw['ids'])==ID_PINS[key] and all(set(row['items'])<=allowed for row in raw['rows']))
+        summary = summarize_pool(raw['truth'],raw['rows'],ARMS[:2])
+        check(summary==raw['summary'])
+        for s in summary:
+            if s['arm']=='lexical' and s['group']=='all':
+                check(s['exactMiss']==s['falseHit']==0 and s['n']==s['ok'])
+            if s['arm']=='english':
+                check(s['n']==s['ok'])
+    return 'PASS','SYNTHETIC_LEXICAL_VERIFIED'
 
 
 def owner(run, case):
@@ -298,6 +555,8 @@ def build(directory, m2, label, source='Batch2SearchHost'):
 def run_case(key, root, resources, emit):
     check(key in SCENARIOS)
     case = key.split('/')[1]
+    if case=='holdout':
+        return holdout(root,resources,emit)
     label = owner(resources['runId'], case)
     pins = dictionary_inputs(root)
     (root/'inputs.json').write_bytes(encoded(pins))
@@ -313,6 +572,11 @@ def run_case(key, root, resources, emit):
 def verify_case(spec, rows):
     """依据事务中断前后的原始水位、内容和排名复核，拒绝只提供故障标记。"""
     try:
+        if rows[0]['binding']['case']=='holdout':
+            try:
+                return verify_holdout(rows)
+            except (ValueError, KeyError, TypeError, IndexError):
+                return 'FAIL','HOLDOUT_MISMATCH'
         check(rows[0]['binding']['case'] == 'dictionary')
         ready, fault, read, disabled, recovered = [r['data'] for r in rows]
         pins = dictionary_inputs()

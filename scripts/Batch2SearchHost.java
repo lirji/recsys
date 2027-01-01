@@ -16,6 +16,14 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.sql.SQLException;
 import java.util.*;
+import java.security.MessageDigest;
+import com.recsys.common.personal.Preferences;
+import com.recsys.content.Item;
+import com.recsys.content.persistence.mapper.ItemCatalogMapper;
+import com.recsys.recall.SearchFusion;
+import com.recsys.recall.execution.SearchExecution;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import com.zaxxer.hikari.*;
 
 /** 专项宿主只接受本轮回环库，在空库执行与生产相同的迁移、校验和词典写入。 */
 public final class Batch2SearchHost {
@@ -181,10 +189,107 @@ public final class Batch2SearchHost {
         JSON.writeValue(root.resolve("dictionary-diff.json").toFile(),events);
     }
 
+    final Map<Long,Item> titles=new TreeMap<>();
+    final PersonalRanking person=new PersonalRanking(new Preferences.Snapshot(1,0,false,false,false,List.of()),
+            ids->Set.copyOf(titles.keySet()));
+
+    /** 检索宿主不读取答案，只装载目录及已冻结的查询。独立装载后核对整个数据摘要。 */
+    TitleDictionary preparePool(SqlSessionTemplate sql) throws Exception {
+        byte[] bytes=Files.readAllBytes(root.resolve("catalog.json"));
+        String snapshot=HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+        if(!snapshot.equals(inputs.get("snapshot"))) throw new IllegalArgumentException();
+        var docs=List.of(JSON.readValue(bytes,TitleDictionary.Document[].class));
+        var key=new TitleDictionary.Key("test","g1");
+        var writer=new TitleDictionary(sql,CatalogTable.OWNED,key,snapshot);
+        register("test","g1",snapshot);
+        db.execute("""
+            ALTER TABLE item ADD COLUMN title_tsv tsvector GENERATED ALWAYS AS (to_tsvector('english', title)) STORED;
+            COMMENT ON COLUMN item.title_tsv IS '英文全文索引';
+            CREATE INDEX item_terms ON item USING gin(title_tsv)
+            """);
+        db.batchUpdate("INSERT INTO item(item_id,title,category) VALUES (?,?,'test')",docs,250,(ps,d)->{
+            String title=d.words().getFirst().text();
+            ps.setLong(1,d.itemId());
+            ps.setString(2,title);
+            titles.put(d.itemId(),new Item(d.itemId(),title,"test",List.of(),"",1));
+        });
+        String previous="0".repeat(64);
+        for(int i=0;i<docs.size();i+=125) {
+            var change=new TitleDictionary.Change(key,snapshot,"synthetic-lab",i/125+1,previous,
+                    docs.subList(i,Math.min(i+125,docs.size())));
+            previous=HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(JSON.writeValueAsBytes(change)));
+            writer.synchronize(change,previous);
+        }
+        db.execute("ANALYZE item; ANALYZE search_alias; ANALYZE search_v2.gram; ANALYZE search_v2.document");
+        if(db.queryForObject("SELECT count(*) FROM search_alias WHERE NOT deleted",Integer.class)
+                !=docs.stream().mapToInt(d->d.words().size()).sum()) throw new IllegalStateException();
+        db.update("UPDATE search_v2.dictionary SET active=true WHERE digest=?",previous);
+        return writer;
+    }
+
+    /** 对英文全文和纯语义施加与主流水线一致的许可、标题和显式年份约束。 */
+    List<Long> filtered(String q,List<Long> candidates,TitleDictionary index) {
+        var allowed=person.eligible(candidates);
+        if(!allowed.isEmpty() && SearchRelevanceScorer.requiresYear(q)) {
+            var phrases=index.candidates(q,"zh",false,400).matches().stream().map(SearchPipeline::phrase).toList();
+            var eligible=new HashSet<Long>();
+            SearchRelevanceScorer.rank(q,phrases,100,false).forEach(h->eligible.add(h.phrase().itemId()));
+            allowed.retainAll(eligible);
+        }
+        return candidates.stream().distinct().filter(allowed::contains).filter(i->titles.containsKey(i)
+                && person.preferences().weight(i,titles.get(i).category())>0).limit(10).toList();
+    }
+
+    void holdout() throws Exception {
+        var config=new HikariConfig();
+        config.setJdbcUrl(url);
+        config.setUsername(user);
+        config.setPassword(password);
+        config.setMaximumPoolSize(4);
+        var metrics=new SimpleMeterRegistry();
+        try(var ds=new HikariDataSource(config);var workers=new SearchExecution(metrics)) {
+            var sql=new SqlSessionTemplate(SpringSqlSessions.create(ds,"classpath*:mapper/content/primary/**/*.xml"));
+            var index=preparePool(sql);
+            var head=index.current();
+            var english=sql.getMapper(ItemCatalogMapper.class);
+            var lexical=new SearchPipeline(index,workers,null,null,ids->titles,
+                    new SearchPipeline.Policy(new SearchFusion.Policy(60,1,0,1,100,0),700,500,75));
+            var rows=new ArrayList<Object>();
+            for(String line:Files.readAllLines(root.resolve("queries.jsonl"))) {
+                var row=JSON.readTree(line);
+                String id=row.get("queryId").asText(), q=row.get("query").asText();
+                if(!row.get("snapshot").asText().equals(head.dataset())) throw new IllegalArgumentException();
+                for(String arm:List.of("english","lexical")) {
+                    List<Long> ids=List.of();
+                    String status="ok";
+                    long start=System.nanoTime();
+                    try {
+                        if(arm.equals("english")) {
+                            var result=english.lexicalSearch(CatalogTable.OWNED,q,100);
+                            ids=filtered(q,result.stream().map(r->r.itemId()).toList(),index);
+                        } else {
+                            var d=lexical.search(q,10,"sandbox",person,null);
+                            lexical.confirm(d);
+                            ids=d.result().response().items().stream().map(i->i.itemId()).toList();
+                        }
+                    } catch(RuntimeException failure) {
+                        status=(System.nanoTime()-start>=500000000L)?"timeout":"error";
+                    }
+                    long us=(System.nanoTime()-start)/1000;
+                    rows.add(Map.of("queryId",id,"arm",arm,"status",status,"us",us,
+                            "items",ids.stream().map(String::valueOf).toList()));
+                }
+            }
+            if(!index.current().equals(head)) throw new IllegalStateException();
+            JSON.writeValue(root.resolve("raw.json").toFile(),Map.of("head",head,"rows",rows));
+        } finally { metrics.close(); }
+    }
+
     /** 固定允许的本地场景，拒绝由外部指定宿主类。 */
     public static void main(String[] args) throws Exception {
         var host=new Batch2SearchHost(Path.of(args[1]));
         if("dictionary".equals(args[0])) host.experiment();
+        else if("holdout".equals(args[0])) host.holdout();
         else throw new IllegalArgumentException();
     }
 }

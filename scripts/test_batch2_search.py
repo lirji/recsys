@@ -104,5 +104,31 @@ class DictionaryTest(unittest.TestCase):
             self.assertEqual('FAIL', search.verify_case({}, broken)[0])
 
 
+class HoldoutTest(unittest.TestCase):
+    def test_independent_coverage_and_pin(self):
+        docs, labels = search.independent()
+        train = search.training_terms()
+        audit = audit_splits(train=train[:500],tune=train[500:],holdout=labels)
+        self.assertEqual(dict(families=320,uniqueQueries=360),audit['holdout'])
+        self.assertEqual([40]*9, list(search.Counter(q['group'] for q in labels).values()))
+        self.assertEqual(search.POOL_PINS['independent'],
+                         (search.digest(docs),search.digest(search.public_truth(labels))))
+        labels[0]['aliases'].append(train[0]['aliases'][-1])
+        with self.assertRaises(ValueError):
+            audit_splits(train=train,holdout=labels)
+
+    def test_status_and_missing_arm(self):
+        labels = [dict(queryId='h1',itemIds=['1'],group='en',exact=True),
+                  dict(queryId='h2',itemIds=[],group='none',exact=False)]
+        rows = [dict(queryId=q['queryId'],arm=a,items=[],status='timeout',us=700000)
+                for q in labels for a in ARMS[:2]]
+        result = search.summarize_pool(labels,rows,ARMS[:2])[0]
+        self.assertEqual((2,0,1,0,0.),tuple(result[k] for k in
+                         ('timeout','empty','exactMiss','successPositive','allndcg10')))
+        for bad in (rows[:-1],rows+rows[:1],[dict(rows[0],items=['1']),*rows[1:]]):
+            with self.assertRaises(ValueError):
+                search.summarize_pool(labels,bad,ARMS[:2])
+
+
 if __name__ == '__main__':
     unittest.main()
