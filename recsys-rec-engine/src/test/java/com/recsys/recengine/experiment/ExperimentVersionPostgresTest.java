@@ -33,12 +33,20 @@ class ExperimentVersionPostgresTest {
     private String v1;
     private ExperimentVersionMapper mapper;
 
+    private com.zaxxer.hikari.HikariDataSource ds;
+
     @BeforeEach void setup() throws Exception {
-        var ds=new DriverManagerDataSource(PG.getJdbcUrl(),PG.getUsername(),PG.getPassword());
-        db=new JdbcTemplate(ds);
+        var setupSource=new DriverManagerDataSource(PG.getJdbcUrl(),PG.getUsername(),PG.getPassword());
+        db=new JdbcTemplate(setupSource);
         String schema="test_"+UUID.randomUUID().toString().replace("-","");
         db.execute("create schema "+schema);
+        // 每个用例独占 schema。复用连接，让探针时效只考察真实请求间隔，仍用数据库时钟。
+        ds=new com.zaxxer.hikari.HikariDataSource();
+        ds.setDataSource(setupSource);
         ds.setSchema(schema);
+        ds.setMaximumPoolSize(4);
+        ds.setMinimumIdle(1);
+        db=new JdbcTemplate(ds);
         db.execute(new ClassPathResource("db/experiment-version/V001__experiment_version.sql")
                 .getContentAsString(StandardCharsets.UTF_8));
         mapper=new SqlSessionTemplate(new PrimaryMybatisConfiguration().sqlSessionFactory(ds))
@@ -58,7 +66,7 @@ class ExperimentVersionPostgresTest {
         db.update("update experiment_head set writable=true");
     }
 
-    @AfterEach void cleanup(){ if(service!=null) service.close(); }
+    @AfterEach void cleanup(){ try { if(service!=null) service.close(); } finally { if(ds!=null) ds.close(); } }
 
     private static byte[] command(String id,String version,String action) {
         return ("{\"commandId\":\""+id+"\",\"expectedVersion\":\""+version+"\","+action+"}").getBytes(StandardCharsets.UTF_8);
