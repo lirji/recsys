@@ -351,5 +351,40 @@
       "fault": null,
       "requires": []
     }
+  },
+  "38": {
+    "dictionary": {
+      "driver": "batch2_search",
+      "fault": "MID_BATCH_DISCONNECT",
+      "requires": []
+    },
+    "holdout": {
+      "driver": "batch2_search",
+      "fault": null,
+      "requires": [
+        "38/dictionary"
+      ]
+    }
+  },
+  "39": {
+    "ime": {
+      "driver": "batch2_search",
+      "fault": null,
+      "requires": [
+        "39/suggest"
+      ]
+    },
+    "race": {
+      "driver": "batch2_search",
+      "fault": "REDIS_DISCONNECTED",
+      "requires": [
+        "39/suggest"
+      ]
+    },
+    "suggest": {
+      "driver": "batch2_search",
+      "fault": null,
+      "requires": []
+    }
   }
 }
