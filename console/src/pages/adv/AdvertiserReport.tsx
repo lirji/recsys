@@ -151,7 +151,7 @@ function LegacyAdvertiserReport({
       width: 90,
       render: (_: number,r: AdReportRow) => rateLabel(r,'cvr'),
     },
-    { title: 'eCPM', dataIndex: 'ecpm', width: 100, render: (v: number) => v?.toFixed(2) },
+    { title: 'eCPM', dataIndex: 'ecpm', width: 100, render: (v: number,r:AdReportRow) => r.impressions===0?'无样本':v?.toFixed(2)??'未知' },
   ];
 
   if (!identity || query.isPending || query.isFetching)

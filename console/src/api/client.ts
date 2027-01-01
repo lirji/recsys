@@ -76,7 +76,7 @@ http.interceptors.response.use(
                 /^\/api\/(?:sandbox\/|advertiser\/\d+\/sandbox-conversions\/)/.test(
                   original.url ?? '',
                 );
-              if (original.method !== 'get' && !receipt) return Promise.reject(error);
+              if ((original.method !== 'get' || /^\/api\/(feed|search-ads)(?:\?|$)/.test(original.url??'')) && !receipt) return Promise.reject(error);
               original.headers.Authorization = `Bearer ${user.access_token}`;
               return http(original);
             }

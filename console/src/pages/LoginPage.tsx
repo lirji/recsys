@@ -59,13 +59,14 @@ export default function LoginPage() {
   // 登录成功回来源页(被守卫拦截时记下的 from,完整 location),否则默认 /overview。
   // 读取侧拼全 pathname+search+hash(深链带参精确恢复;oidc 下经 Casdoor state 往返)。
   const state = location.state as {
+    owner?: string;
     from?: { pathname?: string; search?: string; hash?: string };
   } | null;
   const rawFrom = state?.from?.pathname
     ? `${state.from.pathname}${state.from.search ?? ''}${state.from.hash ?? ''}`
     : null;
   const from =
-    portalLaunch?.returnTo ?? requestedReturnTo ?? sanitizeInternalPath(rawFrom) ?? '/overview';
+    portalLaunch?.returnTo ?? requestedReturnTo ?? sanitizeInternalPath(rawFrom) ?? '/';
   const busy = loading || pending !== null || redirecting;
   const compact = !screens.md; // 窄屏:收起品牌区,卡片自带紧凑品牌头
 
@@ -103,7 +104,7 @@ export default function LoginPage() {
     try {
       await signIn(username, password);
       message.success(`欢迎回来,${username}`);
-      navigate(from, { replace: true });
+      navigate(state?.owner && state.owner!==username ? '/' : from, { replace: true });
     } catch (e) {
       const info = toApiError(e);
       if (!info.cancelled)

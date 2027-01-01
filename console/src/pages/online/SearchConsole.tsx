@@ -48,7 +48,7 @@ function LegacySearchConsole() {
     enabled: !!applied.q.trim(),
   });
 
-  const history = useRequestHistory<SearchParams, RecommendResponse>();
+  const history = useRequestHistory<SearchParams, RecommendResponse>(20,'Search:'+applied.userId);
   const fetchStart = useRef(0);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [compareOpen, setCompareOpen] = useState(false);

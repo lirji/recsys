@@ -91,7 +91,7 @@ function LegacySearchAdsConsole() {
     enabled: !!applied.q.trim(),
   });
 
-  const history = useRequestHistory<AdParams, SearchAdsResponse>();
+  const history = useRequestHistory<AdParams, SearchAdsResponse>(20,'SearchAds:'+applied.userId);
   const fetchStart = useRef(0);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [compareOpen, setCompareOpen] = useState(false);

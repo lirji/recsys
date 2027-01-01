@@ -9,7 +9,15 @@ export function sanitizeInternalPath(raw: unknown): string | null {
     const code = character.codePointAt(0) ?? 0
     return code <= 0x1f || code === 0x7f
   })) return null
-  return raw
+  const path=raw.split(/[?#]/)[0];
+  if(!/^\/(?:[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*)?$/.test(path)||['/login','/callback'].includes(path))return null
+  const params=new URL(raw,'https://console.invalid').searchParams
+  const safe=new URLSearchParams()
+  for(const key of ['tab','file','page','size','scene','userId','category','sort','from','to','status','q','slots','mode','metric','end','basis']){
+    const value=params.get(key)
+    if(params.getAll(key).length===1&&value&&value.length<=200&&!Array.from(value).some(c=>c.charCodeAt(0)<32))safe.set(key,value)
+  }
+  return path+(safe.size?'?'+safe:'')
 }
 
 /** 仅显式 portal auto 请求触发；普通 /login 保持人工点击。 */

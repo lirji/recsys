@@ -7,8 +7,8 @@ import { routeReady } from './api/experience';
 import { useAuth } from './hooks/useAuth';
 import { ChartSkeleton } from './components/Skeletons';
 import ErrorBoundary from './components/ErrorBoundary';
-import EmptyState from './components/EmptyState';
-import { NAV_DESTINATIONS } from './api/nav';
+import RouteStatus from './components/RouteStatus';
+import { home, NAV_DESTINATIONS } from './api/nav';
 import { hasAnyRole, canAccess } from './api/access';
 import { personalEnabled, personalSearch } from './config/personal';
 import type { Role } from './api/auth';
@@ -68,12 +68,7 @@ export function RequireAuth({ children }: { children: ReactNode }) {
 function RequireRole({ roles, children }: { roles: Role[]; children: ReactNode }) {
   const { user } = useAuth();
   if (!hasAnyRole(user?.roles, roles)) {
-    return (
-      <EmptyState
-        title="没有访问权限"
-        description="当前身份看不到该页。可切换演示账号,或联系管理员开通对应角色。"
-      />
-    );
+    return <RouteStatus kind="denied"/>;
   }
   return <>{children}</>;
 }
@@ -89,13 +84,18 @@ export default function AppRoutes() {
   const location = useLocation();
   const {user}=useAuth();
   const dest=NAV_DESTINATIONS.find(d=>location.pathname===d.path||location.pathname.startsWith(d.path+'/'));
+  const target=home(user?.roles??[]);
+  const denied=dest&&!canAccess(dest,user?.roles??[]);
+  const title=dest && !denied ? dest.label : undefined;
+  useEffect(()=>{if(title) document.title=title+' · Recsys'},[title,location.pathname]);
+  if(/^\/advertiser\/(?:ad\/)?(?![1-9]\d*(?:\/|$))/.test(location.pathname) && !denied) return <RouteStatus kind="object"/>;
   if(dest && !canAccess(dest,user?.roles??[])) return <RequireRole roles={dest.roles??[]}>{null}</RequireRole>;
   return (
     <ErrorBoundary resetKey={location.pathname}>
       {/* 按路径切换加载边界。路由切换时旧页不能继续接收输入，同页筛选仍保留焦点。 */}
       <Suspense key={location.pathname} fallback={<div role="status" aria-label="正在加载页面" style={{ margin: 20 }}><ChartSkeleton height={360} /></div>}>
         <Routes>
-        <Route path="/" element={<Navigate to="/overview" replace />} />
+        <Route path="/" element={target==='/'?<RouteStatus kind="empty"/>:<Navigate to={target} replace />} />
 
         {personalEnabled && <Route path="/me/feed" element={<PersonalFeed />} />}
         {personalSearch && <Route path="/me/search" element={<PersonalSearch />} />}
@@ -138,7 +138,7 @@ export default function AppRoutes() {
         <Route path="/reports" element={<RequireRole roles={['ADMIN']}><ReportsIndex /></RequireRole>} />
         <Route path="/reports/:category" element={<RequireRole roles={['ADMIN']}><ReportViewer /></RequireRole>} />
 
-        <Route path="*" element={<Navigate to="/overview" replace />} />
+        <Route path="*" element={<RouteStatus kind={/^\/(?:me\/(?:feed|search|preferences)|features|models|dashboard|items|users|events|audit|preview|quality|strategies|search-ops|recommendation-quality|review-queue)$/.test(location.pathname)?'closed':'missing'}/>} />
       </Routes>
       <RouteReady />
       </Suspense>

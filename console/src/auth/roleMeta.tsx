@@ -9,7 +9,7 @@ export const ROLE_META: Record<Role, { icon: ReactNode; avatarBg: string; tagCol
 };
 
 export const DEMO_USER_META: Record<(typeof DEMO_USERS)[number], { role: Role; desc: string }> = {
-  admin: { role: 'ADMIN', desc: '全部权限(实验 / 广告主 / 只读)' },
-  advertiser: { role: 'ADVERTISER', desc: '广告主后台 + 只读推荐 / 搜索' },
-  user: { role: 'USER', desc: '仅在线只读(打管理页会 403)' },
+  admin: { role: 'ADMIN', desc: '管理控制台，按资源授权' },
+  advertiser: { role: 'ADVERTISER', desc: '已授权的广告账户和报表' },
+  user: { role: 'USER', desc: '个人空间按开放范围使用' },
 };

@@ -62,7 +62,7 @@ function LegacyRecommendConsole() {
     queryFn: () => getRecommend({ ...applied, explain: true }),
   });
 
-  const history = useRequestHistory<RecParams, RecommendResponse>();
+  const history = useRequestHistory<RecParams, RecommendResponse>(20,'Recommend:'+applied.userId);
   const fetchStart = useRef(0);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [compareOpen, setCompareOpen] = useState(false);

@@ -1,4 +1,5 @@
 import { exposureEpoch } from '../../exposure/identity';
+import {useSessionValue} from '../../hooks/useSessionValue';
 import { useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { App, Alert, Button, Card, Popconfirm, Select, Space } from 'antd';
@@ -40,7 +41,7 @@ export default function ColdStartInterests() {
 function UserEditor({ userId }: { userId: number }) {
   const { message } = App.useApp();
   const queryClient = useQueryClient();
-  const [draft, setDraft] = useState<string[]>();
+  const [draft, setDraft] = useSessionValue<string[]|undefined>('interests:'+userId,undefined);
 
   const query = useQuery({
     queryKey: queryKeys.interests(userId),
