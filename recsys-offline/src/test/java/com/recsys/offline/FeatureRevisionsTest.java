@@ -38,6 +38,20 @@ class FeatureRevisionsTest {
         assertThrows(PublicErrorException.class, () -> source.verify(1));
     }
 
+    @Test void rejectsDuplicatedCursorButKeepsRepeatedRatingsWithDistinctIds() {
+        var mapper = mock(DatasetMapper.class);
+        var first = new Sample(1, 1, 7, 4, "Drama", 1);
+        var second = new Sample(3, 1, 7, 4, "Drama", 1);
+        when(mapper.samples(DATA, 2, 0, 2000)).thenReturn(List.of(first, second));
+        assertEquals(8.0, DatasetFeaturesJob.aggregate(mapper, DATA, 2, false, null).hot().get(7L));
+        when(mapper.samples(DATA, 2, 0, 2000)).thenReturn(List.of(first, first));
+        assertThrows(PublicErrorException.class, () -> DatasetFeaturesJob.aggregate(mapper, DATA, 2, false, null));
+    }
+
+    @Test void negativeWatermarkMustNotBeInterpretedAsNoDeletions() {
+        assertThrows(PublicErrorException.class, () -> FeatureRevisions.read(null, null, -1, new StringBuilder()));
+    }
+
     @Test void fullyDeletedPageStillAdvancesAndContributesNothing() {
         var mapper = mock(DatasetMapper.class);
         var deleted = IntStream.rangeClosed(1, 2000)

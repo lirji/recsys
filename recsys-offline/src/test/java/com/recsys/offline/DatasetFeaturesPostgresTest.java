@@ -78,6 +78,52 @@ class DatasetFeaturesPostgresTest {
         assertTrue(redis.getExpire(staged.manifest()) < redis.getExpire(staged.prefix() + RedisKeys.HOT_RECALL));
     }
 
+    /** 将两代和五列训练样本封存在独占目录。只导出本用例创建的库，禁止携带其它测试的键。 */
+    @Test
+    @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named = "dataset.freeze.output", matches = ".+")
+    void exportReadOnlyRehearsal() throws Exception {
+        var directory = Files.createDirectory(Path.of(System.getProperty("dataset.freeze.output")));
+        var files = new DatasetPreflightJob(System.getProperty("dataset.stage.path"));
+        var source = files.snapshot(files.inspect(253402300799L).end());
+        long end = source.summary().end();
+        String dataset = "--dataset-id=" + source.summary().digest();
+        String cutoff = "--cutoff-seconds=" + end;
+        new DatasetImportJob(files, PG.getJdbcUrl(), PG.getUsername(), PG.getPassword())
+                .run(new DefaultApplicationArguments(dataset, cutoff));
+        var timeline = new DatasetTimeline(source, end, 5);
+        for (int part = 0; part < timeline.count(); part++) {
+            var samples = DatasetSampleCsv.render(timeline.next(part), false, 5, timeline.split());
+            Files.write(directory.resolve("samples-" + part + ".csv"), samples.bytes());
+        }
+        try (var isolated = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379)) {
+            isolated.start();
+            var job = new DatasetFeaturesJob(PG.getJdbcUrl(), PG.getUsername(), PG.getPassword(),
+                    isolated.getHost(), isolated.getMappedPort(6379), "");
+            var args = new DefaultApplicationArguments("--scope=local48", dataset, cutoff, "--stage-only=true");
+            var previous = job.execute(args);
+            var current = job.execute(args);
+            var members = ReleaseAuditPlan.JSON.createArrayNode();
+            for (var release : List.of(previous, current)) {
+                job.run(new DefaultApplicationArguments("--scope=local48", dataset, cutoff, "--verify-release=" + release.id()));
+                members.addObject().put("release", release.id())
+                        .put("manifest", read(isolated, "GET", release.manifest()))
+                        .put("expires", Long.parseLong(read(isolated, "EXPIRETIME", release.manifest())));
+            }
+            assertEquals("0", read(isolated, "EXISTS", current.pointer()));
+            assertEquals("OK", read(isolated, "SAVE"));
+            isolated.copyFileFromContainer("/data/dump.rdb", directory.resolve("dump.rdb").toString());
+            Files.writeString(directory.resolve("generations.json"), members.toString());
+        }
+    }
+
+    private static String read(GenericContainer<?> server, String... args) throws Exception {
+        var command = new java.util.ArrayList<>(List.of("redis-cli", "--raw"));
+        command.addAll(List.of(args));
+        var result = server.execInContainer(command.toArray(String[]::new));
+        assertEquals(0, result.getExitCode());
+        return result.getStdout().strip();
+    }
+
     @Test void stageKeepsActiveReleaseAndRejectsMixedModes() throws Exception {
         var job = new DatasetFeaturesJob(PG.getJdbcUrl(), PG.getUsername(), PG.getPassword(),
                 REDIS.getHost(), REDIS.getMappedPort(6379), "");
@@ -102,6 +148,25 @@ class DatasetFeaturesPostgresTest {
                     "--scope=stage", "--dataset-id=" + id, "--cutoff-seconds=201", "--stage-only=true", conflict)));
         }
         assertEquals(prior.id(), redis.opsForValue().get(prior.pointer()));
+    }
+
+    @Test void rejectsManifestUnableToCoverQualityWindowAndSubstitutedHotMember() throws Exception {
+        var job = new DatasetFeaturesJob(PG.getJdbcUrl(), PG.getUsername(), PG.getPassword(),
+                REDIS.getHost(), REDIS.getMappedPort(6379), "");
+        var staged = job.execute(new DefaultApplicationArguments("--scope=window", "--dataset-id=" + id,
+                "--cutoff-seconds=200", "--stage-only=true"));
+        var verify = new DefaultApplicationArguments("--scope=window", "--dataset-id=" + id,
+                "--cutoff-seconds=200", "--verify-release=" + staged.id());
+        var hot = staged.prefix() + RedisKeys.HOT_RECALL;
+        redis.opsForZSet().add(hot, "2", 9);
+        redis.opsForZSet().remove(hot, "1");
+        assertThrows(PublicErrorException.class, () -> job.run(verify));
+        redis.opsForZSet().add(hot, "1", 9);
+        redis.opsForZSet().remove(hot, "2");
+        job.run(verify);
+        assertTrue(redis.expire(staged.manifest(), java.time.Duration.ofSeconds(ReleaseQuality.TTL - 1)));
+        assertThrows(PublicErrorException.class, () -> job.run(verify));
+        assertFalse(redis.hasKey(staged.pointer()));
     }
 
     @Test void refusesShortLivedDataImmediatelyBeforePointerSwap() {

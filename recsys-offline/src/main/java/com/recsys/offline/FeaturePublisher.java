@@ -123,7 +123,8 @@ final class FeaturePublisher {
             });
             require(ttl.size() == page.size() + 1 && ttl.getFirst() instanceof Long);
             long remaining = (Long) ttl.getFirst();
-            require(remaining > 0 && remaining <= MANIFEST_TTL * 1000);
+            // 最后一页检查时也必须覆盖完整的质量窗口，临近失效的旧代只保留原有读取能力。
+            require(remaining > ReleaseQuality.TTL * 1000 && remaining <= MANIFEST_TTL * 1000);
             for (int i = 1; i < ttl.size(); i++) require(ttl.get(i) instanceof Long ms && ms > remaining);
         }
         require(manifest.equals(redis.opsForValue().get(release.manifest())));
