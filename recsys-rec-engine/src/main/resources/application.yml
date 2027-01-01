@@ -472,9 +472,9 @@ resilience4j:
         register-health-indicator: true
       content-grpc: *grpc-cb
       user-grpc: *grpc-cb
-  # P1 弹性:gRPC 幂等读(searchAds/findByIds/getInterests)瞬时错误重试。Retry 为最外层切面(包住 CircuitBreaker):
+  # P1 弹性:gRPC 幂等读(findByIds/getInterests)瞬时错误重试。Retry 为最外层切面(包住 CircuitBreaker):
   # 仅 UNAVAILABLE/DEADLINE_EXCEEDED 重试(GrpcRetryablePredicate),UNAUTHENTICATED/参数错/熔断快速失败不重试;
-  # 重试耗尽或不可重试才落各 gateway 的降级 fallback。非幂等写(计费/兴趣写)不挂 @Retry,避免重复副作用。
+  # 重试耗尽或不可重试才落各 gateway 的降级 fallback。有副作用的请求(旧广告搜索/计费/兴趣写)不挂 @Retry,避免重复副作用。
   retry:
     instances:
       ad-serving-grpc: &grpc-retry
