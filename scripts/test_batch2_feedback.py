@@ -27,3 +27,12 @@ class Feedback(unittest.TestCase):
                 f.recovery_step('seed',dict(domain='seen',pg=pg,shards=[pg],state={}))
         with self.assertRaises(ValueError):
             f.recovery_step('delta',dict(domain='seen',state={}))
+
+    def test_non_expired_or_missing_boundary(self):
+        with self.assertRaises(ValueError):
+            f.boundary('expired',3000,1)
+        with self.assertRaises(ValueError):
+            f.boundary('middle',3000,3000)
+        self.assertTrue(f.boundary('middle',2998,1498))
+        self.assertTrue(f.boundary('edge',2998,42))
+        self.assertTrue(f.boundary('expired',2998,-2))

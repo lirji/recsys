@@ -31,6 +31,45 @@ def latency(records):
     return report
 
 
+def boundary(phase,ttl,remaining):
+    if phase=='bypass':
+        require(ttl==remaining==-2,'关闭缓存仍读到旧键')
+    else:
+        require(ttl>0 and {'hit':remaining==ttl,'middle':0<=ttl/2-remaining<120,
+                           'edge':0<remaining<=90,'expired':remaining==-2}.get(phase,False),'未到达指定剩余 TTL')
+    return True
+
+
+def validate_matrix(records,issued):
+    phases={'strict':('hit','middle','edge','expired'),'candidate':('hit','middle','edge','expired'),'disabled':('bypass',)}
+    cases=[(mode,phase,action) for mode in phases for phase in phases[mode]
+           for action in ('click','duplicate','impression','all')]
+    require(len(records)==len(cases),'TTL 矩阵不完整')
+    for i,(row,case) in enumerate(zip(records,cases)):
+        mode,phase,action=case
+        require((row['profile'],row['phase'],row['action'])==case,'边界用例错位')
+        boundary(phase,row['ttl'],row['remaining'])
+        first,second,later,again=(row[k] for k in ('first','second','later','again'))
+        require(first['pid']==second['pid']==again['pid']!=later['pid'],'未跨实例读取')
+        require(second['hits']-first['hits']==int(mode!='disabled') and
+                second['calls']-first['calls']==int(mode=='disabled'),'二次读取策略错误')
+        require(first['generation']==second['generation'] and
+                later['generation']==again['generation']==first['generation']+{'click':1,'all':4}.get(action,0),
+                '反馈代错误')
+        if action=='duplicate':
+            require(row['retry']=='DUPLICATE' and row['old']['generation']+1==first['generation'],'重投不幂等')
+        for slot in ('first','second','later','again')+(('old',) if action=='duplicate' else ()):
+            page=row[slot]
+            replaced=(action=='duplicate' and slot!='old') or (action=='click' and slot in ('later','again'))
+            ids=set(page['exposures'])
+            require(page['user']==830001+i and page['status']==200 and page['items']==([2,3,4] if replaced else [1,2,3])
+                    and len(ids)==3 and all(ids) and not ids.intersection(issued),'物品、身份或曝光号错误')
+            issued.update(ids)
+            require(page['cache'] is None if mode=='disabled' else page['cache'].startswith(
+                    'cache:recommend:'+('v3:' if mode=='strict' else 'v2:')),'缓存或命名空间串用')
+    return len(records)
+
+
 def validate(mode, evidence):
     if mode=='late-fill':
         ids=evidence['A']+evidence['B']
@@ -74,6 +113,8 @@ def validate(mode, evidence):
                         '未知当空集或恢复缺失')
         result[source]=dict(cold=latency(rows[:1]),warm=latency(rows[1:]),next=offsets,
                             same=(len(rows)-1)//2,cross=len(rows)//2)
+        if mode=='fresh-page':
+            result[source]['boundaries']=validate_matrix(rows[-1]['matrix'],issued)
     return result
 
 
