@@ -109,9 +109,16 @@ class VectorRecallPostgresTest {
 
     @Test
     void semanticQueryUsesTheSameAnnWithItsOwnChannelAndLimit() {
+        var preview = new RecallContext(7, 10, "search", List.of(),
+                Map.of("query", "space", SemanticRecaller.LOCAL_ONLY, "true"));
+        assertThat(semantic.supportsPreview()).isFalse();
+        assertThat(semantic.recall(preview)).isEmpty();
         List<RecallItem> rows = semantic.recall(new RecallContext(7, 10, "search", List.of(), Map.of("query", "space")));
         assertThat(rows).containsExactly(new RecallItem(101, 1, RecallChannel.SEMANTIC));
         verify(embedding).embedText("space");
+        when(embedding.localOnly()).thenReturn(true);
+        assertThat(semantic.supportsPreview()).isTrue();
+        assertThat(semantic.recall(preview)).isEqualTo(rows);
         verifyNoInteractions(catalog);
     }
 

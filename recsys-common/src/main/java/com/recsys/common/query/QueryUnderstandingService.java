@@ -20,4 +20,9 @@ public interface QueryUnderstandingService {
      * @return 结构化查询,永不为 null
      */
     StructuredQuery parse(String rawQuery, long userId);
+
+    /** 旧查询实现未声明只读能力时，不回落到可能调用远端模型的普通解析。 */
+    default StructuredQuery preview(String rawQuery) {
+        throw new UnsupportedOperationException("当前查询实现未提供本地试算");
+    }
 }

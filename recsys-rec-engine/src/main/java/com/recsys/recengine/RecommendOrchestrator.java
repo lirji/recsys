@@ -20,6 +20,7 @@ import com.recsys.content.Item;
 import com.recsys.rank.PreRankService;
 import com.recsys.rank.RankRouter;
 import com.recsys.recengine.coldstart.ColdStartDetector;
+import com.recsys.recall.channel.SemanticRecaller;
 import com.recsys.recengine.experiment.ExperimentDecision;
 import com.recsys.recengine.experiment.ExperimentService;
 import com.recsys.recengine.experiment.ExposureLogger;
@@ -49,7 +50,7 @@ import java.util.stream.Collectors;
  *
  * <p>分层 A/B 是骨架:{@link ExperimentService} 为每个用户在 recall/rank/rerank 三层独立分桶,
  * 决定本次启用哪些召回路、用哪个排序策略、用哪个重排策略;{@link ColdStartDetector} 命中时
- * 覆盖 recall/rerank 两层为探索配置。每次返回经 {@link ExposureLogger} 带分桶落库,供算分桶 CTR。
+ * 覆盖 recall/rerank 两层为探索配置。仅普通交付经 {@link ExposureLogger} 带分桶落库,供算分桶 CTR。
  *
  * <p>M1 说明:在线特征稀疏,排序分可能趋 0,最终分由"召回分 + 排序分"融合(权重见融合配置)。
  */
@@ -70,6 +71,9 @@ public class RecommendOrchestrator {
     /** 仅显式部署准入时采集，不改变默认排序、缓存或曝光路径。 */
     @org.springframework.beans.factory.annotation.Autowired(required=false)
     void observe(com.recsys.recengine.experiment.ServingWindow window) { servingWindow=window; }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private SemanticRecaller semantic;
 
     private com.recsys.recall.RecentVectorSource recentVectors;
 
@@ -253,7 +257,10 @@ public class RecommendOrchestrator {
         // 无活动 span 时回退短 UUID。见 TraceIds。
         String traceId = traceIds.current();
         // explain 收集器:非 explain 时全为 null,后续均 if(explain) 守卫,热路径无额外开销。
-        boolean measured = servingWindow!=null && !explain && override==null;
+        // 旧接口的异常降级、已看读取保持不变。解释和策略试跑没有签发、记账或影子执行权。
+        boolean preview = explain || override != null;
+        boolean issue = legacyExposure && !preview;
+        boolean measured = servingWindow != null && !preview;
         RecallExplain recallExplain = explain || measured ? new RecallExplain() : null;
         List<RecommendExplain.Stage> explainStages = explain ? new ArrayList<>() : null;
         Map<Long, RecommendExplain.ScoreBreakdown> explainScores = explain ? new LinkedHashMap<>() : null;
@@ -268,8 +275,8 @@ public class RecommendOrchestrator {
             org.slf4j.MDC.put("userId", String.valueOf(req.userId()));
             org.slf4j.MDC.put("scene", req.scene() == null ? "" : req.scene());
             // 查询、策略对比和解释既不能借用普通结果，也不能回写。版本只取本次冻结值。
-            String deliveryScope=legacyExposure?reliableDeliveryScope:null;
-            boolean capture = legacyExposure && (deliveryScope!=null || !req.hasQuery() && !explain && override == null
+            String deliveryScope=issue?reliableDeliveryScope:null;
+            boolean capture = issue && (deliveryScope!=null || !req.hasQuery()
                     && rankRouter.evidenceEnabled());
             // 行为变化和自然过期都会改变实时画像，因此该路径不读写旧结果缓存。
             boolean live = recentVectors != null && legacyExposure && personal == null && override == null;
@@ -357,10 +364,10 @@ public class RecommendOrchestrator {
                     cached = null;
                 }
                 if (cached != null) {
-                    List<RecommendItem> delivered = deliveryItems(cached.items(), legacyExposure,deliveryScope);
+                    List<RecommendItem> delivered = deliveryItems(cached.items(), issue,deliveryScope);
                     RecommendResponse response = new RecommendResponse(
                             req.userId(), req.scene(), delivered, traceId, null);
-                    if (legacyExposure) exposureLogger.log(req.userId(), req.scene(), cached.bucketTag(), delivered);
+                    if (issue) exposureLogger.log(req.userId(), req.scene(), cached.bucketTag(), delivered);
                     if(ticket!=null && ticket.leader()) ticket.complete(cached);
                     meterRegistry.counter("recsys.recommend.cache", "result", "hit").increment();
                     outcome = "cache";
@@ -394,17 +401,31 @@ public class RecommendOrchestrator {
                     ? (decision.bucketTag().isEmpty() ? "cold" : "cold;" + decision.bucketTag())
                     : decision.bucketTag();
 
+            boolean localSemantic = preview && semantic != null && semantic.supportsPreview();
+            if (preview && !localSemantic && !channels.isEmpty() && channels.stream().allMatch(RecallChannel.SEMANTIC::equals))
+                throw new com.recsys.platform.web.PublicHttpException(com.recsys.common.error.ErrorCode.SERVICE_UNAVAILABLE);
+
             // 2b. Query 理解:有 query 则解析,把归一化串喂 SEMANTIC、意图类目喂 TAG,
             // 并确保这两路在本次启用(即便实验把召回路限定成了别的子集)。
             Map<String, String> recallParams = Map.of();
             List<TermWeight> queryTerms = List.of();
             if (req.hasQuery()) {
-                StructuredQuery sq = queryService.parse(req.query(), req.userId());
+                StructuredQuery sq = preview ? queryService.preview(req.query()) : queryService.parse(req.query(), req.userId());
                 recallParams = buildRecallParams(sq);
                 queryTerms = sq.terms();
                 channels = withQueryChannels(channels);
                 if(personal==null) log.debug("query 驱动召回 user={} q=[{}] intents={} channels={}",
                         req.userId(), sq.normalized(), sq.intents(), channels);
+            }
+
+            if (preview) {
+                // 空列表在召回层表示全开。显式剔除外部语义路，实际执行时还须按本次客户端复核。
+                if (!localSemantic) {
+                    if (channels.isEmpty()) channels = List.of(RecallChannel.values());
+                    channels = channels.stream().filter(channel -> channel != RecallChannel.SEMANTIC).toList();
+                }
+                recallParams = new HashMap<>(recallParams);
+                recallParams.put(SemanticRecaller.LOCAL_ONLY, "true");
             }
 
             // 3. 召回(按本次启用的路)。explain 时挂 sink 收去重前每路原始召回数(null 则召回热路径零改动)。
@@ -468,14 +489,19 @@ public class RecommendOrchestrator {
             }
 
             // 4. 排序(按实验选中的策略;null 回落全局配置)
-            boolean needEvidence=capture || measured || personal!=null;
-            RankRouter.Decision scoring = needEvidence ? rankRouter.rankWithEvidence(
-                    req.userId(), candidateIds, req.scene(), decision.rankStrategy()) : null;
-            List<RankedItem> ranked = needEvidence ? scoring.items() : rankRouter.rank(
-                    req.userId(), candidateIds, req.scene(), decision.rankStrategy());
+            RankRouter.Decision scoring = null;
+            List<RankedItem> ranked;
+            if (preview) {
+                ranked = rankRouter.preview(req.userId(), candidateIds, req.scene(), decision.rankStrategy()).items();
+            } else if (capture || measured || personal != null) {
+                scoring = rankRouter.rankWithEvidence(req.userId(), candidateIds, req.scene(), decision.rankStrategy());
+                ranked = scoring.items();
+            } else {
+                ranked = rankRouter.rank(req.userId(), candidateIds, req.scene(), decision.rankStrategy());
+            }
             if (measured) servingWindow.rank(scoring);
             // 4b. 影子流量(P5):按比例异步用影子策略再排一次,只对比打点、不影响返回(零风险灰度评估)
-            if(personal==null) shadowRankRunner.maybeShadow(req.userId(), candidateIds, req.scene(),
+            if(!preview && personal==null) shadowRankRunner.maybeShadow(req.userId(), candidateIds, req.scene(),
                     decision.rankStrategy(), ranked);
 
             // 5. 融合召回分 + 排序分(归一化召回分,权重可由 rank 层实验覆盖)。
@@ -579,7 +605,7 @@ public class RecommendOrchestrator {
             if (!confirmGeneration(req.userId(),generation)) scope=null;
             if (checkRecent && recent.isPresent() && !confirmRecent(req.userId(), clicks)) scope=null;
             List<RecommendItem> items = deliveryItems(
-                    rankedItems.subList(0, Math.min(req.size(), rankedItems.size())), legacyExposure,deliveryScope);
+                    rankedItems.subList(0, Math.min(req.size(), rankedItems.size())), issue,deliveryScope);
 
             // explain:用上面本已算出的真实局部量组装逐阶段计数 / 去重前每路原始召回 / 去重后每路贡献 / 打分分解。
             RecommendExplain explainObj = explain
@@ -589,14 +615,13 @@ public class RecommendOrchestrator {
                     : null;
             RecommendResponse resp = new RecommendResponse(req.userId(), req.scene(), items, traceId, explainObj);
 
-            // 7. 曝光埋点(异步,带分桶)+ 结果缓存(explain 请求旁路缓存写,避免污染普通请求)
-            // 解释与覆盖仍保留旧曝光归因，但不得作为正式排序证据导出。
-            if (capture && !explain && override == null) {
+            // 只有普通交付才写入曝光与结果缓存，可靠交付开关也不能改变试跑语义。
+            if (capture) {
                 exposureLogger.logWithEvidence(req.userId(), req.scene(), bucketTag, items, cacheVersion, scoring);
-            } else if (legacyExposure) {
+            } else if (issue) {
                 exposureLogger.log(req.userId(), req.scene(), bucketTag, items);
             }
-            if (legacyExposure && scope != null && full) {
+            if (issue && scope != null && full) {
                 if(generation==null) recCache.put(scope,items,bucketTag);
                 else recCache.put(scope,items,bucketTag,generation.changedMs());
             }

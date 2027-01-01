@@ -79,20 +79,29 @@ public class QueryUnderstandingServiceImpl implements QueryUnderstandingService 
 
     @Override
     public StructuredQuery parse(String rawQuery, long userId) {
+        return parse(rawQuery, false);
+    }
+
+    /** 试算只需要本地词项和意图，查询向量由支持离线计算的语义召回路自行编码。 */
+    @Override public StructuredQuery preview(String rawQuery) {
+        return parse(rawQuery, true);
+    }
+
+    private StructuredQuery parse(String rawQuery, boolean preview) {
         String raw = rawQuery == null ? "" : rawQuery;
         String normalized = normalize(raw);
         if (normalized.isEmpty()) {
             return new StructuredQuery(raw, normalized, List.of(), List.of(), List.of(), null);
         }
         // LLM 增强(可选):拼写纠错 + 意图 + 改写;不可用/失败 → null,后续全走词法兜底
-        LlmEnrichment llm = enrichWithLlm(normalized);
+        LlmEnrichment llm = preview ? null : enrichWithLlm(normalized);
         String effective = (llm != null && !llm.corrected.isEmpty()) ? normalize(llm.corrected) : normalized;
 
         List<TermWeight> terms = tokenize(effective);
         List<CategoryScore> intents = (llm != null && !llm.intents.isEmpty())
                 ? llm.intents                       // LLM 意图优先(已对齐 genre 词表)
                 : classifyIntent(terms);            // 兜底:genre 命中 + 标题投票
-        float[] embedding = embed(effective);
+        float[] embedding = preview ? null : embed(effective);
         List<String> rewrites = rewrite(effective, terms);
         if (llm != null) {
             for (String exp : llm.expansions) {

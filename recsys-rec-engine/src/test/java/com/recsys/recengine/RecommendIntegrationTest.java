@@ -94,6 +94,10 @@ class RecommendIntegrationTest {
     @org.springframework.boot.test.mock.mockito.MockBean
     com.recsys.common.embedding.EmbeddingClient embedding;
 
+    // 普通 Feed 的缓存对照会读广告目录。分片驱动只读进程环境，不能让其访问默认机器端口。
+    @org.springframework.boot.test.mock.mockito.MockBean
+    com.recsys.ad.persistence.mapper.sharded.AdCatalogMapper adCatalog;
+
     @Autowired io.micrometer.core.instrument.MeterRegistry metrics;
     @Autowired org.springframework.data.redis.core.StringRedisTemplate redis;
 
@@ -227,6 +231,61 @@ class RecommendIntegrationTest {
                     .param("size","3")).andExpect(status().isOk());
             assertThat(redis.hasKey(com.recsys.common.constant.RedisKeys.recommendResult(887766,"search",3,null))).isFalse();
         }
+    }
+
+    /** 走真实 MVC 绑定与业务编排。普通请求先证明探针能观察到签发和异步提交。 */
+    @Test void legacyDiagnosticsNeverIssueOrAttributeDeliveries() throws Exception {
+        long user = 887767L;
+        var control = recommend(user, 5);
+        assertThat(control.items()).hasSize(5);
+        String key = com.recsys.common.constant.RedisKeys.recommendResult(user,"feed",5,null);
+        String page = redis.opsForValue().get(key);
+        assertThat(page).isNotBlank();
+        long end = System.nanoTime() + java.time.Duration.ofSeconds(5).toNanos();
+        while (impressions(user) != 5 && System.nanoTime() < end) Thread.sleep(10);
+        assertThat(impressions(user)).isEqualTo(5);
+        var before = countMetric("recsys.exposure");
+        var executions = countMetric("recsys.rank");
+        var keys = redis.keys("*");
+        org.mockito.Mockito.clearInvocations(embedding, adCatalog);
+        mockMvc.perform(get("/api/recommend?userId=887767&recallChannels=SEMANTIC"))
+                .andExpect(status().isServiceUnavailable());
+        List<RecommendItem> previews = new ArrayList<>();
+        for (String route : List.of("recommend?explain=true","recommend?rankStrategy=onnx",
+                "recommend?recallChannels=HOT","recommend?rerankStrategy=v1&explain=true",
+                "search?q=Movie&explain=true")) {
+            String json = mockMvc.perform(get("/api/" + route).param("userId", Long.toString(user))
+                            .param("size", "5")).andExpect(status().isOk())
+                    .andReturn().getResponse().getContentAsString();
+            var preview = objectMapper.readValue(json, RecommendResponse.class);
+            assertThat(preview.items()).as(route).isNotEmpty();
+            if (route.contains("explain=true")) assertThat(preview.explain()).isNotNull();
+            previews.addAll(preview.items());
+        }
+        // 另一次普通请求充当同一单线程落库队列的完成屏障。
+        org.mockito.Mockito.verify(embedding,org.mockito.Mockito.never()).embedText(org.mockito.ArgumentMatchers.any());
+        org.mockito.Mockito.verifyNoInteractions(adCatalog);
+        var delta = countMetric("recsys.exposure") - before;
+        assertThat(countMetric("recsys.rank")).isEqualTo(executions);
+        var after = redis.keys("*");
+        assertThat(redis.opsForValue().get(key)).isEqualTo(page);
+        var fence = recommend(887768L,5);
+        end = System.nanoTime() + java.time.Duration.ofSeconds(5).toNanos();
+        while (impressions(887768L) == 0 && System.nanoTime() < end) Thread.sleep(10);
+        assertThat(impressions(887768L)).isEqualTo(fence.items().size());
+        assertThat(List.of(delta, impressions(user)-5, after.size()-keys.size(),
+                previews.stream().filter(i -> i.exposureId()!=null).count()))
+                .as("诊断增量 [曝光计数, 行为, Redis 键, 签发]").containsExactly(0d, 0, 0, 0L);
+        assertThat(after).isEqualTo(keys);
+    }
+
+    private int impressions(long user) {
+        return jdbc.queryForObject("SELECT count(*) FROM user_behavior WHERE user_id=?", Integer.class, user);
+    }
+
+    private double countMetric(String metric) {
+        return metrics.find(metric).counters().stream()
+                .mapToDouble(io.micrometer.core.instrument.Counter::count).sum();
     }
 
     RecommendResponse recommend(long userId, int size) throws Exception {

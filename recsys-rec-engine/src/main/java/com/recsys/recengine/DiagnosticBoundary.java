@@ -38,10 +38,34 @@ public class DiagnosticBoundary implements WebMvcConfigurer, HandlerInterceptor 
     @Override public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) {
         if (!(handler instanceof HandlerMethod method)) return true;
         Class<?> type = method.getBeanType();
-        if (isolated && (RecommendController.class.isAssignableFrom(type)
-                || SearchAdsController.class.isAssignableFrom(type)))
+        boolean delivery = RecommendController.class.isAssignableFrom(type)
+                || SearchAdsController.class.isAssignableFrom(type);
+        // MVC 会让 HEAD 复用 GET 处理器，但无响应正文的请求不能算作交付。
+        if (delivery && (isolated || "HEAD".equals(request.getMethod())))
             throw new PublicHttpException(ErrorCode.FORBIDDEN);
+        // 非隔离部署仍提供普通交付。未声明的调试参数会被 MVC 忽略，必须在触发投放前拒绝。
+        if (delivery && "GET".equals(request.getMethod())) {
+            String explain = single(request,"explain");
+            var strategy = StrategyOverride.of(single(request,"rankStrategy"),single(request,"rerankStrategy"),
+                    single(request,"recallChannels"));
+            boolean preview = explain != null && !explain.isBlank()
+                    && !java.util.Set.of("false","off","no","0").contains(explain.trim().toLowerCase(java.util.Locale.ROOT));
+            if (preview || strategy != null) {
+                response.setHeader("Cache-Control","no-store");
+                if (SearchAdsController.class.isAssignableFrom(type)
+                        || strategy != null && !"recommend".equals(method.getMethod().getName()))
+                    throw new PublicHttpException(ErrorCode.FORBIDDEN);
+            }
+        }
         if (request.getRequestURI().startsWith("/api/debug/")) response.setHeader("Cache-Control", "no-store");
         return true;
+    }
+
+    /** 防止多值或数组别名在不同绑定器中被折叠为普通请求。 */
+    private static String single(HttpServletRequest request, String name) {
+        String[] values = request.getParameterValues(name);
+        if (request.getParameterValues(name + "[]") != null || values != null && values.length != 1)
+            throw new PublicHttpException(ErrorCode.FORBIDDEN);
+        return values == null ? null : values[0];
     }
 }

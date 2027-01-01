@@ -95,7 +95,13 @@ class RankSequencePostgresTest {
     void onlyStrongRatingsReachTheModelOldestFirstAndBroadcastToAllCandidates(boolean dien) {
         RankService service = ranker(dien);
         try {
-            var rows = service.rank(7, List.of(101L, 102L), "home");
+            var candidates = List.of(101L, 102L);
+            var preview = service instanceof DinRankService din
+                    ? din.rank(7, candidates, "home", false)
+                    : ((DienRankService)service).rank(7, candidates, "home", false);
+            verify(zsets,never()).add(anyString(),anySet());
+            var rows = service.rank(7, candidates, "home");
+            assertThat(preview).isEqualTo(rows);
             assertThat(rows).hasSize(2);
             assertThat(rows).allSatisfy(row -> assertThat(row.featureSnapshot()).containsEntry("pCTR", 0.01).containsEntry("pCVR", 0.03));
             Map<String, Double> warmed = warmedScores();

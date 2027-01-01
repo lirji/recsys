@@ -209,12 +209,12 @@ class NaturalCandidatesTest {
             assertEquals(1, metrics.get("recsys.recommend.duration").tag("outcome", outcome).timer().count());
         }
         // 只有 2 次决策完成，实际采用率为 1/3。解释与覆盖仍执行排序，但不得混进普通样本。
-        when(ranks.rank(1, ids, "feed", "onnx")).thenReturn(ranked);
-        when(ranks.rank(1, ids, "feed", "v1")).thenReturn(ranked);
+        when(ranks.preview(1, ids, "feed", "onnx")).thenReturn(hit);
+        when(ranks.preview(1, ids, "feed", "v1")).thenReturn(new RankRouter.Decision(ranked,"v1","rule","ok","b3"));
         assertEquals(1, orchestrator.recommend(request, true).items().size());
         assertEquals(1, orchestrator.recommend(request, false, StrategyOverride.of("v1", null, null)).items().size());
-        verify(ranks).rank(1, ids, "feed", "onnx");
-        verify(ranks).rank(1, ids, "feed", "v1");
+        verify(ranks).preview(1, ids, "feed", "onnx");
+        verify(ranks).preview(1, ids, "feed", "v1");
         verify(ranks, times(3)).rankWithEvidence(1, ids, "feed", "onnx");
         verify(window).rank(hit);
         verify(window).rank(fallback);
@@ -227,14 +227,18 @@ class NaturalCandidatesTest {
         when(recall.recall(any())).thenReturn(List.of(new RecallItem(1,1,RecallChannel.HOT)));
         when(pre.preRank(anyLong(),anyList(),anyMap(),anyString())).thenReturn(List.of(1L));
         when(ranks.rank(anyLong(),anyList(),anyString(),nullable(String.class))).thenReturn(List.of(new RankedItem(1,.5,Map.of())));
+        when(ranks.preview(anyLong(),anyList(),anyString(),nullable(String.class)))
+                .thenReturn(new RankRouter.Decision(List.of(new RankedItem(1,.5,Map.of())),"v1","rule","ok","b3"));
         var items=List.of(1L,2L,3L).stream().map(id -> new RecommendItem(id,.5,List.of("HOT"),"reason")).toList();
         when(reranks.rerank(anyString(),anyList(),any())).thenReturn(items);
         for (var override : List.of(new StrategyOverride("v1",null,null),new StrategyOverride(null,"diversity",null),
                 new StrategyOverride(null,null,"HOT"))) {
             assertEquals(3, orchestrator.recommend(request,false,override).items().size());
         }
-        assertEquals(3, orchestrator.recommend(request,true).items().size());
-        verifyNoInteractions(cache);
+        var preview = orchestrator.recommend(request,true);
+        assertEquals(3, preview.items().size());
+        assertTrue(preview.items().stream().allMatch(item -> item.exposureId() == null));
+        verifyNoInteractions(cache,exposures,shadow);
 
         var excess = new ArrayList<>(items);
         excess.add(new RecommendItem(4,.5,List.of("HOT"),"extra"));
@@ -260,9 +264,12 @@ class NaturalCandidatesTest {
         assertTrue(com.recsys.common.behavior.LegacyDelivery.matches("trial",first.items().getFirst().exposureId()));
         assertNotEquals(first.items().getFirst().exposureId(),second.items().getFirst().exposureId());
         verify(exposures).logWithEvidence(eq(1L),eq("feed"),anyString(),eq(first.items()),isNull(),eq(choice));
+        clearInvocations(exposures,shadow);
+        when(ranks.preview(anyLong(),anyList(),anyString(),nullable(String.class))).thenReturn(choice);
         var diagnostic = orchestrator.recommend(request,true);
         assertFalse(diagnostic.items().isEmpty());
-        verify(exposures).log(eq(1L),eq("feed"),anyString(),eq(diagnostic.items()));
+        assertNull(diagnostic.items().getFirst().exposureId());
+        verifyNoInteractions(exposures,shadow);
         doThrow(com.recsys.platform.web.PersonalRequests.unavailable()).when(exposures)
                 .logWithEvidence(eq(1L),eq("feed"),anyString(),anyList(),isNull(),eq(choice));
         var failure=assertThrows(com.recsys.platform.web.PublicHttpException.class,()->orchestrator.recommend(request));

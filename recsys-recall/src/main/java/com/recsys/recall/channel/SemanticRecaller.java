@@ -62,10 +62,19 @@ public class SemanticRecaller implements ChannelRecaller {
         return RecallChannel.SEMANTIC;
     }
 
+    public static final String LOCAL_ONLY = "semantic-local-only";
+
+    /** 试跑既不能外发显式查询，也不能外发根据用户历史生成的伪查询。 */
+    public boolean supportsPreview() { return local(embeddingProvider.getIfAvailable()); }
+
+    private boolean local(EmbeddingClient client) {
+        return client != null && (published == null ? client.localOnly() : published.localOnly());
+    }
+
     @Override
     public List<RecallItem> recall(RecallContext ctx) {
         EmbeddingClient embedding = embeddingProvider.getIfAvailable();
-        if (embedding == null) {
+        if (embedding == null || ctx.params().containsKey(LOCAL_ONLY) && !local(embedding)) {
             return List.of();
         }
         String query = resolveQuery(ctx);

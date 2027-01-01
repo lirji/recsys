@@ -81,7 +81,8 @@ public final class VerifiedExperimentJob implements OfflineJob {
             result.put("ab",second.values());
             result.put("blockers",blockers);
             result.put("status",!blockers.isEmpty()?"BLOCKED":formal?"REVIEWABLE":"ISOLATED_ONLY");
-            result.put("conclusion",formal && blockers.isEmpty()?conclusion(second.values()):"WITHHELD");
+            // 签名仅证明输入来源与完整性。统计量可供复核，不自动裁定胜负。
+            result.put("conclusion","WITHHELD");
             publish(root,JSON.writeValueAsBytes(result));
         } catch(PublicErrorException invalid) {
             throw invalid;
@@ -91,16 +92,25 @@ public final class VerifiedExperimentJob implements OfflineJob {
         }
     }
 
-    private static String conclusion(Map<String,Object> summary) {
-        if(number(summary,"raw_lo")>0) return "HIGHER";
-        if(number(summary,"raw_hi")<0) return "LOWER";
-        return "NOT_SIGNIFICANT";
-    }
-
     private static FrozenFeedback feedback(Path root,String phase,Execution execution,String pin,boolean aa) {
         var args=new DefaultApplicationArguments("--observations="+root.resolve(phase+".json"),
                 "--observations-sha256="+execution.observations());
-        return FrozenFeedback.read(args,pin,aa);
+        // 同一请求的重投允许重复引用。两个请求争用一个号时，不能挑一个对自己有利的归属。
+        var owners = new HashMap<String,Request>();
+        var conflicts = new HashSet<String>();
+        for (var r : execution.requests()) {
+            for (String id : r.exposures()) {
+                var prior = owners.putIfAbsent(id, r);
+                if (prior != null && !prior.id().equals(r.id())) conflicts.add(id);
+            }
+        }
+        return FrozenFeedback.read(args,pin,aa,receipt -> {
+            var e = receipt.fact();
+            var owner = owners.get(e.id());
+            return owner != null && !conflicts.contains(e.id()) && owner.success()
+                    && owner.user().equals(e.user()) && owner.arm().equals(e.arm())
+                    && owner.version().equals(e.version()) && owner.at() <= receipt.issued();
+        });
     }
 
     private static void validate(Design d) {
@@ -159,8 +169,7 @@ public final class VerifiedExperimentJob implements OfflineJob {
             if(!r.success()) failed.merge(r.arm(),1,Integer::sum);
             for(String id:r.exposures()) {
                 var e=f.result().eligible().get(id);
-                if(!linked.add(id) || !r.success() || e==null || e.at()<p.start()
-                        || !r.user().equals(e.user()) || !r.arm().equals(e.arm()) || r.at()>f.issued(id))
+                if(!linked.add(id) || e==null || e.at()<p.start())
                     blockers.add("UNBOUND_EXPOSURE");
                 else delays.add(e.at()-f.issued(id));
             }
@@ -168,12 +177,20 @@ public final class VerifiedExperimentJob implements OfflineJob {
         if(seen.size()!=exec.expectedRequests() || seen.isEmpty()) blockers.add("REQUEST_COUNT");
         if(!linked.equals(f.result().eligible().values().stream().filter(e->e.at()>=p.start())
                 .map(AbEvidenceJob.Exposure::id).collect(java.util.stream.Collectors.toSet()))) blockers.add("UNBOUND_EXPOSURE");
+        if (m.containsKey("unbound_receipts")) blockers.add("UNBOUND_EXPOSURE");
         m.put("observations",f.hash());
         m.put("deployment",exec.deployment());
         m.put("requests",seen.size());
         m.put("request_replays",exec.requests().size()-seen.size());
         m.put("visible_delay_p95_ms",p95(delays));
         for(String arm:List.of("v1",second)) {
+            // 首请求分配与首次合格可见分别报告。未展示、失败及回退用户仍保留在分配分母。
+            var assignedUsers = first.values().stream().filter(r -> arm.equals(r.arm())).toList();
+            var observed = assignedUsers.stream().map(r -> f.result().units().get(r.user()))
+                    .filter(Objects::nonNull).toList();
+            m.put(arm+"_assigned_users",assignedUsers.size());
+            m.put(arm+"_assigned_visible",observed.stream().mapToLong(AbEvidenceJob.Unit::exposures).sum());
+            m.put(arm+"_assigned_clicks",observed.stream().mapToLong(AbEvidenceJob.Unit::clicks).sum());
             var values=timings.getOrDefault(arm,List.of());
             Long latency=p95(values);
             Double errors=values.isEmpty()?null:(double)failed.getOrDefault(arm,0)/values.size();

@@ -87,6 +87,8 @@ class RankEvidenceTest {
                     .containsExactlyInAnyOrderElementsOf(rule.items());
             assertThat(actual.items().getFirst().score()).isGreaterThan(actual.items().getLast().score());
 
+            assertThat(router.preview(1, CANDIDATES, "home", "onnx")).isEqualTo(actual);
+
             // 第一次只让模型读取失败，第二次连规则也失败。异常没有 Decision，须独立保留在分母。
             when(features.userFeatures(1)).thenThrow(new IllegalStateException("model"))
                     .thenReturn(Map.of()).thenThrow(new IllegalStateException("both"));

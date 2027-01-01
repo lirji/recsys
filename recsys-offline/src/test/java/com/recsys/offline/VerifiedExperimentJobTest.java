@@ -126,10 +126,58 @@ class VerifiedExperimentJobTest {
         assertThrows(PublicErrorException.class,()->job.execute(root,pin,new Authorization(pin,null,null,null)));
         var report=execute();
         assertEquals("REVIEWABLE",report.get("status").asText());
-        assertEquals("HIGHER",report.get("conclusion").asText());
+        assertEquals("WITHHELD",report.get("conclusion").asText());
         files.get("trial").put("run","replacement");
         assertThrows(PublicErrorException.class,this::execute);
         assertEquals(report,JSON.readTree(root.resolve("report.json").toFile()));
+    }
+
+    @Test void invisibleFirstRequestStillDefinesTheAssignedArm() throws Exception {
+        setup(false);
+        var execution=(ObjectNode)files.get("trial").get("ab");
+        var batch=(ArrayNode)execution.get("requests");
+        var initial=((ObjectNode)batch.get(202)).deepCopy();
+        initial.put("id","first").put("at",T+20000).put("arm","v1").putArray("exposures");
+        batch.add(initial);
+        execution.put("expectedRequests",401);
+        var result=execute().get("ab");
+        assertEquals(1,result.get("crossed_assigned_users").asInt());
+        assertEquals(201,result.get("v1_assigned_users").asInt());
+        assertEquals(201,result.get("v1_assigned_visible").asInt());
+        assertEquals(51,result.get("v1_assigned_clicks").asInt());
+        assertEquals(200,result.get("v1_users").asInt());
+        assertEquals(50,result.get("v1_clicks").asInt());
+        assertEquals(200,result.get("auditable_onnx").asInt());
+        assertEquals(400,result.get("unique_visible").asInt());
+    }
+
+    @Test void foreignDeliveryCannotEnterEitherSideOfTheRatio() throws Exception {
+        setup(false);
+        ((ObjectNode)files.get("trial").at("/ab/requests/202")).put("user","other");
+        var result=execute().get("ab");
+        assertEquals(1,result.get("unbound_receipts").asInt());
+        assertEquals(399,result.get("unique_visible").asInt());
+        assertEquals(149,result.get("unique_clicked").asInt());
+        assertEquals("INCOMPLETE",result.get("window_state").asText());
+        assertTrue(result.get("visible_ctr").isNull());
+        assertTrue(result.get("blockers").asText().contains("UNBOUND_EXPOSURE"));
+    }
+
+    @Test void duplicateRequestMustMatchAndTwoOwnersCannotClaimOneVisible() throws Exception {
+        setup(false);
+        var execution = (ObjectNode) files.get("trial").get("ab");
+        var batch = (ArrayNode) execution.get("requests");
+        var competing = ((ObjectNode) batch.get(202)).deepCopy().put("durationMs", 6);
+        batch.add(competing);
+        assertThrows(PublicErrorException.class, this::execute);
+        assertFalse(Files.exists(root.resolve("report.json")));
+
+        competing.put("id", "other-request");
+        execution.put("expectedRequests", 401);
+        var report = execute();
+        assertEquals("BLOCKED", report.get("status").asText());
+        assertEquals(1, report.at("/ab/unbound_receipts").asInt());
+        assertTrue(report.at("/ab/visible_ctr").isNull());
     }
 
     @Test void maturityAssignmentMembershipAndUnlinkedDeliveryAllBlock() throws Exception {

@@ -54,6 +54,9 @@ public final class PublishedVectorIndex {
                 .map(m -> m.toRecallItem(RecallChannel.VECTOR)).toList();
     }
 
+    /** 版本化查询的编码器独立绑定，不能靠默认客户端的能力推定其可用于试跑。 */
+    public boolean localOnly() { return client != null && client.localOnly(); }
+
     /** 对零向量及异常向量拒绝发起近邻查询。 */
     public List<RecallItem> byQuery(String text, int limit) {
         if (client == null) return List.of();
