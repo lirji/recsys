@@ -25,9 +25,21 @@ public class FeedDeliveryService {
     private final NaturalQualificationToken tokens;
     private final Settings defaults;
     private final boolean admissionEnabled;
+    private final FeedCandidateCoordinator coordinator;
+
+    /** 保持原有手动装配的串行语义。 */
     public FeedDeliveryService(FeedDeliveryRepository repository,RecommendOrchestrator recommender,ContentGateway content,
             QueryUnderstandingService queries,ExperimentService experiments,AdServingGateway ads,AdProperties properties,
             NaturalQualificationToken tokens,NaturalQualification.Policy policy,boolean admissionEnabled) {
+        this(repository,recommender,content,queries,experiments,ads,properties,tokens,policy,admissionEnabled,null);
+    }
+
+    /** Spring 共享协调池，避免随每个请求创建线程。 */
+    public FeedDeliveryService(FeedDeliveryRepository repository,RecommendOrchestrator recommender,ContentGateway content,
+            QueryUnderstandingService queries,ExperimentService experiments,AdServingGateway ads,AdProperties properties,
+            NaturalQualificationToken tokens,NaturalQualification.Policy policy,boolean admissionEnabled,
+            FeedCandidateCoordinator coordinator) {
+        this.coordinator=coordinator;
         this.repository=repository; this.recommender=recommender; this.content=content; this.queries=queries;
         this.experiments=experiments; this.ads=ads; this.tokens=tokens; this.admissionEnabled=admissionEnabled;
         var load=properties.getAdLoad();
@@ -38,6 +50,7 @@ public class FeedDeliveryService {
         if(org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()) {
             throw new IllegalStateException("feed 编排不能持有外层事务访问其他 owner");
         }
+        var deadline=coordinator==null?null:coordinator.start();
         var previous=repository.find(request.operationId(),request.subject());
         if(previous.isPresent()) {
             if(!previous.get().request().equals(request)) throw new NaturalReceipt.Conflict();
@@ -51,7 +64,7 @@ public class FeedDeliveryService {
         var operation=claimed.get();
         try {
             if(operation.plan()==null) {
-                var plan=plan(operation);
+                var plan=plan(operation,deadline);
                 if(!repository.freeze(operation,plan)) return current(request);
                 operation=current(request);
             }
@@ -93,8 +106,28 @@ public class FeedDeliveryService {
                 ?Double.parseDouble(variant.getParams().get("reserve-price")):defaults.reserve();
         return new Settings(defaults.adsEnabled(),defaults.adSlots(),defaults.maxAds(),bucket,reserve,defaults.policy(),frozen.pinnedVersion());
     }
-    private Plan plan(Operation operation) {
+    private Query query(Request request, Settings settings) {
+        return new Query(request.operationId(),request.subject(),request.userId(),
+                queries.parse(request.query(),request.userId()),settings.maxAds(),request.scene(),settings.adBucket(),settings.reserve());
+    }
+
+    private Plan plan(Operation operation, AdDeadline deadline) {
         var request=operation.request(); var settings=operation.settings();
+        boolean eligible=request.query()!=null && settings.adsEnabled() && settings.maxAds()>0;
+        if(deadline!=null && settings.adSlots().stream().noneMatch(slot -> slot<=request.size())) eligible=false;
+        // 只把冻结后的请求和配置传给纯候选；拒绝或超时不能回退到串行调用。
+        var pending=eligible && deadline!=null ? coordinator.submit(request.userId(),deadline,
+                () -> validated(ads.sandboxFeedCandidates(query(request,settings),deadline))) : null;
+        try {
+            return mixPlan(request,settings,eligible,deadline,pending);
+        } finally {
+            // 自然失败或空集时也停止等待，不干预已开始的底层清理。
+            if(pending!=null) pending.cancel(false);
+        }
+    }
+
+    private Plan mixPlan(Request request, Settings settings, boolean eligible, AdDeadline deadline,
+                         java.util.concurrent.CompletableFuture<List<Candidate>> pending) {
         var input=new RecommendRequest(request.userId(),request.size(),request.scene(),request.query());
         var candidates=settings.experimentVersion()==null ? recommender.naturalCandidates(input)
                 : recommender.naturalCandidates(input,settings.experimentVersion());
@@ -104,14 +137,15 @@ public class FeedDeliveryService {
             organic.putIfAbsent(item.itemId(),item); if(organic.size()==request.size()) break;
         }
         List<Candidate> advertising=List.of(); var disposition=AdDisposition.NOT_REQUESTED;
-        if(request.query()!=null && settings.adsEnabled() && settings.maxAds()>0 && !organic.isEmpty()) {
+        if(eligible && !organic.isEmpty()) {
             try {
-                advertising=validated(ads.sandboxFeedCandidates(new Query(request.operationId(),request.subject(),request.userId(),
-                        queries.parse(request.query(),request.userId()),settings.maxAds(),request.scene(),settings.adBucket(),settings.reserve())));
+                advertising=pending==null?validated(ads.sandboxFeedCandidates(query(request,settings)))
+                        :coordinator.await(pending,deadline);
                 disposition=advertising.isEmpty()?AdDisposition.NO_ELIGIBLE_ADS:AdDisposition.CANDIDATES_AVAILABLE;
             } catch(RuntimeException ex) {
                 disposition=AdDisposition.CANDIDATES_UNAVAILABLE;
-                LOG.warn("feed candidates unavailable operationId={} failureType={}",request.operationId(),ex.getClass().getSimpleName());
+                LOG.warn("feed candidates unavailable operationId={} reason={} failureType={}",request.operationId(),
+                        FeedCandidateCoordinator.failure(ex),ex.getClass().getSimpleName());
             }
         }
         var mixProps=new AdProperties(); var mix=mixProps.getAdLoad();
