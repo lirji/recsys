@@ -54,8 +54,18 @@ final class VersionPayload {
 
     /** 与 ExperimentService 的开关、零权重退首臂及动态参数约定一致。 */
     boolean usesOnnx(String fallback) {
+        return usesRank(fallback,"onnx"::equalsIgnoreCase);
+    }
+
+    /** 其他模型尚无逐实例准入证据，未覆盖的策略不能借用 ONNX 探针。 */
+    boolean unverifiedRank(String fallback) {
+        return usesRank(fallback, name -> !"v1".equalsIgnoreCase(name) && !"rule".equalsIgnoreCase(name)
+                && !"onnx".equalsIgnoreCase(name));
+    }
+
+    private boolean usesRank(String fallback, java.util.function.Predicate<String> test) {
         var layer = base.getLayers().get("rank");
-        if (layer == null || layer.getVariants().isEmpty()) return "onnx".equalsIgnoreCase(fallback);
+        if (layer == null || layer.getVariants().isEmpty()) return test.test(fallback);
         var variants = layer.getVariants();
         boolean enabled = (boolean) overrides.getOrDefault("enabled", base.isEnabled())
                 && (boolean) overrides.getOrDefault("rank.enabled", true);
@@ -65,15 +75,26 @@ final class VersionPayload {
                 int weight = (int) overrides.getOrDefault("rank." + variant.getName() + ".weight", variant.getWeight());
                 if (weight <= 0) continue;
                 weighted = true;
-                if (onnx(variant, fallback)) return true;
+                if (test.test(strategy(variant, fallback))) return true;
             }
         }
-        return !weighted && onnx(variants.getFirst(), fallback);
+        return !weighted && test.test(strategy(variants.getFirst(), fallback));
     }
 
-    private static boolean onnx(ExperimentProperties.Variant variant, String fallback) {
+    /** 关闭实验或只有首臂可达时允许安全退回。其余变更需要绑定目标配置的有效审批。 */
+    boolean distributes() {
+        if (!Boolean.TRUE.equals(snapshot.get("enabled"))) return false;
+        return base.getLayers().entrySet().stream().anyMatch(entry -> {
+            var name = entry.getKey();
+            return Boolean.TRUE.equals(overrides.getOrDefault(name+".enabled",true))
+                && entry.getValue().getVariants().stream().skip(1).anyMatch(v ->
+                    (int)overrides.getOrDefault(name+"."+v.getName()+".weight",v.getWeight())>0);
+        });
+    }
+
+    private static String strategy(ExperimentProperties.Variant variant, String fallback) {
         String strategy = variant.getParams() == null ? null : variant.getParams().get("strategy");
-        return "onnx".equalsIgnoreCase(strategy == null || strategy.isBlank() ? fallback : strategy);
+        return strategy == null || strategy.isBlank() ? fallback : strategy;
     }
 
     private static boolean bool(Map<String,?> input,Map<String,Object> values,Set<String> names,String key,boolean fallback) {

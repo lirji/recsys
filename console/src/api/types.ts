@@ -43,6 +43,17 @@ export interface ScoreBreakdown {
   finalScore: number;
 }
 export interface RecommendExplain {
+  execution?: {
+    version: string;
+    assigned: string;
+    effective: string;
+    requested: string;
+    served: string;
+    reason: string;
+    artifact?: string;
+    rerank: string;
+    terms: string[];
+  };
   stages: FunnelStageCount[];
   channelRecall: ChannelRecall[];
   channelContribution: ChannelContribution[];
@@ -101,6 +112,7 @@ export interface FeedEntry {
   recallFrom: string[];
 }
 export interface BlendedFeedResponse {
+  mix?: { state: string; beforeCap: number; afterCap: number; titles: Record<string, string> };
   userId: number;
   query: string;
   requestId: string;
@@ -118,6 +130,7 @@ export interface CategoryScore {
   score: number;
 }
 export interface StructuredQuery {
+  evidence?: { sources: string[]; vectorMicros: number | null; vectorState: string };
   raw: string;
   normalized: string;
   terms: TermWeight[];

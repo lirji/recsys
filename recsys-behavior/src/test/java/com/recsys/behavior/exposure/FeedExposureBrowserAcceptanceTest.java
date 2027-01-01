@@ -41,8 +41,8 @@ import static org.mockito.Mockito.*;
 class FeedExposureBrowserAcceptanceTest {
     static FeedState state;
     @Test void serveUntilBrowserFinishesAndReconcileFacts() throws Exception {
-        try(var pg=new PostgreSQLContainer<>("postgres:16-alpine")) {
-            pg.start(); state=new FeedState(pg); NaturalExposureBrowserAcceptanceTest.state=state;
+        try(var pg=new PostgreSQLContainer<>("postgres:16-alpine"); var pools=new NaturalExposureBrowserAcceptanceTest.Pools()) {
+            pg.start(); state=new FeedState(pg,pools); NaturalExposureBrowserAcceptanceTest.state=state;
             try(var context=(ServletWebServerApplicationContext)new SpringApplication(Web.class).run(
                     "--spring.config.location=optional:classpath:/feed-browser-fixture-not-present.yml",
                     "--spring.cloud.nacos.config.import-check.enabled=false","--server.address=127.0.0.1","--server.port=0","--server.tomcat.threads.max=8",
@@ -91,10 +91,10 @@ class FeedExposureBrowserAcceptanceTest {
         final FeedDeliveryService feed;
         volatile Mode mode=Mode.NORMAL;
         final AtomicBoolean lost=new AtomicBoolean();
-        FeedState(PostgreSQLContainer<?> pg) throws Exception {
-            super(pg);
+        FeedState(PostgreSQLContainer<?> pg,NaturalExposureBrowserAcceptanceTest.Pools pools) throws Exception {
+            super(pg,pools);
             new JdbcTemplate(new DriverManagerDataSource(pg.getJdbcUrl(),pg.getUsername(),pg.getPassword())).execute("CREATE SCHEMA browser_feed_ad");
-            var ds=new DriverManagerDataSource(pg.getJdbcUrl()+"&currentSchema=browser_feed_ad",pg.getUsername(),pg.getPassword()); adDb=new JdbcTemplate(ds);
+            var ds=pools.open(pg,"browser_feed_ad"); adDb=new JdbcTemplate(ds);
             for(String path:List.of(BudgetRepository.MIGRATION,CpmQuoteRepository.MIGRATION,ReservationRepository.MIGRATION,PreparationRepository.MIGRATION,
                     ImpressionReceiptRepository.MIGRATION,"db/ad-billing/V006__billing_event_delivery.sql",FeedCandidateRepository.MIGRATION)) {
                 try(var in=new ClassPathResource(path).getInputStream()) {

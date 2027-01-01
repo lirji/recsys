@@ -33,12 +33,20 @@ class ExperimentVersionPostgresTest {
     private String v1;
     private ExperimentVersionMapper mapper;
 
+    private com.zaxxer.hikari.HikariDataSource ds;
+
     @BeforeEach void setup() throws Exception {
-        var ds=new DriverManagerDataSource(PG.getJdbcUrl(),PG.getUsername(),PG.getPassword());
-        db=new JdbcTemplate(ds);
+        var setupSource=new DriverManagerDataSource(PG.getJdbcUrl(),PG.getUsername(),PG.getPassword());
+        db=new JdbcTemplate(setupSource);
         String schema="test_"+UUID.randomUUID().toString().replace("-","");
         db.execute("create schema "+schema);
+        // 每个用例独占 schema。复用连接，让探针时效只考察真实请求间隔，仍用数据库时钟。
+        ds=new com.zaxxer.hikari.HikariDataSource();
+        ds.setDataSource(setupSource);
         ds.setSchema(schema);
+        ds.setMaximumPoolSize(4);
+        ds.setMinimumIdle(1);
+        db=new JdbcTemplate(ds);
         db.execute(new ClassPathResource("db/experiment-version/V001__experiment_version.sql")
                 .getContentAsString(StandardCharsets.UTF_8));
         mapper=new SqlSessionTemplate(new PrimaryMybatisConfiguration().sqlSessionFactory(ds))
@@ -58,12 +66,60 @@ class ExperimentVersionPostgresTest {
         db.update("update experiment_head set writable=true");
     }
 
-    @AfterEach void cleanup(){ if(service!=null) service.close(); }
+    @AfterEach void cleanup(){ try { if(service!=null) service.close(); } finally { if(ds!=null) ds.close(); } }
 
     private static byte[] command(String id,String version,String action) {
         return ("{\"commandId\":\""+id+"\",\"expectedVersion\":\""+version+"\","+action+"}").getBytes(StandardCharsets.UTF_8);
     }
     private static final String CLEAR="\"action\":\"CLEAR\"";
+
+    @Test void missingAdmissionCannotActivateModel() {
+        var model = new ExperimentProperties.Variant();
+        model.setName("model");
+        model.setWeight(50);
+        model.setParams(Map.of("strategy", "onnx"));
+        var base = service.loaded().payload().base;
+        base.getLayers().get("rank").setVariants(List.of(new ExperimentProperties.Variant(),model));
+        // 用真实的下一版本覆盖测试头，模拟迁移前已登记、但尚未打开的模型臂。
+        var frozen = new VersionPayload(base, Map.of()).frozen();
+        db.update("update experiment_version set payload=?,digest=?", frozen, VersionPayload.digest(frozen));
+        var id=UUID.randomUUID().toString();
+        assertThatThrownBy(()->service.submit(command(id,v1,
+                "\"action\":\"APPLY\",\"changes\":{\"enabled\":true,\"layers\":[]}"))).isInstanceOf(PublicHttpException.class);
+        assertThat(service.receipt(id).state()).isEqualTo("REJECTED");
+    }
+
+    @Test void requiresGuardForAnySecondaryArmAndBindsTheTarget() throws Exception {
+        db.execute(new ClassPathResource("db/experiment-version/V003__guard.sql")
+                .getContentAsString(StandardCharsets.UTF_8));
+        var base=service.loaded().payload().base;
+        var next=new ExperimentProperties.Variant();
+        next.setName("other");
+        base.getLayers().get("rank").setVariants(List.of(new ExperimentProperties.Variant(),next));
+        var initial=new VersionPayload(base,Map.of());
+        db.update("update experiment_version set payload=?,digest=?", initial.frozen(), VersionPayload.digest(initial.frozen()));
+        var change=command(UUID.randomUUID().toString(),v1,
+                "\"action\":\"APPLY\",\"changes\":{\"enabled\":true,\"layers\":[]}");
+        assertThatThrownBy(()->service.submit(change)).isInstanceOf(PublicHttpException.class);
+        service.guards=true;
+        db.update("insert into experiment_guard values ('demo',?,'wrong','lab',10,10,false,now()+interval '10 minutes')",v1);
+        var apply="\"action\":\"APPLY\",\"changes\":{\"enabled\":true,\"layers\":[]}";
+        assertThatThrownBy(()->service.submit(command(UUID.randomUUID().toString(),v1,apply)))
+                .isInstanceOf(PublicHttpException.class);
+        var approved=initial.change(VersionPayload.Intent.read(change));
+        db.update("update experiment_guard set target_digest=?,expires_at=now()-interval '1 minute'",
+                VersionPayload.digest(approved.frozen()));
+        assertThatThrownBy(()->service.submit(command(UUID.randomUUID().toString(),v1,apply)))
+                .isInstanceOf(PublicHttpException.class);
+        db.update("update experiment_guard set expires_at=now()+interval '5 minutes'");
+        assertThat(service.current(true)).containsKey("guard");
+        var completed=service.submit(command(UUID.randomUUID().toString(),v1,apply));
+        assertThat(completed.state()).isEqualTo("COMPLETED");
+        var clear=service.submit(command(UUID.randomUUID().toString(),completed.version(),CLEAR));
+        assertThatThrownBy(()->service.submit(command(UUID.randomUUID().toString(),clear.version(),
+                "\"action\":\"ROLLBACK\",\"targetVersion\":\""+completed.version()+"\"")))
+                .isInstanceOf(PublicHttpException.class);
+    }
 
     @Test void replayAndRollback() {
         String id=UUID.randomUUID().toString();

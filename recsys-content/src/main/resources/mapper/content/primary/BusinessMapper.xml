@@ -70,4 +70,14 @@
  VALUES(#{id},#{title},#{category},false,1) ON CONFLICT DO NOTHING
 </insert>
 <select id="exists" resultType="boolean">SELECT EXISTS(SELECT 1 FROM item WHERE item_id=#{id})</select>
+<select id="lockOperations" resultType="string" useCache="false">
+ SELECT scope FROM business_deployment WHERE scope=#{scope} FOR UPDATE
+</select>
+<select id="configurations" resultType="string" useCache="false">
+ SELECT jsonb_build_object('version',result->>'version','config',intent->'config','batch',intent->>'batch',
+ 'time',changed_at,'action',result->>'action')::text
+ FROM business_receipt WHERE scope=#{scope} AND result->>'domain'=#{domain} AND result->>'resourceId'=#{scene}
+ <if test="version != null">AND result->>'version'=#{version}</if>
+ ORDER BY (result->>'version')::bigint DESC LIMIT 20
+</select>
 </mapper>

@@ -1,3 +1,4 @@
+import Execution from '../../components/debug/Execution';
 import ServingEvidence from '../../components/debug/ServingEvidence';
 import ItemMetaNotice from '../../components/explain/ItemMetaNotice';
 import { useMemo, useState } from 'react';
@@ -316,8 +317,20 @@ function LegacyStrategyLab() {
       </Row>
 
       <Card title="A / B 结果对比">
+        <Execution data={queryA.data} side="A " />
+        <Execution data={queryB.data} side="B " />
         {anyError ? (
-          <DebugError error={queryA.error ?? queryB.error} />
+          <>
+            <DebugError error={queryA.error ?? queryB.error} />
+            {[queryA.data, queryB.data].map(
+              (r, i) =>
+                r && (
+                  <p key={i}>
+                    {i ? 'B' : 'A'} 侧 · {r.items.map((t) => '#' + t.itemId).join('、')}
+                  </p>
+                ),
+            )}
+          </>
         ) : fetching && !bothReady ? (
           <ResultRowsSkeleton rows={6} />
         ) : !bothReady ? (
@@ -325,7 +338,7 @@ function LegacyStrategyLab() {
             icon={<DiffOutlined />}
             accent={ACCENTS.rank}
             title="选好两侧策略后点「对比」"
-            description="A/B 两侧走各自的 rank×rerank 策略,下面按 itemId 对齐出名次升降与增减。"
+            description="A/B 两侧走各自的 rank×rerank 策略,仅并列展示独立结果。"
             action={
               <Button type="primary" onClick={run}>
                 对比
@@ -334,6 +347,7 @@ function LegacyStrategyLab() {
           />
         ) : (
           <ResultDiff<RecommendItem>
+            independent
             aLabel={sideLabel(applied.aRank, applied.aRerank)}
             bLabel={sideLabel(applied.bRank, applied.bRerank)}
             aItems={aItems}

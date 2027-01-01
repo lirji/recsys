@@ -1,3 +1,6 @@
+import { Link, useLocation } from 'react-router-dom';
+import { features } from '../../config/features';
+import Execution from '../../components/debug/Execution';
 import ItemMetaNotice from '../../components/explain/ItemMetaNotice';
 import { formatError } from '../../api/errors';
 import SandboxNaturalConsole from './SandboxNaturalConsole';
@@ -35,10 +38,12 @@ type SearchParams = {
 const label = (p: SearchParams) => `u${p.userId} · size ${p.size} · q="${p.q}"`;
 
 function LegacySearchConsole() {
+  const draft = useLocation().state?.searchDraft;
+  const fromQuery = typeof draft === 'string' && features.operations;
   const { initial, applied, setApplied, key, batch, userId, setUserId, message, shareLink } =
-    useDebugParams<SearchParams>({ userId: 1, size: 10, q: 'action' });
+    useDebugParams<SearchParams>({ userId: 1, size: 10, q: fromQuery ? '' : 'action' });
   const [size, setSize] = useState(initial.size);
-  const [q, setQ] = useState(initial.q);
+  const [q, setQ] = useState<string>(fromQuery ? draft : initial.q);
   const dirty = userId !== applied.userId || q !== applied.q || size !== applied.size;
   const query = useQuery({
     ...executionOptions,
@@ -139,7 +144,13 @@ function LegacySearchConsole() {
           </Button>
         </Space>
       </Card>
+      {features.operations && (
+        <Link to="/query" state={{ parseDraft: q }}>
+          在 Query 理解中查看
+        </Link>
+      )}
       <DebugSnapshot applied={applied} dirty={dirty} />
+      <Execution data={query.data} />
       <ItemMetaNotice meta={meta} />
 
       <Card
@@ -155,7 +166,7 @@ function LegacySearchConsole() {
             icon={<SearchOutlined />}
             accent={ACCENTS.rank}
             title="暂无搜索结果"
-            description="换个搜索词试试,或检查语料 / 向量是否就绪。"
+            description="本次未返回物料。缺少召回或过滤证据时，原因未知。"
             action={
               <Button type="primary" onClick={run}>
                 搜索
@@ -166,6 +177,7 @@ function LegacySearchConsole() {
           <Space direction="vertical" size={8} style={{ width: '100%' }}>
             {items.map((it, i) => (
               <ItemCard
+                highlight={applied.q.trim()}
                 key={JSON.stringify([batch, it.itemId, it.exposureId, i])}
                 item={it}
                 rank={i + 1}
@@ -173,14 +185,21 @@ function LegacySearchConsole() {
                 meta={meta.lookup(it.itemId)}
                 breakdown={explain?.scores?.[it.itemId]}
                 actions={
-                  <NaturalActions
-                    item={it}
-                    batch={batch}
-                    userId={applied.userId}
-                    scene="search"
-                    disabled={dirty || query.isFetching}
-                    allowImpression={false}
-                  />
+                  <Space wrap>
+                    {features.operations &&
+                      features.business &&
+                      Number.isSafeInteger(it.itemId) && (
+                        <Link to={'/items/' + it.itemId}>物料详情</Link>
+                      )}
+                    <NaturalActions
+                      item={it}
+                      batch={batch}
+                      userId={applied.userId}
+                      scene="search"
+                      disabled={dirty || query.isFetching}
+                      allowImpression={false}
+                    />
+                  </Space>
                 }
               />
             ))}
@@ -226,6 +245,7 @@ function LegacySearchConsole() {
       >
         {selectedEntries.length === 2 ? (
           <ResultDiff<RecommendItem>
+            independent
             aLabel={label(selectedEntries[1].params)}
             bLabel={label(selectedEntries[0].params)}
             aItems={selectedEntries[1].data.items}

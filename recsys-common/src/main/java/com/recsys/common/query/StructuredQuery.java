@@ -23,7 +23,15 @@ public record StructuredQuery(String raw,
                               List<TermWeight> terms,
                               List<CategoryScore> intents,
                               List<String> rewrites,
-                              float[] embedding) {
+                              float[] embedding, Evidence evidence) {
+
+    public StructuredQuery(String raw,String normalized,List<TermWeight> terms,List<CategoryScore> intents,
+                           List<String> rewrites,float[] embedding) {
+        this(raw,normalized,terms,intents,rewrites,embedding,null);
+    }
+
+    /** 每项改写的来源与实际向量调用耗时，未执行则保留空值。 */
+    public record Evidence(List<String> sources,Long vectorMicros,String vectorState) {}
 
     public StructuredQuery {
         terms = terms == null ? List.of() : terms;

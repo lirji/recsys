@@ -1,0 +1,28 @@
+.op-page {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--gap-section);
+  overflow-wrap: anywhere;
+}
+.op-full,
+.op-grid .ant-select {
+  width: 100%;
+}
+.op-grid {
+  display: grid;
+  gap: var(--gap-group);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+}
+.op-grid label {
+  display: grid;
+  gap: var(--gap-hint);
+  color: var(--secondary);
+}
+.op-page .ant-card-body {
+  padding: var(--gap-section);
+}
+.op-page .ant-btn {
+  white-space: normal;
+  height: auto;
+  min-height: var(--control-touch);
+}

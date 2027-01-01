@@ -15,5 +15,10 @@ public record BlendedFeedResponse(long userId,
                                   String query,
                                   String requestId,
                                   List<FeedEntry> entries,
-                                  String traceId) {
+                                  String traceId, Mix mix) {
+    public BlendedFeedResponse(long userId,String query,String requestId,List<FeedEntry> entries,String traceId) {
+        this(userId,query,requestId,entries,traceId,null);
+    }
+    /** 只包含已展示的创意，失败时不填假计数。 */
+    public record Mix(String state,Integer beforeCap,Integer afterCap,java.util.Map<String,String> titles) {}
 }

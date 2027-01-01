@@ -36,6 +36,13 @@ public interface BusinessMapper {
 
     List<Long> allowed(@Param("ids") List<Long> ids);
 
+    /** 按组织串行化运营命令，读与预览不加写锁。 */
+    String lockOperations(String scope);
+
+    /** 从不可变命令日志按版本回读配置，仅返回允许展示的配置和版本。 */
+    List<String> configurations(@Param("scope") String scope, @Param("domain") String domain,
+                                @Param("scene") String scene,@Param("version") String version);
+
     String checkpoint(@Param("scope") String scope, @Param("ref") String ref);
 
     int advance(

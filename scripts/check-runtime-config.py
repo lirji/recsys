@@ -279,6 +279,7 @@ def switches(services):
         filter(None, map(str.strip, args.get("VITE_CONSOLE_FEATURES", "").split(",")))
     )
     required = {
+        "operation-writes": "operations",
         "incident-actions": "incidents",
         "catalog-writes": "catalog-commands",
         "experiment-commands": "experiment-versions",
@@ -336,6 +337,12 @@ def switches(services):
             and catalog.get("AD_CATALOG_PUBLISH") != "true",
             "目录可靠写配置不完整",
         )
+    if "operations" in keys or engine.get("RECSYS_OPERATIONS_WRITES") == "true":
+        require(engine.get("RECSYS_OPERATIONS_ENABLED") == "true"
+                and engine.get("RECSYS_SECURITY_ENABLED") == "true"
+                and engine.get("RECSYS_INTEGRATION_SCOPE"), "运营演练缺少受保护的引擎或组织")
+    if "operation-writes" in keys:
+        require(engine.get("RECSYS_OPERATIONS_WRITES") == "true", "运营演练未允许写入")
     versions = "RECSYS_EXPERIMENT_VERSIONS_ENABLED"
     require(gateway.get(versions) == engine.get(versions), "实验版本开关不一致")
     if "experiment-versions" in keys:

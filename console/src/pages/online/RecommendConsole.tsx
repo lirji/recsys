@@ -1,3 +1,6 @@
+import { Link } from 'react-router-dom';
+import { features } from '../../config/features';
+import Execution from '../../components/debug/Execution';
 import ItemMetaNotice from '../../components/explain/ItemMetaNotice';
 import SandboxNaturalConsole from './SandboxNaturalConsole';
 import { NaturalKind } from '../../api/naturalExposure';
@@ -152,6 +155,7 @@ function LegacyRecommendConsole() {
         </Space>
       </Card>
       <DebugSnapshot applied={applied} dirty={dirty} />
+      <Execution data={query.data} />
       <ItemMetaNotice meta={meta} />
 
       <Card
@@ -185,14 +189,21 @@ function LegacyRecommendConsole() {
                 meta={meta.lookup(it.itemId)}
                 breakdown={explain?.scores?.[it.itemId]}
                 actions={
-                  <NaturalActions
-                    item={it}
-                    batch={batch}
-                    userId={applied.userId}
-                    scene={applied.scene}
-                    disabled={dirty || query.isFetching}
-                    allowImpression={true}
-                  />
+                  <Space wrap>
+                    {features.operations &&
+                      features.business &&
+                      Number.isSafeInteger(it.itemId) && (
+                        <Link to={'/items/' + it.itemId}>物料详情</Link>
+                      )}
+                    <NaturalActions
+                      item={it}
+                      batch={batch}
+                      userId={applied.userId}
+                      scene={applied.scene}
+                      disabled={dirty || query.isFetching}
+                      allowImpression={true}
+                    />
+                  </Space>
                 }
               />
             ))}
@@ -238,6 +249,7 @@ function LegacyRecommendConsole() {
       >
         {selectedEntries.length === 2 ? (
           <ResultDiff<RecommendItem>
+            independent
             aLabel={label(selectedEntries[1].params)}
             bLabel={label(selectedEntries[0].params)}
             aItems={selectedEntries[1].data.items}

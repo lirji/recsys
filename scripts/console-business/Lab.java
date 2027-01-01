@@ -19,6 +19,9 @@ public class Lab extends BusinessPostgresTest {
     public static void main(String[] args) throws Exception {
         PG.start();
         schema();
+        var source=context.getBean(javax.sql.DataSource.class);
+        new org.springframework.jdbc.datasource.init.ResourceDatabasePopulator(
+                new org.springframework.core.io.FileSystemResource("scripts/console-business/operations.sql")).execute(source);
 
         var session = context.getBean(org.mybatis.spring.SqlSessionTemplate.class);
         var users = session.getMapper(UserProfileMapper.class);
@@ -32,6 +35,7 @@ public class Lab extends BusinessPostgresTest {
         var mvc =
                 MockMvcBuilders.standaloneSetup(
                                 controller,
+                                new OperationsController(db,grants,true),
                                 new InterestCommands(users, db, grants, true),
                                 new com.recsys.console.item.ItemController(
                                         new com.recsys.content.MybatisContentService(

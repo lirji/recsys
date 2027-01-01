@@ -149,4 +149,11 @@
     </if>
     ORDER BY finished_at DESC,command_id DESC LIMIT #{w.size}
   </select>
+    <select id="guard" resultType="string" useCache="false">
+        SELECT jsonb_build_object('approval',approval,'target',target_digest,'mature',mature::text,
+            'minimum',minimum::text,'breached',breached,'expiresAt',expires_at,
+            'passed',NOT breached AND mature>=minimum AND expires_at>clock_timestamp())::text
+        FROM experiment_guard WHERE scope=#{scope} AND baseline=#{baseline}
+        <if test="lock">FOR SHARE</if>
+    </select>
 </mapper>
