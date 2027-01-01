@@ -8,10 +8,14 @@ import java.util.concurrent.atomic.AtomicInteger;
 final class CandidateFlights {
     private final ConcurrentMap<RecCache.Scope,Task> running=new ConcurrentHashMap<>();
     private final Semaphore capacity;
+    private final ConcurrentMap<Long,Integer> users=new ConcurrentHashMap<>();
+    private final int perUser;
     private final int followers;
 
     CandidateFlights(int scopes,int followers) {
         this.capacity=new Semaphore(scopes);
+        // 为冷用户至少预留一半并行范围。单槽测试仍允许一位首请求。
+        this.perUser=Math.max(1,scopes/2);
         this.followers=followers;
     }
 
@@ -25,7 +29,17 @@ final class CandidateFlights {
         var created=new Task();
         var task=running.computeIfAbsent(scope,k->{
             if(!capacity.tryAcquire()) throw PersonalRequests.unavailable();
-            return created;
+            try {
+                users.compute(k.userId(), (id,count)->{
+                    if(count==null) return 1;
+                    if(count>=perUser) throw PersonalRequests.unavailable();
+                    return count+1;
+                });
+                return created;
+            } catch(RuntimeException failure) {
+                capacity.release();
+                throw failure;
+            }
         });
         if(created!=task && task.waiting.incrementAndGet()>followers) {
             task.waiting.decrementAndGet();
@@ -68,7 +82,10 @@ final class CandidateFlights {
             closed=true;
             if(!leader) { task.waiting.decrementAndGet();return; }
             if(!task.done.isDone()) task.done.completeExceptionally(PersonalRequests.unavailable());
-            if(running.remove(scope,task)) capacity.release();
+            if(running.remove(scope,task)) {
+                users.computeIfPresent(scope.userId(), (id,count)->count==1?null:count-1);
+                capacity.release();
+            }
         }
     }
 }

@@ -70,7 +70,9 @@ class VersionedSeenKafkaRedisTest {
                 var click=wire(stream,user,item,ActionType.CLICK,Long.toString(offset+1));
                 // 第五条消息由真实生产者确认，暂停监听直到两个进程都完成消费前的观察。
                 if(item==2L) live.listener.stop();
+                long started = System.nanoTime();
                 publish(stream,0,user,click);
+                long published = System.nanoTime();
                 if(item==2L) {
                     assertFalse(live.listener.isRunning());
                     var partition=new org.apache.kafka.common.TopicPartition(topics.get(stream),0);
@@ -94,6 +96,8 @@ class VersionedSeenKafkaRedisTest {
                 offset++;
                 waitOffset(stream,0,offset);
                 var current=SeenRedis.generation(live.redis,user).orElseThrow();
+                System.out.printf("EVENT3 item=%d next=%d generation=%d publish_us=%d ack_to_observed_us=%d paused=%s%n",
+                        item, offset, current.generation(), (published-started)/1000, (System.nanoTime()-published)/1000, item==2L);
                 assertEquals(previous.map(v->v.generation()+1).orElse(1L),current.generation());
                 previous.ifPresent(v->assertEquals(v.epoch(),current.epoch()));
                 assertEquals(current.generation(),current.members());

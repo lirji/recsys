@@ -63,10 +63,28 @@ public class TagRecaller implements ChannelRecaller {
         return RecallChannel.TAG;
     }
 
+    private String identity = "";
+
+    /** 新严格模式须显式绑定作业指纹。仅指定命名空间的老部署保留原契约。 */
+    @org.springframework.beans.factory.annotation.Autowired
+    void bindIdentity(@org.springframework.beans.factory.annotation.Value("${recsys.streaming.identity:}") String value) {
+        identity = RealtimeWindow.check(realtimeNamespace, value);
+    }
+
+    /** 严格模式需与另一条通道共享本请求的窗口，不能跨请求合并读取。 */
+    public boolean pinsWindow() {
+        return !identity.isEmpty();
+    }
+
     @Override
     public List<RecallItem> recall(RecallContext ctx) {
+        return recall(ctx, new RealtimeWindow());
+    }
+
+    /** 使用本次召回独占的窗口选择器。 */
+    public List<RecallItem> recall(RecallContext ctx, RealtimeWindow window) {
         // 类目 → 权重(实时类目 >1,静态画像类目 =1,query 意图类目按意图分加权)
-        Map<String, Double> weights = categoryWeights(ctx);
+        Map<String, Double> weights = categoryWeights(ctx, window);
         if (weights.isEmpty()) {
             return List.of();
         }
@@ -94,7 +112,7 @@ public class TagRecaller implements ChannelRecaller {
      *       权重 1+intentBoost·score —— 让搜索意图主导 TAG 召回。</li>
      * </ol>
      */
-    private Map<String, Double> categoryWeights(RecallContext ctx) {
+    private Map<String, Double> categoryWeights(RecallContext ctx, RealtimeWindow window) {
         long userId = ctx.userId();
         Map<String, Double> weights = new LinkedHashMap<>();
         RecallProperties.Tag tagCfg = props.getTag();
@@ -106,7 +124,7 @@ public class TagRecaller implements ChannelRecaller {
         }
         // 2. 实时类目偏好叠加
         if (tagCfg.isRealtimeEnabled()) {
-            Map<Object, Object> rt = readRealtimeCategories(userId);
+            Map<Object, Object> rt = readRealtimeCategories(userId, window);
             long max = 0;
             for (Object v : rt.values()) {
                 max = Math.max(max, parseCount(v));
@@ -154,8 +172,14 @@ public class TagRecaller implements ChannelRecaller {
         return out;
     }
 
-    private Map<Object, Object> readRealtimeCategories(long userId) {
+    private Map<Object, Object> readRealtimeCategories(long userId, RealtimeWindow window) {
         try {
+            if (pinsWindow()) {
+                var rows = window.read(redis, realtimeNamespace, identity, RedisKeys.realtimeUser(realtimeNamespace, userId), 0);
+                var result = new LinkedHashMap<Object, Object>();
+                for (int i = 0; i < rows.size(); i += 2) result.put(rows.get(i), rows.get(i + 1));
+                return result;
+            }
             Map<Object, Object> rt = redis.opsForHash().entries(RedisKeys.realtimeUser(realtimeNamespace, userId));
             return rt == null ? Map.of() : rt;
         } catch (Exception e) {

@@ -55,7 +55,9 @@ public record FeatureSettings(String kafka, String topic, String group, String p
         return digest(String.join("|", topic, group, projection, namespace, String.valueOf(sourceId),
                 Boolean.toString(live), Long.toString(windowMs), Long.toString(slideMs), Long.toString(disorderMs),
                 Long.toString(freshnessMs), Integer.toString(maxEvents), sourceIdentity)
-                + ("legacy".equals(policy) ? "" : "|feedback=" + policy));
+                + ("legacy".equals(policy) ? "" : "|feedback=" + policy)
+                // v2 实时状态新增弱反馈原号，避免旧算子把它们误计为类目或用旧检查点漏检冲突。
+                + (live && "v2".equals(policy) ? "|dedup=all-actions-v1" : ""));
     }
 
     public static String digest(String value) {

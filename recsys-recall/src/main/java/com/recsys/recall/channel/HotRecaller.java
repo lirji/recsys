@@ -30,6 +30,7 @@ public class HotRecaller implements ChannelRecaller {
     private final ItemCatalogReader itemCatalog;   // #3:热路径 item 读经此 seam(db 直读 item / replica 读 item_local)
     private final RecallProperties props;
     private final String realtimeKey;
+    private final String realtimeNamespace;
     private final HotReadBudget budget;
     private String publishedHot;
 
@@ -64,6 +65,7 @@ public class HotRecaller implements ChannelRecaller {
         this.redis = redis;
         this.itemCatalog = itemCatalog;
         this.props = props;
+        this.realtimeNamespace = namespace;
         this.realtimeKey = RedisKeys.realtimeHot(namespace);
         this.budget = new HotReadBudget(props.getCacheBudget(), meters);
     }
@@ -73,25 +75,51 @@ public class HotRecaller implements ChannelRecaller {
         return RecallChannel.HOT;
     }
 
+    private String identity = "";
+
+    /** 新严格模式须显式绑定作业指纹。仅指定命名空间的老部署保留原契约。 */
+    @org.springframework.beans.factory.annotation.Autowired
+    void bindIdentity(@org.springframework.beans.factory.annotation.Value("${recsys.streaming.identity:}") String value) {
+        identity = RealtimeWindow.check(realtimeNamespace, value);
+    }
+
+    /** 严格模式需与另一条通道共享本请求的窗口，不能跨请求合并读取。 */
+    public boolean pinsWindow() {
+        return !identity.isEmpty() && publishedHot == null;
+    }
+
     @Override
     public List<RecallItem> recall(RecallContext ctx) {
+        return recall(ctx, new RealtimeWindow());
+    }
+
+    /** 使用本次召回独占的窗口选择器。 */
+    public List<RecallItem> recall(RecallContext ctx, RealtimeWindow window) {
         int limit = props.getQuota().getHot();
-        return budget.read(limit, () -> redisHot(limit), () -> publishedHot == null ? fromDb(limit) : List.of());
+        return budget.read(limit, () -> redisHot(limit, window), () -> publishedHot == null ? fromDb(limit) : List.of());
     }
 
     /** 同一实例只持有一个固定代榜单，不读取用户、场景和查询。只在现有两组隔离线程中执行外部 I/O。 */
     public final List<RecallItem> sharedHot(long deadline) throws InterruptedException,
             java.util.concurrent.TimeoutException,java.util.concurrent.ExecutionException {
         int limit=props.getQuota().getHot();
-        return budget.shared(limit,()->redisHot(limit),()->{
+        return budget.shared(limit,()->redisHot(limit, new RealtimeWindow()),()->{
             // 已发布榜单必须非空，读取失败禁止穿透到旧目录或报告合法空池。
             if(publishedHot!=null) throw new IllegalStateException("已发布热门榜不可用");
             return fromDb(limit);
         },deadline);
     }
 
-    private List<RecallItem> redisHot(int limit) {
+    private List<RecallItem> redisHot(int limit, RealtimeWindow window) {
         if (publishedHot != null) return fromRedis(publishedHot, limit);
+        if (pinsWindow()) {
+            var rows = window.read(redis, realtimeNamespace, identity, realtimeKey, limit);
+            if (rows.isEmpty()) return fromRedis(RedisKeys.HOT_RECALL, limit);
+            var items = new ArrayList<RecallItem>();
+            for (int i = 0; i < rows.size(); i += 2)
+                items.add(new RecallItem(Long.parseLong(rows.get(i)), Double.parseDouble(rows.get(i + 1)), RecallChannel.HOT));
+            return items;
+        }
         List<RecallItem> realtime = fromRedis(realtimeKey, limit);
         return realtime.isEmpty() ? fromRedis(RedisKeys.HOT_RECALL, limit) : realtime;
     }

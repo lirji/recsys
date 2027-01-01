@@ -23,6 +23,33 @@ class FeatureWireTest {
         return new ConsumerRecord<>("topic", 0, offset, timestamp, TimestampType.CREATE_TIME, key.length, value.length, key, value,
                 new org.apache.kafka.common.header.internals.RecordHeaders(), Optional.empty());
     }
+    /** 与 SQL、训练共读 v2 样本。传输层缺少数值属于坏包，不得当成零分成功确认。 */
+    @Test void v2FeedbackContractMatchesWireForEveryNumericValue() throws Exception {
+        var json = FeatureWire.mapper();
+        var contract = json.readTree(java.nio.file.Path.of("../contracts/feedback-v2.json").toFile());
+        var s = settings(false);
+        var wire = new FeatureWire(new FeatureSettings(s.kafka(), s.topic(), s.group(), s.projection(), s.namespace(), null, false,
+                s.checkpointDir(), null, s.redisHost(), s.redisPort(), s.pgUrl(), s.pgUser(), s.pgPassword(),
+                s.windowMs(), s.slideMs(), s.disorderMs(), s.freshnessMs(), s.checkpointMs(), s.maxEvents(),
+                s.sourceIdentity(), contract.get("version").asText()));
+        int offset = 0;
+        for (var sample : contract.get("cases")) {
+            var body = json.createObjectNode().put("userId", 1).put("itemId", 2).put("ts", 1000)
+                    .put("action", sample.get("action").asText());
+            body.set("value", sample.get("value"));
+            var raw = record(new byte[0], json.writeValueAsBytes(body), offset++, 1000);
+            if (sample.get("value").isNull()) {
+                assertThrows(IllegalArgumentException.class, () -> wire.decode(raw));
+            } else {
+                var event = wire.decode(raw);
+                assertEquals(sample.get("weight").asDouble(), event.weight, sample.toString());
+                assertEquals(event.weight > 0, event.positive);
+            }
+            System.out.printf("EVENT3 wire offset=%d input=%s result=%s%n", raw.offset(), sample,
+                    sample.get("value").isNull() ? "INVALID" : sample.get("weight"));
+        }
+    }
+
     @Test void v2ChangesCheckpointIdentityAndIgnoresWeakSignals() {
         var s = settings(false);
         var v2 = new FeatureSettings(s.kafka(), s.topic(), s.group(), s.projection(), s.namespace(), null, false,

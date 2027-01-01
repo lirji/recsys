@@ -77,6 +77,54 @@ class FeatureRecoveryTest {
         producer.send(new ProducerRecord<>(topic, "1".getBytes(java.nio.charset.StandardCharsets.UTF_8), event(id, item, ts, action))).get(10, TimeUnit.SECONDS);
     }
     long windowEnd() { String value = redis.hget(namespace + ":control", "end"); return value == null ? 0 : Long.parseLong(value); }
+    /** 四槽包括水位曝光。满额仍要发布退出空窗，回收弱身份后允许下一批，超额禁止静默丢弃。 */
+    @Test void weakIdentitiesExpireWithTheirWindowAndCapacityFailsClosed() throws Exception {
+        long base = System.currentTimeMillis() / 1000 * 1000 - 12000;
+        send(1, 1, base + 100, ActionType.PLAY);
+        send(2, 1, base + 200, ActionType.CLICK);
+        send(3, 1, base + 2200, ActionType.IMPRESSION);
+        var s = settings(null);
+        start(new FeatureSettings(s.kafka(), s.topic(), s.group(), s.projection(), s.namespace(), SOURCE, true,
+                s.checkpointDir(), null, s.redisHost(), s.redisPort(), s.pgUrl(), s.pgUser(), s.pgPassword(),
+                s.windowMs(), s.slideMs(), s.disorderMs(), s.freshnessMs(), s.checkpointMs(), 4,
+                s.sourceIdentity(), "v2"), true);
+        await(() -> windowEnd() == base + 2000, 40);
+        assertEquals(1d, redis.zscore(namespace + ":hot", "1"));
+        send(4, 1, base + 5200, ActionType.IMPRESSION);
+        await(() -> windowEnd() == base + 5000, 20);
+        assertFalse(redis.exists(namespace + ":hot"));
+        assertFalse(redis.exists(namespace + ":user:1"));
+        // 清理前两条后仍有两条水位事件，正好容纳新的点击及水位。
+        send(5, 2, base + 5500, ActionType.CLICK);
+        send(6, 1, base + 6200, ActionType.IMPRESSION);
+        await(() -> windowEnd() == base + 6000, 20);
+        assertEquals(1d, redis.zscore(namespace + ":hot", "2"));
+        send(7, 1, base + 6300, ActionType.PLAY);
+        var failure = assertThrows(java.util.concurrent.ExecutionException.class,
+                () -> job.getJobExecutionResult().get(20, TimeUnit.SECONDS));
+        assertTrue(chainContains(failure, FeatureSettings.CAPACITY));
+        job = null;
+        assertEquals(base + 6000 + s.freshnessMs(), redis.pexpireTime(namespace + ":hot"));
+    }
+
+    /** 低评分、播放虽然不贡献权重，原号也不能被改写成点击。 */
+    @Test void weakLiveEventCannotBeRewrittenAsClick() throws Exception {
+        long base = System.currentTimeMillis() / 1000 * 1000 - 4000;
+        send(1, 1, base + 100, ActionType.PLAY);
+        send(1, 1, base + 100, ActionType.CLICK);
+        send(2, 1, base + 2200, ActionType.IMPRESSION);
+        var s = settings(null);
+        start(new FeatureSettings(s.kafka(), s.topic(), s.group(), s.projection(), s.namespace(), SOURCE, true,
+                s.checkpointDir(), null, s.redisHost(), s.redisPort(), s.pgUrl(), s.pgUser(), s.pgPassword(),
+                s.windowMs(), s.slideMs(), s.disorderMs(), s.freshnessMs(), s.checkpointMs(), s.maxEvents(),
+                s.sourceIdentity(), "v2"), true);
+        var failure = assertThrows(java.util.concurrent.ExecutionException.class,
+                () -> job.getJobExecutionResult().get(20, TimeUnit.SECONDS));
+        assertTrue(chainContains(failure, FeatureSettings.CONFLICT));
+        job = null;
+        assertNull(redis.zscore(namespace + ":hot", "1"));
+    }
+
     @Test void v2IgnoresWeakSignalsDuplicatesAndLateClicksAndExpiresWindow() throws Exception {
         long base = System.currentTimeMillis() / 1000 * 1000 - 8000;
         send(1, 1, base + 100, ActionType.CLICK);
@@ -242,6 +290,121 @@ class FeatureRecoveryTest {
         assertEquals(0,redis.scard(namespace+":users"));
         assertEquals(0,redis.zcard(namespace+":hot"));
         for(int i=1;i<=100;i++) assertFalse(redis.exists(namespace+":user:"+i));
+    }
+
+    /** 传入 -Devent3.data 指向合成包副本。保留分区、原号和相对时刻，时间整体平移到当前窗口。 */
+    @TestFactory List<DynamicTest> labWindows() {
+        String root = System.getProperty("event3.data");
+        if (root == null) return List.of();
+        return List.of(DynamicTest.dynamicTest("parallel-events-v2", () -> replay(Path.of(root))));
+    }
+
+    private void replay(Path root) throws Exception {
+        var json = FeatureWire.mapper();
+        Path events = root.resolve("labs/events");
+        var expected = json.readTree(events.resolve("windows.json").toFile());
+        var categories = new HashMap<String, String>();
+        try (var connection = PG.createConnection(""); var sql = connection.createStatement();
+             var csv = Files.newBufferedReader(root.resolve("business/item.csv"))) {
+            sql.execute("TRUNCATE item");
+            sql.execute("""
+                    CREATE TEMP TABLE catalog(id bigint,title text,category text,tags text,description text,popularity text,created_at text);
+                    COMMENT ON TABLE catalog IS '流式样本目录中转';
+                    COMMENT ON COLUMN catalog.id IS '物品号';
+                    COMMENT ON COLUMN catalog.title IS '标题';
+                    COMMENT ON COLUMN catalog.category IS '类目';
+                    COMMENT ON COLUMN catalog.tags IS '标签';
+                    COMMENT ON COLUMN catalog.description IS '描述';
+                    COMMENT ON COLUMN catalog.popularity IS '热度';
+                    COMMENT ON COLUMN catalog.created_at IS '创建时刻';
+                    """);
+            connection.unwrap(org.postgresql.PGConnection.class).getCopyAPI().copyIn("COPY catalog FROM STDIN CSV HEADER", csv);
+            sql.execute("INSERT INTO item SELECT id, category FROM catalog");
+            try (var rows = sql.executeQuery("SELECT item_id,category FROM item")) {
+                while (rows.next()) categories.put(rows.getString(1), rows.getString(2));
+            }
+        }
+        try (var admin = AdminClient.create(Map.of("bootstrap.servers", KAFKA.bootstrap()))) {
+            admin.createPartitions(Map.of(topic, org.apache.kafka.clients.admin.NewPartitions.increaseTo(2)))
+                    .all().get(15, TimeUnit.SECONDS);
+        }
+        long frozen = expected.at("/full/end").asLong();
+        long end = System.currentTimeMillis() / 20000 * 20000;
+        var settings = new FeatureSettings(KAFKA.bootstrap(), topic, "group-" + projection, projection, namespace,
+                expected.get("sourceId").asText(), true, directory.toUri().toString(), null, REDIS.getHost(),
+                REDIS.getMappedPort(6379), PG.getJdbcUrl(), PG.getUsername(), PG.getPassword(),
+                600000, 20000, 30000, 120000, 2000, 3000, "isolated-source:" + topic, "v2");
+        var unique = new HashMap<String, com.fasterxml.jackson.databind.JsonNode>();
+        int[] offsets = new int[2];
+        int duplicates = 0;
+        var fmt = new java.time.format.DateTimeFormatterBuilder().appendInstant(6).toFormatter();
+        for (var line : Files.readAllLines(events.resolve("stream.jsonl"))) {
+            var row = json.readTree(line);
+            int p = row.get("partition").asInt();
+            assertEquals(offsets[p]++, row.get("offset").asInt());
+            var payload = (com.fasterxml.jackson.databind.node.ObjectNode) json.readTree(row.get("payload").asText());
+            var b = payload.withObject("/behavior");
+            assertEquals("CLICK", b.get("action").asText());
+            long shifted = b.get("ts").asLong() + end - frozen;
+            b.put("ts", shifted);
+            payload.put("capturedAt", fmt.format(java.time.Instant.ofEpochMilli(shifted)));
+            var prior = unique.putIfAbsent(payload.get("eventId").asText(), payload);
+            if (prior != null) { assertEquals(prior, payload); duplicates++; }
+            producer.send(new ProducerRecord<>(topic, p, row.get("key").asText().getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                    json.writeValueAsBytes(payload)));
+        }
+        producer.flush();
+        assertArrayEquals(new int[]{1027, 1027}, offsets);
+        assertEquals(2000, unique.size());
+        assertEquals(54, duplicates);
+        System.out.printf("EVENT3 next=%s unique=%d duplicate=%d namespace=%s identity=%s%n",
+                Arrays.toString(offsets), unique.size(), duplicates, namespace, settings.fingerprint());
+        // 两个分区分别推进。只用曝光发水位，不给基准增加额外点击。
+        for (int step = 0; step <= 30; step++) {
+            long stop = end + step * 20000L;
+            for (int p = 0; p < 2; p++) {
+                var marker = new String(event(3000 + step * 2 + p, 1, stop + 30001, ActionType.IMPRESSION),
+                        java.nio.charset.StandardCharsets.UTF_8).replace(SOURCE, settings.sourceId());
+                var meta = producer.send(new ProducerRecord<>(topic, p, new byte[]{49},
+                        marker.getBytes(java.nio.charset.StandardCharsets.UTF_8))).get(10, TimeUnit.SECONDS);
+                assertEquals(offsets[p]++, meta.offset());
+            }
+            if (step == 0) start(settings, true);
+            await(() -> windowEnd() == stop, 60);
+            var hot = new TreeMap<String, Integer>();
+            var users = new TreeMap<String, Map<String, Integer>>();
+            for (var record : unique.values()) {
+                var b = record.get("behavior");
+                long ts = b.get("ts").asLong();
+                if (ts >= stop || ts < stop - 600000) continue;
+                String item = b.get("itemId").asText();
+                hot.merge(item, 1, Integer::sum);
+                String category = categories.get(item);
+                if (category != null) users.computeIfAbsent(b.get("userId").asText(), key -> new TreeMap<>())
+                        .merge(category, 1, Integer::sum);
+            }
+            if (step == 0 || step == 30) {
+                var golden = expected.get(step == 0 ? "full" : "empty");
+                assertEquals(golden.get("hot"), json.valueToTree(hot));
+                assertEquals(golden.get("users"), json.valueToTree(users));
+            }
+            assertEquals(settings.fingerprint(), redis.hget(namespace + ":control", "identity"));
+            assertEquals(Long.toString(stop + settings.freshnessMs()), redis.hget(namespace + ":control", "expires"));
+            assertEquals(hot.size(), redis.zcard(namespace + ":hot"));
+            hot.forEach((item, score) -> assertEquals(score.doubleValue(), redis.zscore(namespace + ":hot", item), item));
+            assertEquals(users.keySet(), redis.smembers(namespace + ":users"));
+            for (long id = 72000129; id <= 72000228; id++) {
+                var counts = new TreeMap<String, Integer>();
+                String key = namespace + ":user:" + id;
+                redis.hgetAll(key).forEach((k, v) -> counts.put(k, Integer.valueOf(v)));
+                assertEquals(users.getOrDefault(Long.toString(id), Map.of()), counts, key);
+                if (!counts.isEmpty()) assertEquals(stop + 120000, redis.pexpireTime(key));
+            }
+            System.out.printf("EVENT3 end=%d next=%s hot=%d categories=%d users=%d diff=0 digest=%s%n", stop,
+                    Arrays.toString(offsets), hot.values().stream().mapToInt(i -> i).sum(),
+                    users.values().stream().flatMap(m -> m.values().stream()).mapToInt(i -> i).sum(), users.size(),
+                    redis.hget(namespace + ":control", "digest"));
+        }
     }
 
     private void advanceBoth(int id,long timestamp) throws Exception {
