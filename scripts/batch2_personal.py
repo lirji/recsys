@@ -220,7 +220,15 @@ class Personal(live.Lab):
     def app(self, name, env, gateway=False):
         if name == 'a':
             # 本人偏好 RPC 在用户服务核对引擎主体。默认 recsys 只适用于非本人兼容路径。
+            # 隔离实例首次建连和加载目录也计入等待时间。沿用本机部署的有界预算，
+            # 不重发请求，保留交付、资格、时序和故障恢复的原始断言。
             env.update(RECSYS_SECURITY_SERVICENAME='recsys-rec-engine',
+                       GRPC_DEADLINE_MS='3000',
+                       RECSYS_RECALL_PARALLEL_TIMEOUTMS='1500',
+                       RECSYS_RECALL_PARALLEL_TOTALTIMEOUTMS='1500',
+                       RECSYS_RECALL_PARALLEL_PREFETCHTIMEOUTMS='300',
+                       RECSYS_RECALL_CACHEBUDGET_REDISWAITMS='350',
+                       RECSYS_RECALL_CACHEBUDGET_DATABASEWAITMS='650',
                        RECSYS_EXPERIMENT_VERSIONS_ENABLED='true', RECSYS_EXPERIMENT_VERSIONS_COMMANDS='false',
                        RANK_REHEARSAL='false', RECSYS_PERSONAL_ADMISSION='true', SEEN_SOURCE='replica',
                        USER_SERVING_MODE='grpc', CONTENT_SERVING_MODE='grpc', SEEN_LIVE_TOPIC=TOPIC,
