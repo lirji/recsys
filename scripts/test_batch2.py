@@ -115,5 +115,42 @@ class GateTest(unittest.TestCase):
             launch.assert_not_called()
 
 
+
+    def test_batch_binding(self):
+        file = self.root / 'recsys-test/target/surefire-reports/TEST-lab.Test.xml'
+        file.parent.mkdir(parents=True)
+        tag = ET.SubElement(ET.SubElement(self.xml, 'properties'), 'property', name='batch2.runId')
+        with patch.object(b, 'PROJECT', self.root):
+            for value in ('other', 'one'):
+                tag.set('value', value)
+                file.write_bytes(ET.tostring(self.xml))
+                if value == 'other':
+                    with self.assertRaises(ValueError):
+                        b.collect(self.plan, 0, self.root, bound=True)
+                else:
+                    b.collect(self.plan, 0, self.root, bound=True)
+                    self.assertEqual(value, ET.parse(self.root / 'Test.xml').getroot().get('runId'))
+
+    def test_history_uses_original_catalog(self):
+        historical = b.LAB.read_text().replace('`cold`', '`previous`')
+        with patch.object(b, 'command', return_value=historical):
+            self.assertIn('previous', b.cases_at('a'*40)['08'])
+
+    def test_interrupted_and_pid_reused(self):
+        b.write(self.root / 'build.process.json', dict(pid=21, started='then'))
+        with patch.object(b.batch2_resources, 'process_identity', return_value=dict(pid=21, started='now')):
+            self.assertEqual({'build': 'identity changed'}, b.outstanding(self.root, None))
+        with patch.object(b.batch2_resources, 'process_identity', return_value=None):
+            self.assertFalse(b.outstanding(self.root, None))
+
+    def test_lock_is_shared(self):
+        with patch.object(b, 'command', return_value=str(self.root)) as git:
+            with b.lock_path().open('a') as first, b.lock_path().open('a') as second:
+                b.fcntl.flock(first, b.fcntl.LOCK_EX)
+                with self.assertRaises(BlockingIOError):
+                    b.fcntl.flock(second, b.fcntl.LOCK_EX | b.fcntl.LOCK_NB)
+            self.assertIn('--git-common-dir', git.call_args.args)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -19,8 +19,19 @@ import batch2_resources
 PROJECT = Path(__file__).resolve().parents[1]
 SUITES = json.loads(Path(__file__).with_name('batch2_suites.json').read_text())
 LAB = PROJECT / 'docs/plans/recsys-upgrade/batch-2/LAB.md'
-CASES = {n: re.findall(r'`([a-z-]+)`', col) for n, col in re.findall(
-    r'^\|\[(\d\d)\]\([^|]+\)\|([^|]+)\|', LAB.read_text(), re.M)}
+
+def cases_at(revision=None):
+    source = LAB.read_text() if revision is None else command(
+        'git', 'show', revision + ':' + str(LAB.relative_to(PROJECT)))
+    rows = [(n, re.findall(r'`([a-z-]+)`', col)) for n, col in re.findall(
+        r'^\|\[(\d\d)\]\([^|]+\)\|([^|]+)\|', source, re.M)]
+    if len(dict(rows)) != 21 or len(rows) != 21 or sum(len(set(c)) for _, c in rows) != 74 or any(
+            not c or len(set(c)) != len(c) for _, c in rows):
+        raise ValueError('场景目录不完整或重复')
+    return dict(rows)
+
+
+CASES = cases_at()
 ENV = {k: os.environ[k] for k in ('HOME', 'PATH', 'JAVA_HOME', 'LANG', 'TMPDIR', 'USER') if k in os.environ}
 ENV.update(JAVA_TOOL_OPTIONS='-XX:ActiveProcessorCount=2', PYTHONDONTWRITEBYTECODE='1',
            NACOS_ADDR='127.0.0.1:1', NACOS_DISCOVERY='false', SPRING_CLOUD_NACOS_CONFIG_ENABLED='false')
@@ -103,7 +114,8 @@ def manifest(items, run_id, revision, dfm_pin=None, *, archived=False):
         # 测试目录也按运行提交读取，防止新增套件后旧报告被错误判为缺项。
         require(re.fullmatch(r'[0-9a-f]{40}', revision), '提交号无效')
         catalog = json.loads(command('git', 'show', revision + ':scripts/batch2_suites.json'))
-    require(set(CASES) == set(catalog) and sum(map(len, CASES.values())) == 74, '场景目录不完整')
+    cases = cases_at(revision) if archived else CASES
+    require(set(cases) == set(catalog), '场景目录不完整')
     require(items and items == sorted(set(items)) and set(items) <= set(catalog), '编号不合法')
     require(str(uuid.UUID(run_id)) == run_id, '运行号不合法')
     inputs = {}
@@ -133,7 +145,7 @@ def manifest(items, run_id, revision, dfm_pin=None, *, archived=False):
     require(set(suites) == required, '缺少测试源码')
     return dict(schema=1, runId=run_id, revision=revision, items=items, suites=suites,
                 profile='component', inputs=inputs,
-                scenarios={n: CASES[n] for n in items}, scope='b2-' + run_id)
+                scenarios={n: cases[n] for n in items}, scope='b2-' + run_id)
 
 
 def local_docker(required=True):
@@ -168,7 +180,12 @@ def preflight(plan):
         dfm_input(plan['inputs']['dfm'])
     java = command('mvn', '-v')
     require('Java version: 21.' in java, '需要 JDK 21')
+    cache = os.getenv('BATCH2_MAVEN_REPO')
+    if cache:
+        path = Path(cache)
+        require(path.is_absolute() and path.resolve() == path and path.is_dir(), 'Maven 缓存路径无效')
     return dict(runId=plan['runId'], scope=plan['scope'], docker=docker,
+                cache=hashlib.sha256((cache or '').encode()).hexdigest(),
                 maven=java.splitlines()[0], python=sys.version.split()[0])
 
 
@@ -194,7 +211,7 @@ def report(xml, spec):
     return sorted(names)
 
 
-def collect(plan, since, root=None):
+def collect(plan, since, root=None, *, bound=False):
     results = {}
     for key, spec in plan['suites'].items():
         paths = list(PROJECT.glob('recsys-*/target/surefire-reports/TEST-*.' + key + '.xml'))
@@ -204,11 +221,16 @@ def collect(plan, since, root=None):
         require(path.resolve() == PROJECT / spec['module'] / 'target/surefire-reports' /
                 ('TEST-' + spec['name'] + '.xml'), '报告路径错误')
         xml = ET.parse(path).getroot()
+        if bound:
+            tags = [v.get('value') for v in xml.findall("properties/property[@name='batch2.runId']")]
+            require(tags == [plan['runId']], 'XML 批次不符')
         results[key] = report(xml, spec)
         if root is not None:
             # 留存可重新判读的测试结果，排除系统属性、日志及调用参数中的敏感信息。
             clean = ET.Element('testsuite', {k: xml.attrib[k] for k in
                                              ('name', 'tests', 'failures', 'errors', 'skipped')})
+            if bound:
+                clean.set('runId', plan['runId'])
             for case in xml.findall('testcase'):
                 ET.SubElement(clean, 'testcase', {k: case.attrib[k] for k in ('name', 'classname')})
             with (root / (key + '.xml')).open('xb') as out:
@@ -220,6 +242,9 @@ def launch(args, log, seconds):
     with log.open('xb') as out:
         proc = subprocess.Popen(args, cwd=PROJECT, env=ENV, stdout=out, stderr=out, start_new_session=True)
         try:
+            identity = batch2_resources.process_identity(proc.pid)
+            if identity:
+                write(log.with_suffix('.process.json'), identity)
             return proc.wait(timeout=seconds)
         except BaseException:
             # 只终止自己创建的进程组，保留未完成状态供 inspect 检查。
@@ -237,12 +262,16 @@ def run(root, plan, resources):
     write(root / 'plan.json', plan)
     write(root / 'resources.json', resources)
     write(root / 'intent.json', dict(runId=plan['runId'], started=time.time_ns(), pid=os.getpid()))
+    if resources.get('docker'):
+        write(root / 'before.json', batch2_resources.snapshot(ENV))
     if '14' in plan['items']:
         code = launch([sys.executable, '-B', 'scripts/test_local_authz.py', '-v'], root / 'auth.log', 60)
         if code:
             return 1
     modules = sorted(set(s['module'] for s in plan['suites'].values()))
-    flags = []
+    flags = ['-Dbatch2.runId=' + plan['runId']]
+    if os.getenv('BATCH2_MAVEN_REPO'):
+        flags.append('-Dmaven.repo.local=' + os.environ['BATCH2_MAVEN_REPO'])
     if '04' in plan['items']:
         flags.append('-Dbatch2.mind=' + str(mind_input()))
     if '11' in plan['items']:
@@ -255,22 +284,22 @@ def run(root, plan, resources):
     if code:
         return 1
     try:
-        methods = collect(plan, since, root)
+        methods = collect(plan, since, root, bound=True)
     except ValueError as error:
         write(root / 'blocked.json', dict(runId=plan['runId'], reason=str(error)))
         raise
     require(preflight(plan) == resources, '执行期间环境改变')
     write(root / 'methods.json', dict(runId=plan['runId'], scope=plan['scope'], methods=methods))
-    write(root / 'summary.json', summary(root, plan))
+    write(root / 'summary.json', summary(root, plan, CASES, bound=True))
     return 0
 
 
-def summary(root, plan):
+def summary(root, plan, cases=None, *, bound=False):
     require(read(root / 'plan.json') == plan, '批次不符')
     for key in ('resources', 'intent', 'methods', 'exit'):
         row = read(root / (key + '.json'))
         require(row['runId'] == plan['runId'], '跨批次证据')
-    require(read(root / 'exit.json')['code'] == 0, '构建失败')
+    require(type(read(root / 'exit.json')['code']) is int and read(root / 'exit.json')['code'] == 0, '构建失败')
     record = read(root / 'methods.json')
     methods = record['methods']
     require(record['scope'] == plan['scope'] == read(root / 'resources.json')['scope'], '范围漂移')
@@ -278,9 +307,21 @@ def summary(root, plan):
     for key, spec in plan['suites'].items():
         result = root / (key + '.xml')
         require(result.is_file() and not result.is_symlink(), '缺少测试报告')
-        require(report(ET.parse(result).getroot(), spec) == methods[key], '逐方法报告不一致')
+        xml = ET.parse(result).getroot()
+        if bound:
+            require(xml.get('runId') == plan['runId'], '归档 XML 跨批次')
+        require(report(xml, spec) == methods[key], '逐方法报告不一致')
     files = ['plan.json', 'intent.json', 'resources.json', 'methods.json', 'exit.json', 'build.log']
     files.extend(key + '.xml' for key in methods)
+    if bound:
+        files.append('build.process.json')
+        if '14' in plan['items']:
+            files.append('auth.process.json')
+        if read(root / 'resources.json')['docker']:
+            files.append('before.json')
+        if 'PreferencePostgresTest' in methods:
+            require(any('postgres:' in image for image in batch2_resources.inventory(root / 'build.log').values()),
+                    '缺失 PostgreSQL 启动记录')
     if '14' in plan['items']:
         files.append('auth.log')
         auth = (root / 'auth.log').read_text()
@@ -290,7 +331,41 @@ def summary(root, plan):
     return dict(runId=plan['runId'], revision=plan['revision'], component='PASS',
                 suites=len(methods), tests=sum(map(len, methods.values())),
                 evidence={f: digest(root / f) for f in files},
-                scenarios={n: dict.fromkeys(c, 'NOT_RUN') for n, c in CASES.items()})
+                scenarios={n: dict.fromkeys(c, 'NOT_RUN') for n, c in (cases or CASES).items()})
+
+
+def requires_binding(revision):
+    # 旧 schema=1 已归档组件没有批次属性。由原提交决定，不能从待验 XML 自行降级。
+    return 'batch2.runId' in command('git', 'show', revision + ':scripts/batch2.py')
+
+
+def lock_path():
+    return Path(command('git', 'rev-parse', '--path-format=absolute', '--git-common-dir')) / 'batch2.lock'
+
+
+def outstanding(root, docker, *, wait=0):
+    pending = {}
+    for name in ('auth', 'build'):
+        record = root / (name + '.process.json')
+        if record.exists():
+            expected = read(record)
+            actual = batch2_resources.process_identity(expected['pid'])
+            if actual:
+                pending[name] = 'running' if actual == expected else 'identity changed'
+        elif (root / (name + '.log')).exists():
+            pending[name] = 'unknown'
+    if docker:
+        require(local_docker() == docker, 'Docker 身份变化')
+        baseline = read(root / 'before.json')
+        deadline = time.monotonic() + wait
+        while True:
+            delta = batch2_resources.remaining(baseline, batch2_resources.snapshot(ENV))
+            if not any(delta.values()) or time.monotonic() >= deadline:
+                break
+            time.sleep(2)
+        require(local_docker() == docker, 'Docker 身份变化')
+        pending.update({k: v for k, v in delta.items() if v})
+    return pending
 
 
 def main():
@@ -325,7 +400,7 @@ def main():
     if args.action in ('check', 'run'):
         require(root.name == plan['runId'], '目录名须等于运行号')
         require(not root.exists(), '运行目录已存在')
-        with open(command('git', 'rev-parse', '--absolute-git-dir') + '/batch2.lock', 'a') as lock:
+        with open(lock_path(), 'a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             resources = preflight(plan)
             if args.action == 'run':
@@ -338,12 +413,15 @@ def main():
         if args.live:
             resources = read(root / 'resources.json')
             require(resources['runId'] == plan['runId'] and resources['scope'] == plan['scope'], '资源批次不符')
+            if 'cache' in resources:
+                print('待核对', outstanding(root, resources['docker']))
             states = batch2_resources.observe(root / 'build.log', resources['docker'], local_docker, ENV)
             print('启动记录', len(states), '未回收', {k:v for k,v in states.items() if v != 'absent'})
         return 0
     require(plan == manifest(plan['items'], plan['runId'], plan['revision'], plan['inputs'].get('dfm'), archived=True),
             '测试分母与原始提交不符')
-    expected = summary(root, plan)
+    bound = requires_binding(plan['revision'])
+    expected = summary(root, plan, cases_at(plan['revision']), bound=bound)
     require(read(root / 'summary.json') == expected, '报告不一致')
     sealed = root / 'closed.json'
     seal = dict(runId=plan['runId'], summary=digest(root / 'summary.json'))
@@ -357,6 +435,8 @@ def main():
         states = batch2_resources.observe(root / 'build.log', read(root / 'resources.json')['docker'],
                                          local_docker, ENV, wait=45)
         require(all(v == 'absent' for v in states.values()), '仍有容器未回收，使用 inspect --live 核对')
+        if bound:
+            require(not outstanding(root, read(root / 'resources.json')['docker'], wait=15), '存在未回收或未知资源')
         seal['absent'] = sorted(states)
         write(sealed, seal)
     print('组件回归通过', expected['suites'], expected['tests'], '专项场景未执行')
