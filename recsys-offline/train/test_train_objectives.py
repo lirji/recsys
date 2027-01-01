@@ -9,7 +9,7 @@ import numpy as np
 import torch
 
 from train_objectives import (ORDER, SPLITS, calibration_audit, check_calibration,
-                              fit, metrics, read, write)
+                              fit, metrics, read, write, FOUR, freeze, winner, measure, choose, report)
 
 
 class ObjectiveAuditTest(unittest.TestCase):
@@ -73,6 +73,43 @@ class ObjectiveAuditTest(unittest.TestCase):
         arrays = self.load()
         with redirect_stdout(StringIO()), self.assertRaisesRegex(ValueError, '证据不足'):
             check_calibration(fit(arrays), arrays['test'])
+
+    def test_v2_frozen_before_test_and_insufficient_masks(self):
+        self.data.update(schema=2, embargoed=0, windows=dict(boundaries=[0, 1, 2, 3, 4], horizon=1, skipped=[0]*3))
+        with self.assertRaises(ValueError):
+            self.load()
+        self.data['rows'] = [dict(r, split=s) for s in FOUR for r in self.data['rows'][:40]]
+        first = self.load()
+        for row in self.data['rows']:
+            if row['split'] == 'test':
+                row.update(click=0, play=None, favorite=None, watched=None, completed=None)
+        second = self.load()
+        a, selected, pin = freeze(*(first[s] for s in FOUR[:3]))
+        b, other, other_pin = freeze(*(second[s] for s in FOUR[:3]))
+        self.assertEqual((selected, pin), (other, other_pin))
+        self.assertEqual('INSUFFICIENT', selected['completed']['reason'])
+        self.assertEqual('IDENTITY', selected['watched']['method'])
+        for key, weight in a.state_dict().items():
+            self.assertTrue(torch.equal(weight, b.state_dict()[key]))
+        probe = first['test'][0][:7]
+        self.assertTrue(torch.equal(a(probe), b(probe)))
+        self.assertFalse(report(b, second, self.data, (other, other_pin))['admitted'])
+
+    def test_selection_guard_and_extreme_logits(self):
+        baseline = dict(ece=.2, brier=.3)
+        options = dict(IDENTITY=baseline, TEMPERATURE=dict(ece=.1, brier=.31),
+                       AFFINE=dict(ece=.2-1e-9, brier=.3))
+        self.assertEqual('IDENTITY', winner(options))
+        options.update(TEMPERATURE=dict(ece=.19, brier=.29), AFFINE=dict(ece=.19, brier=.29))
+        self.assertEqual('TEMPERATURE', winner(options))
+        y = torch.tensor([[0., 1., .4, 0., 1.], [1., 0., 1., 1., 0.]]*15)
+        logits = (y-.5)*2000
+        self.assertEqual('IDENTITY', choose(logits, y, logits, y)['completed']['method'])
+        with self.assertRaises(ValueError):
+            choose(logits, y, logits*float('nan'), y)
+        measured = measure(np.array([.1, 1.]), np.array([1., 0.]), 'click')
+        self.assertEqual([1, .1, 1.], measured['bins'][1])
+        self.assertEqual([1, 1., 0.], measured['bins'][9])
 
     def test_bins_and_denominators(self):
         result = metrics(np.array([.09, .1, 1., .5]), np.array([0., 1., 1., np.nan]))

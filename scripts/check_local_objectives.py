@@ -20,11 +20,11 @@ def save(path, payload):
     return hashlib.sha256(raw).hexdigest()
 
 
-def fixture(directory):
-    rng = random.Random(327)
+def fixture(directory, v2=False):
+    rng = random.Random(20270101 if v2 else 327)
     start, n, width = 1_600_000_000_000, 2400, 100_000
     end = start + n * width
-    dataset = hashlib.sha256(b"objective-synthetic-327-v1").hexdigest()
+    dataset = hashlib.sha256(b"objective-synthetic-20270101-v2" if v2 else b"objective-synthetic-327-v1").hexdigest()
     plan = dict(scope='objective-pilot', source='SANDBOX', scene='feed', version='pilot-v1', build='v1',
                 modelSha='a' * 64, start=start, end=end, preDays=1, horizon=60000, watermark=end + width,
                 holesClosed=True, sourceAccepted=n, minUsers=10, alpha=.05, power=.8, mde=.1,
@@ -35,6 +35,8 @@ def fixture(directory):
                    source=plan['source'], approval='local-synthetic', trainUntil=start+1200*width,
                    calibrateUntil=start+1800*width, watermark=end+9*86_400_000, holesClosed=True,
                    labels=[], retention=[])
+    if v2:
+        targets.update(schema=2, fitUntil=start+1500*width)
     for i in range(n):
         user, item, exposure = f'u{i//4}', f'movie{i}', f'e{i:05d}'
         at = start+i*width
@@ -70,15 +72,42 @@ def fixture(directory):
     return targets['observations'], save(directory/'targets.json', targets), targets['watermark']//1000
 
 
+def verify_rows(directory, data):
+    """按合成输入的可见时间与采集开关逐行复核掩码，不依赖导出行序。"""
+    source = json.loads((directory/'observations.json').read_bytes())
+    targets = json.loads((directory/'targets.json').read_bytes())
+    clicked = {r['fact']['exposure'] for r in source['actions'] if r['action'] == 'CLICK'}
+    times = {v['fact']['id']: v['fact']['at'] for v in source['visible']}
+    labels = {v['exposure']: v for v in targets['labels']}
+    actual = {tuple(r['dense']): r for r in data['rows']}
+    for context in source['contexts']:
+        key = context['exposure']
+        t, label = times[key], labels[key]
+        split = ('train' if t < targets['trainUntil'] else 'test' if t >= targets['calibrateUntil']
+                 else 'calibrate' if targets['schema'] == 1 else 'calibration_fit' if t < targets['fitUntil']
+                 else 'calibration_select')
+        play = int(bool(label['plays'])) if key in clicked and label['playMeasured'] else None
+        favorite = int(label['favoriteAt'] is not None) if key in clicked and label['favoriteMeasured'] else None
+        # 该夹具的片段均从零开始，重投只计一次。
+        watched = max(p['toMs'] for p in label['plays'])/label['durationMs'] if play and label['durationMs'] else None
+        expected = [split, int(key in clicked), play, watched, int(watched == 1) if watched else None, favorite]
+        row = actual.pop(tuple(context['dense']))
+        if [row[k] for k in ('split', 'click', 'play', 'watched', 'completed', 'favorite')] != expected:
+            raise ValueError('窗口或条件标签不一致')
+    if actual:
+        raise ValueError('额外样本')
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--jar', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--samples-only', action='store_true')
+    parser.add_argument('--v2', action='store_true')
     args = parser.parse_args()
     out = args.output.absolute()
     out.mkdir(mode=0o700)
-    pin, side, cutoff = fixture(out)
+    pin, side, cutoff = fixture(out, args.v2)
     samples = out/'samples.json'
     java_env = {k: os.environ[k] for k in ('PATH', 'JAVA_HOME', 'LANG', 'TMPDIR') if k in os.environ}
     subprocess.run(['java', '-Duser.home='+str(out), '-jar', str(args.jar.resolve(strict=True)),
@@ -90,6 +119,7 @@ def main():
     data = json.loads(samples.read_bytes())
     if len(data['rows']) != 2400 or data['embargoed'] or data['retentionUsers'] != 600:
         raise ValueError('invalid sample partition or attribution')
+    verify_rows(out, data)
     digest = hashlib.sha256(samples.read_bytes()).hexdigest()
     print('OBJECTIVE samples', digest, flush=True)
     if not args.samples_only:
