@@ -66,6 +66,7 @@ class CatalogBusinessFlowTest {
         var batches=new CatalogStatusBatchService(local,tasks,tx,commands,json,SOURCE,true,true);
         service=new CatalogCommandService(commands,steps,enrichment,json,authz,null,fanout,batches);
         router=new CatalogWriteRouter(SOURCE,true,commands,service,business,json,authz);
+        org.springframework.test.util.ReflectionTestUtils.setField(router,"reviewsEnabled",true);
         // 可靠分支绝不可调用legacy吞错同步；null一旦误落回便会使测试失败。
         var ads=new AdController(null);ads.setCatalogRouter(router);var words=new BidwordController(null);words.setCatalogRouter(router);
         var creatives=new CreativeController(null);creatives.setCatalogRouter(router);var roots=new AdvertiserController(null);roots.setCatalogRouter(router);
@@ -84,10 +85,13 @@ class CatalogBusinessFlowTest {
         long ad=object.readTree(response).get("adId").longValue();assertThat(ad).isPositive();
         assertThat(object.readTree(response).get("reviewStatus").asText()).isEqualTo("pending_review");
         assertThat(object.readTree(response).get("bidwords").get(0).get("keyword").asText()).isEqualTo("shoes");
+        assertThat(business.reviews(1,List.of(1L),"pending_review",0,ad,null,null)).singleElement()
+                .satisfies(row->assertThat(row.version()).isOne());
         var first=lastEvent(ad);assertThat(first.aggregateVersion()).isOne();assertThat(first.servable()).isFalse();
         http.perform(post("/api/advertiser/1/ad").header(CatalogWriteRouter.COMMAND_HEADER,create).header(CatalogWriteRouter.OWNER_HEADER,"1")
                 .contentType("application/json").content(object.writeValueAsBytes(body))).andExpect(status().isOk()).andExpect(content().json(new String(response,java.nio.charset.StandardCharsets.UTF_8)));
-        http.perform(post("/api/advertiser/ad/"+ad+"/review").param("decision","approve")).andExpect(status().isOk());
+        http.perform(post("/api/advertiser/ad/"+ad+"/review").param("decision","approve").param("expectedVersion","2")).andExpect(status().isConflict());
+        http.perform(post("/api/advertiser/ad/"+ad+"/review").param("decision","approve").param("expectedVersion","1")).andExpect(status().isOk());
         assertThat(lastEvent(ad).servable()).isTrue();
         http.perform(put("/api/advertiser/ad/"+ad).contentType("application/json").content("{\"audienceId\":0,\"title\":\"修改标题\"}")).andExpect(status().isOk());
         assertThat(lastEvent(ad).ad().audienceId()).isNull();assertThat(lastEvent(ad).ad().reviewStatus()).isEqualTo("approved");
@@ -101,6 +105,45 @@ class CatalogBusinessFlowTest {
             new CatalogRelay(events,producer,SOURCE).advance(1);
         }
         assertThat(one.queryForObject("SELECT count(*) FROM catalog_outbox WHERE purpose='KAFKA' AND state='PUBLISHED'",Integer.class)).isEqualTo(4);
+    }
+
+    @Test void creativeInvalidatesIntentAndTwoReviewersCommitOnce() throws Exception {
+        http.perform(post("/api/advertiser/ad/102/submit-review")).andExpect(status().isOk());
+        http.perform(post("/api/advertiser/ad/102/creative").contentType("application/json").content("{\"title\":\"替换创意\"}"))
+                .andExpect(status().isOk());
+        String path="/api/advertiser/ad/102/review";
+        http.perform(post(path).param("decision","approve")).andExpect(status().isBadRequest());
+        http.perform(post(path).param("decision","approve").param("expectedVersion","2")).andExpect(status().isConflict());
+        var gate=new java.util.concurrent.CyclicBarrier(2);
+        var ids=List.of(UUID.randomUUID(),UUID.randomUUID());
+        try(var pool=java.util.concurrent.Executors.newFixedThreadPool(2)) {
+            var runs=ids.stream().map(id->pool.submit(()->{
+                SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(
+                        "reviewer-"+id,"unused",List.of(new SimpleGrantedAuthority("ROLE_ADMIN"))));
+                try {
+                    gate.await(10,java.util.concurrent.TimeUnit.SECONDS);
+                    return http.perform(post(path).param("decision","approve").param("expectedVersion","3")
+                            .header(CatalogWriteRouter.COMMAND_HEADER,id).header(CatalogWriteRouter.OWNER_HEADER,"1"))
+                            .andReturn().getResponse().getStatus();
+                } finally {SecurityContextHolder.clearContext();}
+            })).toList();
+            var codes=List.of(runs.getFirst().get(),runs.getLast().get());
+            assertThat(codes).containsExactlyInAnyOrder(200,409);
+            var winner=ids.get(codes.indexOf(200));
+            SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(
+                    "reviewer-"+winner,"unused",List.of(new SimpleGrantedAuthority("ROLE_ADMIN"))));
+            // 模拟回执丢失后停收，同号仍可核对，变更版本不得复用。
+            org.springframework.test.util.ReflectionTestUtils.setField(router,"reviewsEnabled",false);
+            for(String version:List.of("3","4"))http.perform(post(path).param("decision","approve").param("expectedVersion",version)
+                    .header(CatalogWriteRouter.COMMAND_HEADER,winner).header(CatalogWriteRouter.OWNER_HEADER,"1"))
+                    .andExpect(status().is(version.equals("3")?200:409));
+            assertThat(router.query(1L,winner).completed()).isTrue();
+            assertThat(lastEvent(102).aggregateVersion()).isEqualTo(4);
+            assertThat(business.decisions(1,1,102,SOURCE,4)).singleElement()
+                    .satisfies(d->assertThat(json.decode(d.payload(),CatalogFragments.Request.class).mutation().expectedVersion()).isEqualTo(3));
+            assertThat(business.decisions(1,3,102,SOURCE,4)).isEmpty();
+            assertThat(business.ad(1,102).reviewStatus()).isEqualTo("approved");
+        }
     }
 
     @Test void oppositeChildShardKeywordAndCreativeControllersPublishFullSnapshots() throws Exception {

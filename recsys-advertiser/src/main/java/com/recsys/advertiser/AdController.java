@@ -75,9 +75,9 @@ public class AdController {
     /** 人审(A2):?decision=approve|reject[&reason=...]。approved 才进可服务集(倒排),故审核即决定投放。 */
     @PostMapping("/api/advertiser/ad/{adId}/review")
     public AdView review(@PathVariable long adId, @RequestParam String decision,
-                         @RequestParam(required = false) String reason) {
-        if(catalog!=null)return catalog.execute(new CatalogMutation(Kind.AD_REVIEW,adId,null,null,null,null,null,decision,reason),null,AdView.class);
-        return service.reviewAd(adId, decision, reason);
+                         @RequestParam(required = false) String reason, @RequestParam(required=false) Long expectedVersion) {
+        if(catalog!=null)return catalog.execute(new CatalogMutation(Kind.AD_REVIEW,adId,null,null,null,null,null,decision,reason,expectedVersion),null,AdView.class);
+        throw CatalogWriteRouter.publicFailure(com.recsys.advertiser.catalog.CatalogProtocol.Failure.NOT_READY);
     }
 
     /** 重新送审(A2):改动创意后重跑机审 → pending/rejected。 */

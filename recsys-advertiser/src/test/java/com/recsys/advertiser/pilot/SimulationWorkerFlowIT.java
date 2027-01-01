@@ -60,6 +60,9 @@ class SimulationWorkerFlowIT {
 
     @Test void frozenFileHttpAndStandaloneWorker() throws Exception {
         setup();
+        // 在独占库放置四类写探针。模拟角色无写入权限，核对表和序列避免漏掉先写后删。
+        var probes=List.of("ad_event","billing_ledger","user_behavior","experiment_assignment");
+        for(String table:probes)db.execute("CREATE TABLE "+table+"(id bigserial primary key)");
         var f=new SimulationCatalogPostgresTest();
         f.seed();
         db.execute("TRUNCATE simulation_v1.command,simulation_v1.run,simulation_v1.source,simulation_v1.trajectory");
@@ -94,6 +97,10 @@ class SimulationWorkerFlowIT {
                 .andExpect(jsonPath("$.result.forecast.spendMicros").value("2640000"))
                 .andExpect(jsonPath("$.result.comparison.spendErrorMicros").value("0"))
                 .andExpect(jsonPath("$.result.intervals.repetitions").value(200));
+        for(String table:probes) {
+            assertEquals(0,db.queryForObject("SELECT count(*) FROM "+table,Integer.class));
+            assertFalse(db.queryForObject("SELECT is_called FROM "+table+"_id_seq",Boolean.class));
+        }
         assertEquals(1,db.queryForObject("SELECT count(*) FROM simulation_v1.run WHERE result IS NOT NULL",Integer.class));
     }
 }
