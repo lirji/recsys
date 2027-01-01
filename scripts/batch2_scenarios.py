@@ -10,7 +10,10 @@ import re
 import subprocess
 import time
 
+import batch2_experiment
 import batch2_identity
+import batch2_recall
+import batch2_versions
 
 identity = batch2_identity
 
@@ -19,7 +22,10 @@ SOURCES = [REGISTRY, 'scripts/batch2_scenarios.py', 'scripts/batch2_identity.py'
            'scripts/test-authorized-flow.py', 'scripts/check_local_authz.py']
 # 只从当前代码装配固定适配器，计划中的名称不参与模块加载。
 ADAPTERS = {
+    'batch2_experiment': batch2_experiment,
     'batch2_identity': batch2_identity,
+    'batch2_recall': batch2_recall,
+    'batch2_versions': batch2_versions,
 }
 # 驱动入口之外实际参与试验的测试宿主也必须可从原提交定位。
 ENGINE_TEST = 'recsys-rec-engine/src/test/java/com/recsys/recengine/'

@@ -1,4 +1,53 @@
 {
+  "04": {
+    "bad-bundle": {
+      "driver": "batch2_recall",
+      "fault": "RECALL_BUNDLE",
+      "requires": [
+        "04/reference"
+      ]
+    },
+    "cohort": {
+      "driver": "batch2_recall",
+      "fault": null,
+      "requires": []
+    },
+    "reference": {
+      "driver": "batch2_recall",
+      "fault": null,
+      "requires": [
+        "04/cohort"
+      ]
+    }
+  },
+  "12": {
+    "guard": {
+      "driver": "batch2_experiment",
+      "fault": "EXPERIMENT_GUARDS",
+      "requires": [
+        "12/independent"
+      ]
+    },
+    "independent": {
+      "driver": "batch2_experiment",
+      "fault": null,
+      "requires": [
+        "12/seal"
+      ]
+    },
+    "register": {
+      "driver": "batch2_experiment",
+      "fault": null,
+      "requires": []
+    },
+    "seal": {
+      "driver": "batch2_experiment",
+      "fault": null,
+      "requires": [
+        "12/register"
+      ]
+    }
+  },
   "14": {
     "revoke": {
       "driver": "batch2_identity",
@@ -11,6 +60,34 @@
       "driver": "batch2_identity",
       "fault": null,
       "requires": []
+    }
+  },
+  "20": {
+    "bootstrap": {
+      "driver": "batch2_versions",
+      "fault": null,
+      "requires": []
+    },
+    "overlap": {
+      "driver": "batch2_versions",
+      "fault": null,
+      "requires": [
+        "20/bootstrap"
+      ]
+    },
+    "publish": {
+      "driver": "batch2_versions",
+      "fault": null,
+      "requires": [
+        "20/overlap"
+      ]
+    },
+    "rollback": {
+      "driver": "batch2_versions",
+      "fault": null,
+      "requires": [
+        "20/publish"
+      ]
     }
   }
 }
