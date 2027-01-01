@@ -231,12 +231,12 @@ public final class Batch2FinanceHost {
             reverse.time.set(end(d));
             var blocked=reverse.funds.closeDay(id,d);
             var gaps=reverse.jdbc.queryForList("SELECT command_id,state FROM finance_v1.command WHERE target IS NULL");
+            // 仅渠道领先且已核对原回执的副本恢复派发，反向错位的副本仍冻结。
+            copy.jdbc.update("UPDATE finance_v1.account SET dispatching=true WHERE scope=?",f.scope);
             emit("disabled",copy,"effective",!copy.balance().dispatching(),
                  "reverse",Map.of("blocked",blocked,"gaps",gaps,"balance",reverse.balance(),
                  "result",reverse.jdbc.queryForList("SELECT * FROM isolated_channel_v1.result"),
                  "journal",reverse.jdbc.queryForList("SELECT * FROM finance_v1.journal")));
-            // 两侧冻结证据采集完毕后，才为可恢复的一侧重新开启派发。
-            copy.jdbc.update("UPDATE finance_v1.account SET dispatching=true WHERE scope=?",f.scope);
             copy.funds.drain(10);
             copy.funds.closeDay(id,d);
             copy.time.set(end(d+1));
