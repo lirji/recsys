@@ -8,6 +8,31 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 @ConfigurationProperties(prefix = "recsys.ad")
 public class AdProperties {
 
+    private final FeedCandidates feedCandidates = new FeedCandidates();
+
+    /** 仅用于无资金副作用的 feed 候选。旧混排与准备写不读取此开关。 */
+    public FeedCandidates getFeedCandidates() { return feedCandidates; }
+
+    public static class FeedCandidates {
+        private boolean enabled;
+        private int budgetMs=800, reserveMs=100, capMs=500, queueMs=40, workers=4, pending=0;
+
+        public boolean isEnabled() { return enabled; }
+        public void setEnabled(boolean value) { enabled=value; }
+        public int getBudgetMs() { return budgetMs; }
+        public void setBudgetMs(int value) { budgetMs=value; }
+        public int getReserveMs() { return reserveMs; }
+        public void setReserveMs(int value) { reserveMs=value; }
+        public int getCapMs() { return capMs; }
+        public void setCapMs(int value) { capMs=value; }
+        public int getQueueMs() { return queueMs; }
+        public void setQueueMs(int value) { queueMs=value; }
+        public int getWorkers() { return workers; }
+        public void setWorkers(int value) { workers=value; }
+        public int getPending() { return pending; }
+        public void setPending(int value) { pending=value; }
+    }
+
     private final Recall recall = new Recall();
     private final Auction auction = new Auction();
     private final Pacing pacing = new Pacing();
