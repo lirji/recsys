@@ -41,7 +41,7 @@ class ParallelFeedPlanTest {
         var op = new Operation(request,settings,State.PREPARING,1,null);
         when(repo.find(any(),any())).thenReturn(Optional.of(op));
         when(repo.acquire(any(),any())).thenReturn(Optional.of(op));
-        when(repo.databaseNow()).thenReturn(Instant.now());
+        when(repo.databaseNow()).thenReturn(Instant.ofEpochMilli(1798800000000L));
         when(content.findByIds(any())).thenReturn(Map.of(1L,new Item(1,"正文","分类",List.of(),"描述",.5)));
         when(parser.parse(anyString(),anyLong())).thenReturn(new StructuredQuery("book","book",null,null,null,null));
         var keys = new NaturalQualificationToken("test",Map.of("test",Base64.getEncoder().encodeToString(new byte[32])));
