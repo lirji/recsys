@@ -114,3 +114,14 @@ def verify_case(spec,rows):
         require(rows[-1]['data']['observations']==(evidence['next'] if mode=='late-fill' else
                 [r['recovered'] for k in ('db','replica') for r in evidence[k]]),'恢复证据不符')
     return ('MEASURED','NO_Q2_THRESHOLD') if mode=='delay' else ('PASS','FEEDBACK_VERIFIED')
+
+
+def recovery_step(stage, ctx):
+    """13 重建已投影但遗失的集合，再按旧位点消费尚未确认的事件。"""
+    from batch2_windows import joint_step, stream_result
+    raw = joint_step(stage, ctx, 'seen', ['recsys-rec-engine','recsys-behavior'],
+                     'com.recsys.recengine.filter.seen.Batch2FeedbackHost')
+    if stage == 'cleanup':
+        return {}
+    members = ['1'] if stage == 'seed' else ['1','2']
+    return stream_result(stage,ctx,raw,dict(members=members,applied=len(members)))

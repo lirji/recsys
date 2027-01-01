@@ -19,3 +19,11 @@ class Feedback(unittest.TestCase):
     def test_missing_source(self):
         with self.assertRaises(ValueError):
             f.validate('delay',{'db':[]})
+
+    def test_recovery_guards(self):
+        self.assertEqual({},f.recovery_step('cleanup',{}))
+        for pg in ({},dict(PGHOST='other',PGPORT='5499')):
+            with self.assertRaises(ValueError):
+                f.recovery_step('seed',dict(domain='seen',pg=pg,shards=[pg],state={}))
+        with self.assertRaises(ValueError):
+            f.recovery_step('delta',dict(domain='seen',state={}))
