@@ -87,6 +87,24 @@ public class DataQualityJob implements OfflineJob {
         Map<String, String> report = new LinkedHashMap<>();
         List<String> breaches = new ArrayList<>();
 
+        // 全量去重成本独立开关。记录最大事件时间，不以文件修改时间替代数据水位。
+        if (args.containsOption("quality-profile")) {
+            report.put("rule_version", "behavior-v1");
+            report.put("min_coverage", Double.toString(minCoverage));
+            report.put("max_ece", Double.toString(maxEce));
+            report.put("max_psi", Double.toString(maxPsi));
+            try {
+                var profile = inputs.profile(behaviorSource);
+                report.put("sample_count", Long.toString(profile.samples()));
+                report.put("missing_count", Long.toString(profile.missing()));
+                report.put("duplicate_count", Long.toString(profile.duplicates()));
+                if (profile.cutoff() != null) report.put("cutoff_ms", profile.cutoff().toString());
+            } catch (RuntimeException failure) {
+                failures.add(failure);
+                report.put("profile_status", "FAILED");
+            }
+        }
+
         // 1. Embedding 覆盖率
         try {
             long items = inputs.countItems(itemSource);

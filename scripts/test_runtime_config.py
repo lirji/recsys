@@ -67,10 +67,33 @@ class DeploymentTest(unittest.TestCase):
         check(self.services)
 
     def test_write_dependencies(self):
-        for key in ("operation-writes","incident-actions", "catalog-writes", "experiment-commands", "job-commands"):
+        for key in ("operation-writes","incident-actions", "registry-writes", "catalog-writes", "experiment-commands", "job-commands"):
             self.args["VITE_CONSOLE_FEATURES"] = key
             with self.assertRaisesRegex(Rejected, "缺少"):
                 check(self.services)
+
+    def test_registry_commands_require_registry(self):
+        env = self.services["console-api"]["environment"]
+        env["RECSYS_CONSOLE_REGISTRY_COMMANDS"] = "true"
+        with self.assertRaisesRegex(Rejected, "版本命令"):
+            check(self.services)
+        self.args["VITE_CONSOLE_FEATURES"] = "registry"
+        with self.assertRaisesRegex(Rejected, "registry 宿主"):
+            check(self.services)
+
+    def test_tuning_needs_protected_engine_and_scope(self):
+        self.args["VITE_CONSOLE_FEATURES"] = "tuning-history"
+        engine = self.services["rec-engine"]["environment"]
+        with self.assertRaisesRegex(Rejected, "热配置回读"):
+            check(self.services)
+        self.args["VITE_AUTH_MODE"] = "oidc"
+        for svc in self.services.values():
+            if "environment" in svc:
+                svc["environment"].update(RECSYS_SECURITY_ENABLED="true",
+                    RECSYS_INTERNAL_SECRET="x" * 40, RECSYS_INTEGRATION_SCOPE="lab")
+        self.services["gateway"]["environment"]["RECSYS_EDGE_CASDOOR"] = "true"
+        engine["RECSYS_TUNING_HISTORY"] = "true"
+        check(self.services)
 
     def test_operations_need_scope_and_write_permission(self):
         engine = self.services["rec-engine"]["environment"]

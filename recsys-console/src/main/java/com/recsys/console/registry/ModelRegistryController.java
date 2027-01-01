@@ -95,10 +95,13 @@ public class ModelRegistryController {
     /** 授权单位为当前部署下的整类目录。分页前已限定范围和目录。 */
     @GetMapping("/{kind:models|features}")
     public Page list(@PathVariable String kind,@RequestParam(defaultValue="") String cursor,
-                     @RequestParam(required=false) String state,@RequestParam(required=false) String version) {
+                     @RequestParam(required=false) String state,@RequestParam(required=false) String version,
+                     @RequestParam(required=false) String artifact) {
         access.require("registry",kind,"view");
         input((cursor.isEmpty() || cursor.matches(ID+"/"+ID)) && (state==null || id(state)) && (version==null || id(version)));
-        var entries=mapper.list(access.scope(),kind,cursor,state,version);
+        // 只允许按本类制品定位版本；不使用时间邻近或其他制品摘要推断依赖。
+        input(artifact==null || artifact.matches(SHA));
+        var entries=mapper.list(access.scope(),kind,cursor,state,version,artifact);
         var rows=entries.stream().limit(25).map(ModelRegistryController::row).toList();
         return new Page(rows,entries.size()>25 ? rows.getLast().resource()+"/"+rows.getLast().version() : null);
     }

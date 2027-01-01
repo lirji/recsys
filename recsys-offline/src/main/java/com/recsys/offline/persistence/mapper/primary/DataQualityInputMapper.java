@@ -14,6 +14,10 @@ public interface DataQualityInputMapper {
     record CalibrationBin(long count, double meanPrediction, double actualRate) { }
     /** 原类别集合不排序或补入其他目录类目，缺失类目由作业按基线对齐。 */
     record CategoryCount(String category, long count) { }
+    /** 缺失行单列，重复数只计算完整业务键多出的行。 */
+    record Profile(long samples, long missing, long duplicates, Long cutoff) { }
+    Profile profile(@Param("behavior") BehaviorSource behavior);
+
     /** 目录分母保留原COUNT(*)，不提前按身份去重。 */
     long countItems(@Param("items") CatalogTable items);
     /** 所有行为的独立非NULL用户均参与，不额外增加时间或正反馈过滤。 */

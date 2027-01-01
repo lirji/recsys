@@ -95,7 +95,9 @@ class ModelRegistryPostgresTest {
 
     @Test void failClosedAndConcurrentReplay() throws Exception {
         register("features","1");
-        assertEquals(1,registry.list("features","",null,null).rows().size());
+        assertEquals(1,registry.list("features","",null,null,null).rows().size());
+        assertEquals(1,registry.list("features","",null,null,"1".repeat(64)).rows().size());
+        assertTrue(registry.list("features","",null,null,"2".repeat(64)).rows().isEmpty());
         var id=UUID.randomUUID();
         var partial=prepare("features","1","BACKFILLED","",true);
         assertEquals(409,send("features",id,partial));

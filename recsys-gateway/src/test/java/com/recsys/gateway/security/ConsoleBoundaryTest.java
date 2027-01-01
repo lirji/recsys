@@ -37,7 +37,7 @@ class ConsoleBoundaryTest {
                 new EdgeCasdoorProperties(),mock(ReactiveJwtDecoder.class),new GatewaySecurityErrorHandler(errors));
         var client=WebTestClient.bindToWebHandler(x->x.getResponse().setComplete())
                 .webFilter(new WebFilterChainProxy(chain)).build();
-        for(String path:List.of("operations/strategies","operations/search-rules/preview","alerts","diagnosis","items","items/7","user/1","report/index","report/file",
+        for(String path:List.of("operations/tuning-history","operations/strategies","operations/search-rules/preview","alerts","diagnosis","items","items/7","user/1","report/index","report/file",
                 "system/overview","system/modules","system/health","system/metrics","system/apis","system/commands","system/ops")) {
             client.get().uri("/api/console/"+path).exchange().expectStatus().isUnauthorized();
             client.post().uri("/api/console/"+path).exchange().expectStatus().isUnauthorized();
@@ -94,10 +94,10 @@ class ConsoleBoundaryTest {
                     .findFirst().orElseThrow().getValue();
             org.junit.jupiter.api.Assertions.assertEquals(expected,owner,key);
         });
-        for (String key:List.of("readiness","jobs","job-commands/id")) {
+        for (String key:List.of("readiness","operations/tuning-history","jobs","job-commands/id")) {
             String owner=routes.entrySet().stream().filter(e->matcher.match(e.getKey(),"/api/console/"+key))
                     .findFirst().orElseThrow().getValue();
-            org.junit.jupiter.api.Assertions.assertEquals("readiness".equals(key)?"rec-engine":"console",owner);
+            org.junit.jupiter.api.Assertions.assertEquals(("readiness".equals(key)||key.equals("operations/tuning-history"))?"rec-engine":"console",owner);
         }
     }
 

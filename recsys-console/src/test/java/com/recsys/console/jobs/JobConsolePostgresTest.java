@@ -105,6 +105,10 @@ class JobConsolePostgresTest {
         mvc.perform(get(BASE+"jobs?state=FAILED")).andExpect(status().isOk()).andExpect(jsonPath("$.items[0].version").value("2"));
         mvc.perform(get(BASE+"jobs/"+id)).andExpect(status().isOk()).andExpect(jsonPath("$.steps[0].step").value("FEATURES"))
                 .andExpect(jsonPath("$.attempts[0].traceId").value("trace"));
+        mvc.perform(get(BASE+"jobs/"+id)).andExpect(jsonPath("$.run.rankSha").doesNotExist());
+        db.update("INSERT INTO jobs_v1.quality_report VALUES (?,'a','test','release-v1',1577836800,1,'f1',?,'none','none',?,'none',1,now())",id,DATA,PIN);
+        mvc.perform(get(BASE+"jobs/"+id)).andExpect(jsonPath("$.run.rankSha").value(PIN))
+                .andExpect(jsonPath("$.run.featureRelease").value("f1"));
         when(access.scope()).thenReturn("b");
         mvc.perform(get(BASE+"jobs/"+id)).andExpect(status().isNotFound());
         mvc.perform(get(BASE+"job-plans")).andExpect(jsonPath("$.items").isEmpty());

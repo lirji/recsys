@@ -39,6 +39,16 @@ class DataQualityPostgresTest {
         primary.execute("INSERT INTO item_embedding SELECT n FROM generate_series(1,100)n;INSERT INTO user_embedding SELECT n FROM generate_series(1,100)n");
         derived.execute("INSERT INTO item SELECT n,'WRONG' FROM generate_series(1,30)n;INSERT INTO user_behavior(user_id) SELECT n FROM generate_series(1,20)n");
     }
+    @Test void profileCountsExtraCompleteKeysAndSeparatesMissingRows() throws Exception {
+        seed();
+        primary.execute("INSERT INTO user_behavior(user_id,item_id,action,offset_s) VALUES (1,1,'CLICK',-864000)");
+        var m = metrics(run("freeze","--quality-profile"));
+        assertEquals("7",m.get("sample_count"));
+        assertEquals("1",m.get("missing_count"));
+        assertEquals("1",m.get("duplicate_count"));
+        assertTrue(Long.parseLong(m.get("cutoff_ms")) > 0);
+    }
+
     @Test void wholeReportsKeepOwnerCountsThresholdsAndReplicaSources() throws Exception {
         seed(); var result = run("freeze"); hash("DEFAULT",result); var metrics = metrics(result);
         assertEquals("0.5000",metrics.get("item_embedding_coverage")); assertEquals("0.2500",metrics.get("user_embedding_coverage"));

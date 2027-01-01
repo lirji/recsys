@@ -13,6 +13,7 @@ public interface ConsoleJobMapper {
     record Job(String planId,String pipeline,String datasetId,String window,String inputDigest,String revision,
                String runId,String state,String version,String createdAt,String finishedAt,String failureCode,
                String fence,String leaseUntil,boolean expired,Boolean baseReady,String blocked,
+               String featureRelease,String featureSha,String rankSha,String recordedAt,
                @JsonIgnore long position) implements Row {
         public String pageKey() { return runId; }
     }

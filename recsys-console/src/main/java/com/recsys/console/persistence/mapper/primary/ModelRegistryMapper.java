@@ -10,7 +10,7 @@ public interface ModelRegistryMapper {
                  String proof,String policyRef,boolean fresh) {}
     record Receipt(UUID commandId,String actor,String kind,String payload,String state,long revision) {}
 
-    List<Entry> list(String scope,String kind,String cursor,String state,String version);
+    List<Entry> list(String scope,String kind,String cursor,String state,String version,String artifact);
     Entry read(Key key);
     boolean uniqueDigest(Key key,String strategy,String target,String digest);
     boolean referenced(Key key);

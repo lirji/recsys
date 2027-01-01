@@ -283,6 +283,7 @@ def switches(services):
         "incident-actions": "incidents",
         "catalog-writes": "catalog-commands",
         "experiment-commands": "experiment-versions",
+        "registry-writes": "registry",
         "job-commands": "job-runs",
     }
     for key, parent in required.items():
@@ -337,6 +338,10 @@ def switches(services):
             and catalog.get("AD_CATALOG_PUBLISH") != "true",
             "目录可靠写配置不完整",
         )
+    if "tuning-history" in keys or engine.get("RECSYS_TUNING_HISTORY") == "true":
+        require(engine.get("RECSYS_TUNING_HISTORY") == "true"
+                and engine.get("RECSYS_SECURITY_ENABLED") == "true"
+                and engine.get("RECSYS_INTEGRATION_SCOPE"), "热配置回读需要已授权的引擎和组织")
     if "operations" in keys or engine.get("RECSYS_OPERATIONS_WRITES") == "true":
         require(engine.get("RECSYS_OPERATIONS_ENABLED") == "true"
                 and engine.get("RECSYS_SECURITY_ENABLED") == "true"
@@ -392,6 +397,8 @@ def switches(services):
         k.startswith(
             (
                 "RECSYS_CONSOLE_OBSERVATION_",
+                "RECSYS_CONSOLE_REGISTRY_",
+                "RECSYS_TUNING_HISTORY",
                 "RECSYS_CONSOLE_JOBS_",
                 "RECSYS_CONSOLE_EXPERIENCE_",
                 "RECSYS_EXPERIMENT_VERSIONS_",
@@ -410,6 +417,8 @@ def switches(services):
         "traces": "OBSERVATION_TRACES",
         "experience-read": "EXPERIENCE_READ",
         "experiment-history": "EXPERIMENTCONTEXT_ENABLED",
+        "registry": "REGISTRY_ENABLED",
+        "registry-writes": "REGISTRY_COMMANDS",
         "job-runs": "JOBS_ENABLED",
         "job-commands": "JOBS_COMMANDS",
     }.items():
@@ -417,6 +426,8 @@ def switches(services):
             feature not in keys or env.get("RECSYS_CONSOLE_" + flag) == "true",
             feature + " 宿主未启用",
         )
+    if env.get("RECSYS_CONSOLE_REGISTRY_COMMANDS") == "true":
+        require(env.get("RECSYS_CONSOLE_REGISTRY_ENABLED") == "true", "版本命令依赖版本查询")
     if env.get("RECSYS_CONSOLE_JOBS_COMMANDS") == "true":
         require(env.get("RECSYS_CONSOLE_JOBS_ENABLED") == "true", "任务命令依赖运行查询")
     if env.get("RECSYS_CONSOLE_JOBS_ENABLED") == "true":
@@ -649,6 +660,8 @@ def inspect_stack(app, infra, stage):
                 if key.startswith(
                     (
                         "RECSYS_CONSOLE_OBSERVATION_",
+                "RECSYS_CONSOLE_REGISTRY_",
+                "RECSYS_TUNING_HISTORY",
                 "RECSYS_CONSOLE_JOBS_",
                         "RECSYS_EXPERIMENT_VERSIONS_",
                         "RECSYS_CONSOLE_EXPERIENCE_",

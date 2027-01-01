@@ -13,6 +13,9 @@
         AND (resource||'/'||version) COLLATE "C" > #{cursor}
         <if test="state != null">AND state=#{state}</if>
         <if test="version != null">AND version=#{version}</if>
+        <if test="artifact != null">
+            AND manifest::jsonb -> 'artifacts' ->> (CASE WHEN kind='models' THEN 'model' ELSE 'generation' END) = #{artifact}
+        </if>
         ORDER BY (resource||'/'||version) COLLATE "C" LIMIT 26
     </select>
     <select id="read" resultType="com.recsys.console.persistence.mapper.primary.ModelRegistryMapper$Entry">

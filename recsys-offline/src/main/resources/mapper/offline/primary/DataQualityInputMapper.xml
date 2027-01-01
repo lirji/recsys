@@ -17,6 +17,17 @@
     <sql id="items"><choose><when test="items.name() == 'REPLICA'">item_local</when><otherwise>item</otherwise></choose></sql>
     <sql id="behavior"><choose><when test="behavior.name() == 'BEHAVIOR_LOG'">behavior_log</when><otherwise>user_behavior</otherwise></choose></sql>
     <sql id="adEvents"><choose><when test="source.name() == 'AD_EVENT_LOG'">ad_event_log</when><otherwise>ad_event</otherwise></choose></sql>
+    <select id="profile" resultType="com.recsys.offline.persistence.mapper.primary.DataQualityInputMapper$Profile" useCache="false">
+        WITH facts AS (
+            SELECT user_id,item_id,action,ts,
+                   user_id IS NOT NULL AND item_id IS NOT NULL AND nullif(trim(action),'') IS NOT NULL AND ts IS NOT NULL AS valid
+            FROM <include refid="behavior"/>
+        )
+        SELECT count(*) AS samples, count(*) FILTER (WHERE NOT valid) AS missing,
+               count(*) FILTER (WHERE valid) - count(DISTINCT (user_id,item_id,action,ts)) FILTER (WHERE valid) AS duplicates,
+               floor(extract(epoch FROM max(ts))*1000)::bigint AS cutoff
+        FROM facts
+    </select>
     <select id="countItems" resultType="java.lang.Long" useCache="false">
         SELECT count(*) FROM <include refid="items"/>
     </select>

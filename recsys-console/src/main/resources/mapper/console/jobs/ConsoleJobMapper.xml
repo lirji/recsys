@@ -10,8 +10,11 @@
     <sql id="run">
         SELECT <include refid="identity"/>,to_char(finished_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS finished_at,
                failure_code,fence::text,to_char(lease_until AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS lease_until,
-               coalesce(lease_until&lt;=clock_timestamp(),false) AS expired,base_ready,blocked
-          FROM jobs_api_v1.runs
+               coalesce(lease_until&lt;=clock_timestamp(),false) AS expired,base_ready,blocked,
+               to_jsonb(r)->>'feature_release' AS feature_release,to_jsonb(r)->>'feature_sha' AS feature_sha,
+               to_jsonb(r)->>'rank_sha' AS rank_sha,
+               to_char((to_jsonb(r)->>'recorded_at')::timestamptz AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS recorded_at
+          FROM jobs_api_v1.runs r
     </sql>
     <sql id="where">
         WHERE scope=#{scope} AND pipeline=#{pipeline}
