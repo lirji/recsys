@@ -1,0 +1,95 @@
+{
+  "actions": {
+    "CLICK": 3337,
+    "IMPRESSION": 19522,
+    "LIKE": 3661,
+    "PLAY": 5444,
+    "RATING": 4258
+  },
+  "ad_events": {
+    "CLICK": 1440,
+    "CONVERSION": 480,
+    "IMPRESSION": 5760,
+    "INVALID_CLICK": 240
+  },
+  "ad_reviews": {
+    "approved": 640,
+    "pending_review": 64,
+    "rejected": 64
+  },
+  "advertisers": {
+    "active": 48,
+    "over_budget": 8,
+    "paused": 8
+  },
+  "anchor_utc": "2026-12-31T12:00:00Z",
+  "parallel-feed [2026-12-25,2027-01-01)": {
+    "recall:base;rank:onnx;rerank:mmr": {
+      "CLICK": 600,
+      "IMPRESSION": 4000,
+      "users": 200
+    },
+    "recall:base;rank:v1;rerank:mmr": {
+      "CLICK": 400,
+      "IMPRESSION": 4000,
+      "users": 200
+    },
+    "recall:plus;rank:onnx;rerank:mmr": {
+      "CLICK": 1000,
+      "IMPRESSION": 4000,
+      "users": 200
+    },
+    "recall:plus;rank:v1;rerank:mmr": {
+      "CLICK": 800,
+      "IMPRESSION": 4000,
+      "users": 200
+    }
+  },
+  "rows": {
+    "ad": 768,
+    "ad_audience_seed": 1024,
+    "ad_contract": 64,
+    "ad_conversion_fact": 480,
+    "ad_creative": 3072,
+    "ad_embedding": 768,
+    "ad_event": 7920,
+    "advertiser": 64,
+    "app_user": 1024,
+    "bidword": 2304,
+    "item": 1024,
+    "item_embedding": 1000,
+    "search_alias": 5205,
+    "user_behavior": 36222,
+    "user_embedding": 783
+  },
+  "scope": "synthetic_parallel_v1",
+  "sha256": {
+    "ad.csv": "f68ea2a7420e5db18645240c7577fe963ded6f8341adca1d67a1dee6a07a92dc",
+    "ad_audience_seed.csv": "699904e8405d8b0da4d11c52df72b4c87b419d700d69db6d4dde7e2610d51a24",
+    "ad_contract.csv": "0ca2ee469e37f60afee56b79a17730a5b98709fcb18db472d6fda69d2f79f319",
+    "ad_conversion_fact.csv": "6c686df99b507241e7863393ebf61d9c8be3da6ec29b8dc4253245a9716c99cc",
+    "ad_creative.csv": "9e2ce9269d45044386da230cc91916e114fa190ef9ba58308c00bcfa9ab879a6",
+    "ad_embedding.csv": "00a6274ff5f12f631b15b9045aa5fc649cebb859cd76a13df77ad5f1375a8bfd",
+    "ad_event.csv": "aa53e5dbdde8e6fc7805ce6a871d233d901b4481e4244c65dabbe156ef5ee4fc",
+    "advertiser.csv": "4413a970324c6ffb5cc5e4534b89ca09307d3218419f2be352a7bbb209c8ebba",
+    "app_user.csv": "8aa9cb062a1610d25c61e09e44594d485b693977231d87365c49230c6b2d1524",
+    "bidword.csv": "651b9f23ef3a56eeda51ea9b345e230aeef4e12b21bf9b166c626b521b45c4fe",
+    "item.csv": "fabe8d8e084ac4481b29ef074932f2598511b05951b97de590fd93af6c669525",
+    "item_embedding.csv": "38fb03b7ced49193182b47669c575cf5564e1e42b34f44d7c08041c6df360a31",
+    "requests.json": "0b3b6c7d54f7f16f1fbcd6a037983226d7babbe0b83bc1ff2afde7210a80b93c",
+    "search_alias.csv": "f10e2d4a0c8aa0432bd09c2703f09035e0e49c4e2ce616722889baa332a1010d",
+    "search_families.csv": "97d51c21ef93f304f6e37476d69cb22502cbe47ee535c8eedc08e22e5f43dbf3",
+    "user_behavior.csv": "435e97acc4a63a10b1f4e6115a5c5f34ff8c6b2133246c74b391080215dd72db",
+    "user_embedding.csv": "37c279595b6f9e96a1fdaa4d53bebbc8e63a6a64eb7a1c79a30d9c764fc8a8f5"
+  },
+  "total_pg_rows": 61722,
+  "users": {
+    "edge": 8,
+    "empty": 64,
+    "experiment": 800,
+    "heavy": 32,
+    "impressions-only": 32,
+    "interests-only": 64,
+    "stale": 24
+  }
+}

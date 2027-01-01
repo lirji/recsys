@@ -1,0 +1,123 @@
+{
+  "cases": [
+    {
+      "body": {
+        "action": "CLICK",
+        "exposureId": "px-repeat-1",
+        "itemId": 73000012,
+        "scene": "parallel-repeat",
+        "userId": 72001022,
+        "value": 1
+      },
+      "case": "retry",
+      "expected": "有效曝光归因，首次写入，重放不得再新增 CLICK",
+      "repeat": 2
+    },
+    {
+      "body": {
+        "action": "CLICK",
+        "exposureId": "px-repeat-2",
+        "itemId": 73000012,
+        "scene": "parallel-repeat",
+        "userId": 72001022,
+        "value": 1
+      },
+      "case": "existing",
+      "expected": "已有 CLICK，不得重复新增",
+      "repeat": 1
+    },
+    {
+      "body": {
+        "action": "CLICK",
+        "exposureId": "px-repeat-1",
+        "itemId": 73000012,
+        "scene": "parallel-repeat",
+        "userId": 72000001,
+        "value": 1
+      },
+      "case": "wrong-owner",
+      "expected": "不得把点击归因到其他用户的曝光",
+      "repeat": 1
+    },
+    {
+      "body": {
+        "action": "CLICK",
+        "exposureId": "px-repeat-1",
+        "itemId": 73000013,
+        "scene": "parallel-repeat",
+        "userId": 72001022,
+        "value": 1
+      },
+      "case": "wrong-item",
+      "expected": "不得把点击归因到其他物品的曝光",
+      "repeat": 1
+    },
+    {
+      "body": {
+        "action": "CLICK",
+        "bucket": "fake",
+        "exposureId": "px-repeat-1",
+        "itemId": 73000012,
+        "scene": "parallel-repeat",
+        "userId": 72001022,
+        "value": 1
+      },
+      "case": "bucket",
+      "expected": "不得使用客户端伪造的桶",
+      "repeat": 1
+    },
+    {
+      "body": {
+        "action": "CLICK",
+        "exposureId": "px-repeat-1",
+        "itemId": 73000012,
+        "scene": "parallel-repeat",
+        "userId": 0,
+        "value": 1
+      },
+      "case": "bad-user",
+      "expected": "请求校验不通过",
+      "repeat": 1
+    },
+    {
+      "body": {
+        "action": "CLICK",
+        "exposureId": "px-repeat-1",
+        "itemId": -1,
+        "scene": "parallel-repeat",
+        "userId": 72001022,
+        "value": 1
+      },
+      "case": "bad-item",
+      "expected": "请求校验不通过",
+      "repeat": 1
+    },
+    {
+      "body": {
+        "action": null,
+        "exposureId": "px-repeat-1",
+        "itemId": 73000012,
+        "scene": "parallel-repeat",
+        "userId": 72001022,
+        "value": 1
+      },
+      "case": "no-action",
+      "expected": "请求校验不通过",
+      "repeat": 1
+    },
+    {
+      "body": {
+        "action": "CLICK",
+        "exposureId": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "itemId": 73000012,
+        "scene": "parallel-repeat",
+        "userId": 72001022,
+        "value": 1
+      },
+      "case": "id-too-long",
+      "expected": "请求校验不通过",
+      "repeat": 1
+    }
+  ],
+  "endpoint": "POST /api/behavior"
+}
