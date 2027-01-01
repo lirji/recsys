@@ -205,3 +205,11 @@ def verify_case(spec, rows):
         return 'PASS','FINANCE_RECONCILED'
     except (ValueError,KeyError,IndexError,TypeError,AttributeError,ArithmeticError):
         return 'FAIL','FINANCE_MISMATCH'
+
+
+def recovery_entry(stage,fields):
+    """13 扩展按原充值号区分已收未确认和已核账，禁止缺渠道依据时补写。"""
+    row={k:fields[k] for k in ('command','state','amount','channel','journal')}
+    require(row['command'] and type(row['amount']) is int and row['amount']>0 and row['channel'] is True)
+    require(row['state']==('UNKNOWN' if stage=='seed' else 'POSTED') and row['journal'] is (stage!='seed'))
+    return dict(key='45/'+row['command'],fields=row)

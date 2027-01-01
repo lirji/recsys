@@ -53,3 +53,22 @@ class TradeTests(unittest.TestCase):
         for rows in ([added],[policy,dict(added,charge='CPA')],[policy,dict(added,issuing=False)]):
             with self.assertRaises(ValueError):
                 trade.verify_placements(feed,'CPM',[policy],rows)
+
+    def test_extended_inventory_separates_trial_and_channel(self):
+        from unittest.mock import patch
+        ctx=dict(domain='billing',phase='extended',shards=[{}])
+        fields=dict(trial='v1',treatment=False,validation=True,score=22000,result=False,
+                    command='c1',state='POSTED',amount=7000000,channel=True,journal=True)
+        base=dict(key='primary',fields=dict(amount=1000))
+        for stage,name in [('seed','expected'),('delta','expected'),('read','restored')]:
+            record=dict(fields)
+            if stage=='seed':
+                record.update(state='UNKNOWN',journal=False)
+            payload={name:[base,dict(key='trial-finance',fields=record)]}
+            with patch.object(trade,'recovery_host',return_value=payload):
+                actual=trade.recovery_step(stage,ctx)[name]
+                self.assertEqual(['primary','23/v1','45/c1'],[row['key'] for row in actual])
+                self.assertEqual(record,actual[1]['fields']|actual[2]['fields'])
+        with patch.object(trade,'recovery_host',return_value=dict(restored=[base])):
+            with self.assertRaises(ValueError):
+                trade.recovery_step('read',ctx)

@@ -212,3 +212,11 @@ def verify_case(spec,rows):
         return 'PASS','ISOLATED_TRIAL_VERIFIED'
     except (ValueError,IndexError,KeyError,TypeError,AttributeError,ArithmeticError):
         return 'FAIL','ISOLATED_TRIAL_DIFFERENCE'
+
+
+def recovery_entry(fields):
+    """13 扩展按试验号保存首分、分组和独立结果，保留原始布尔值。"""
+    row={k:fields[k] for k in ('trial','score','treatment','validation','result')}
+    require(row['trial'] and type(row['score']) is int and abs(row['score'])<=1000000
+            and all(type(row[k]) is bool for k in ('treatment','validation','result')))
+    return dict(key='23/'+row['trial'],fields=row)

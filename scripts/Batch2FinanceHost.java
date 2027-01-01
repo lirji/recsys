@@ -333,16 +333,19 @@ public final class Batch2FinanceHost {
 
         public Map<String,Object> expected() {
             return Map.of("trial",trial,"score",22000,"treatment",treatment,"validation",validation,"result",false,
-                "command",command.toString(),"state","POSTED","amount",7000000);
+                "command",command.toString(),"state","POSTED","amount",7000000,"channel",true,"journal",true);
         }
 
         public Map<String,Object> read(PilotFixture f) {
             return f.jdbc.queryForMap("""
-                SELECT p.trial,p.score_ppm AS score,p.treatment,p.validation,y.result,c.command_id AS command,c.state,c.amount
+                SELECT p.trial,p.score_ppm AS score,p.treatment,p.validation,y.result,c.command_id AS command,c.state,c.amount,
+                       (r.success AND r.amount=c.amount AND r.condition_sha=c.condition_sha) AS channel,
+                       CASE WHEN j.entry_id IS NULL THEN false WHEN j.amount=c.amount AND j.proof=r.proof THEN true END AS journal
                 FROM ad_trial_v1.participant p JOIN ad_trial_v1.outcome y USING(scope,trial,subject)
                 JOIN ad_trial_v1.opportunity o USING(scope,trial,subject)
                 JOIN finance_v1.command c USING(scope)
-                JOIN isolated_channel_v1.result r ON r.command_id=c.command_id AND r.scope=c.scope
+                JOIN isolated_channel_v1.result r ON r.command_id=c.command_id AND r.scope=c.scope AND r.advertiser_id=c.advertiser_id
+                LEFT JOIN finance_v1.journal j ON j.entry_id=c.command_id AND j.scope=c.scope AND j.advertiser_id=c.advertiser_id
                 WHERE p.scope=? AND p.trial=? AND p.subject=? AND o.operation_id=? AND y.observation_id=? AND c.command_id=?
                 """,f.scope,trial,subject,candidate.id().toString(),outcome.id().toString(),command.toString());
         }
