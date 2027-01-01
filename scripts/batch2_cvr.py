@@ -156,6 +156,17 @@ def check_samples(folder, snapshot, samples, counts, snapshot_pin):
     return expected
 
 
+def match_events(events, proofs):
+    """分区位点按采集顺序连续，快照按事件时间和 ID 排序。二者用业务号一一关联。"""
+    ordered = sorted(events, key=lambda row: (row['at'], row['id']))
+    by_id = {row['id']: row for row in proofs}
+    require(events == ordered and len(by_id) == len(proofs) == len(events)
+            and set(by_id) == {row['id'] for row in events}
+            and [row['offset'] for row in proofs] == list(range(900, 900+len(events))),
+            '业务号、快照排序或分区位点不符')
+    return ((event, by_id[event['id']]) for event in events)
+
+
 def check_origin(root, name, source, source_id, pages):
     folder = root/name
     frozen = folder/'frozen'
@@ -182,10 +193,10 @@ def check_origin(root, name, source, source_id, pages):
     snapshot_pin = pin(frozen/'snapshot.json')
     require(read(frozen/'receipt.json') == dict(events=n, slices=proof['slices'], shardChecks=checks,
             proofSha256=pin(folder/'proof.json'), snapshotSha256=snapshot_pin), '回执不符')
-    for offset, (event, evidence) in enumerate(zip(snapshot['events'], proof['events']), 900):
+    for event, evidence in match_events(snapshot['events'], proof['events']):
         values = [event[k] for k in ('id','kind','requestId','userId','adId','at')]
         require(evidence == dict(id=event['id'], rowSha256=sha(json.dumps(values,separators=(',',':')).encode()),
-                visibleAt=event['visibleAt'], feature=event['feature'], partition=2, offset=offset), '逐行指纹或分区不连续')
+                visibleAt=event['visibleAt'], feature=event['feature'], partition=2, offset=evidence['offset']), '逐行指纹或分区不连续')
         if clean:
             i = event['id']//2
             expected = instant(w['start' if i<=8000 else 'split']) + timedelta(seconds=(i if i<=8000 else i-8000)*60)

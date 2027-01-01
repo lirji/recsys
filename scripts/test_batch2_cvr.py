@@ -88,3 +88,13 @@ class CvrTest(unittest.TestCase):
             (root/'copy').symlink_to(target)
             with self.assertRaises(ValueError):
                 c.evidence(root)
+
+    def test_proof_offsets_are_independent_of_event_clock(self):
+        events = [dict(id=7,at='01'),dict(id=6,at='02')]
+        proof = [dict(id=6,offset=900),dict(id=7,offset=901)]
+        self.assertEqual([(e['id'],p['offset']) for e,p in c.match_events(events,proof)],[(7,901),(6,900)])
+        for bad in (proof[::-1], [proof[0],dict(id=7,offset=902)], [proof[0],dict(id=6,offset=901)]):
+            with self.assertRaises(ValueError):
+                list(c.match_events(events,bad))
+        with self.assertRaises(ValueError):
+            list(c.match_events(events[::-1],proof))
