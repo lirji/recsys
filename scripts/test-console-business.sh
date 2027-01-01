@@ -24,7 +24,7 @@ print(suite.find('.//property[@name="java.class.path"]').get('value'))
 PY
 )
 javac -parameters -proc:none -cp "$E:$classpath" -d "$E" "$U"/persistence/mapper/UserProfileMapper.java "$U"/UserProfileService.java \
- "$R"/user/{InProcessUserGateway,UserGateway}.java "$R"/{UserInterestController,InterestCommands,ConsoleUserPermissionsController,DebugPreviewController,DiagnosticRequest}.java \
+ "$R"/user/{InProcessUserGateway,UserGateway}.java "$R"/{UserInterestController,InterestCommands,ConsoleUserPermissionsController,DebugPreviewController,DiagnosticRequest,OperationSample,OperationsController}.java \
  scripts/console-business/Lab.java
 java -Dapi.version=1.40 -cp "$E:$classpath" com.recsys.console.business.Lab "$E/port" >"$E/service.log" 2>&1 &
 lab=$!
@@ -34,7 +34,7 @@ for _ in {1..180}; do
   sleep 1
 done
 export RECSYS_GATEWAY="http://127.0.0.1:$(cat "$E/port")"
-export VITE_CONSOLE_FEATURES=business,business-writes,business-preview VITE_AUTH_MODE=legacy
+export VITE_CONSOLE_FEATURES=business,business-writes,business-preview,operations,operation-writes VITE_AUTH_MODE=legacy
 export UI_PORT
 UI_PORT=$(python3 -c "import socket; s=socket.socket(); s.bind(('127.0.0.1',0)); print(s.getsockname()[1])")
 cd console
@@ -46,5 +46,7 @@ for _ in {1..60}; do
   sleep 1
 done
 kill -0 "$vite"
+node ../scripts/console-business/operations.cjs
+node ../scripts/console-business/operation-contract.cjs
 node ../scripts/console-business/flow.cjs
 node ../scripts/console-business/writes.cjs
