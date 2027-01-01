@@ -349,13 +349,147 @@ def save(root,batch):
 
 
 
+def capture_personal(lab, data):
+    """仅供 15 可见点击场景调用，关闭浏览器流量后再用同一隔离实例的数据库时钟封窗。"""
+    import time
+
+    def query(sql, statement):
+        raw = sql('SELECT row_to_json(t) FROM (' + statement + ') t')
+        return [json.loads(line) for line in raw.splitlines()]
+
+    deliveries = query(lab.sql, """
+        SELECT d.operation_id,d.delivery_id,d.scope,d.scene,d.experiment_version,d.user_id,d.bucket,
+               d.requested,d.served,d.reason,d.artifact,d.state,d.slots,d.issued_ms,d.expires_ms,
+               floor(extract(epoch from d.created_at)*1000)::bigint AS created,
+               d.policy_version,p.traffic,p.approval,p.active,p.revoked,p.ratio,p.duration_ms,
+               s.exposure_id,s.item_id,s.position,s.receipt_ref
+        FROM personal_delivery_v1.delivery d
+        JOIN personal_delivery_v1.policy p ON (p.scope,p.source,p.version)=(d.scope,d.source,d.policy_version)
+        LEFT JOIN personal_delivery_v1.delivery_snapshot s ON (s.scope,s.delivery_id)=(d.scope,d.delivery_id)
+        ORDER BY d.created_at,s.position""")
+    receipts = data['fact']['receipt']
+    if not deliveries or not receipts or any(not d['issued_ms'] or not d['artifact'] for d in deliveries):
+        return dict(blocked='ISOLATED_EXECUTION_REQUIRED')
+    if any(d['approval']!='ISOLATED' or d['traffic']!='ISOLATED' or not d['active'] or d['revoked']
+           for d in deliveries):
+        return dict(blocked='ISOLATED_APPROVAL_REQUIRED')
+    end = max(max(d['issued_ms'] for d in deliveries), max(r['accepted_ms'] for r in receipts)) + 1
+    horizon = register()['horizon']
+    deadline = time.monotonic()+20
+    while True:
+        state, = query(lab.behavior, """
+            SELECT floor(extract(epoch from clock_timestamp())*1000)::bigint AS watermark,
+                (SELECT count(*) FROM personal_receipt_v1.fact) AS facts,
+                (SELECT count(*) FROM personal_receipt_v1.fact WHERE accepted_ms IS NULL) AS waiting,
+                (SELECT count(*) FROM personal_receipt_v1.outbox WHERE state<>'PUBLISHED') AS pending,
+                (SELECT count(*) FROM behavior_event_outbox WHERE status<>'PUBLISHED') AS unsent""")
+        # 单次数据库快照读取成员、锚点与实际区间，避免查询之间刚好追加心跳。
+        snapshot, = query(lab.sql, """
+            SELECT (SELECT json_agg(t) FROM (SELECT version,from_ms,to_ms FROM experiment_effective_v1
+                        WHERE scope='local48') t) AS windows,
+                   (SELECT json_agg(t) FROM (SELECT members,from_ms,to_ms,max_gap_ms FROM experiment_membership
+                        WHERE scope='local48') t) AS members,
+                   (SELECT json_agg(t) FROM (SELECT instance,boot,version,at_ms FROM experiment_applied
+                        WHERE scope='local48' ORDER BY at_ms) t) AS anchors""")
+        windows = snapshot['windows'] or []
+        if state['watermark'] >= end+horizon and any(w['to_ms']>=end for w in windows):
+            break
+        if time.monotonic() >= deadline:
+            return dict(blocked='ISOLATED_MATURITY_REQUIRED')
+        time.sleep(.25)
+    actual = query(lab.behavior, """
+        SELECT exposure_id,operation_id,delivery_id,user_id,item_id,experiment_version,bucket,requested,served,
+               reason,artifact,receipt_ref,traffic,scope,scene,position,policy_version,issued_ms,expires_ms
+        FROM personal_receipt_v1.exposure""")
+    return dict(run=lab.run_id,target=data['target'],version=data['version'],members=snapshot['members'],anchors=snapshot['anchors'],
+                windows=windows,clock=state,horizon=horizon,delivery=deliveries,receipt=receipts,exposure=actual,
+                pages=browser_pages(data))
+
+
+def browser_pages(data):
+    return [dict(operation_id=p['operationId'],delivery_id=p['deliveryId'],
+                 exposures=[i['exposureId'] for i in p['items']]) for p in (data['ui']['view'],data['later'])]
+
+
+def personal_trial(proof, run):
+    """只有一个真实只读版本，两次翻页合为一次旁路核对，绝不标成 A/A 和 A/B。"""
+    from batch2_versions import overlap
+    require(proof['run']==run and proof['target'] and proof['version'], '跨批或缺少实际版本')
+    membership, = proof['members']
+    members = membership['members']
+    require(members==['a'] and membership['max_gap_ms']==15000, '本人接流成员不符')
+    windows = overlap(proof['anchors'],membership['from_ms'],membership['to_ms'],members,15000)
+    require(len({row['boot'] for row in proof['anchors']})==1 and all(row['instance']=='a' and row['version']==proof['version']
+            for row in proof['anchors']), '接流启动号、成员或版本变化')
+    require(windows==sorted(proof['windows'],key=lambda w:w['from_ms']), '接流时间线漂移')
+    requests, owners = {}, {}
+    fields = ('operation_id','delivery_id','scope','scene','user_id','experiment_version','bucket',
+              'requested','served','reason','artifact','issued_ms','expires_ms','policy_version','traffic')
+    for row in proof['delivery']:
+        require(row['approval']==row['traffic']=='ISOLATED' and row['active'] is True and row['revoked'] is False
+                and row['scope']=='local48' and row['scene']=='FEED' and row['policy_version']=='natural-text-v1'
+                and row['ratio']==5000 and row['duration_ms']==1000 and row['state']=='COMPLETE'
+                and row['experiment_version']==proof['version'] and row['artifact'] and row['bucket']
+                and row['requested'] and row['served'] and row['reason']
+                and row['created']<=row['issued_ms']<row['expires_ms'], '签发授权、版本或执行证据缺失')
+        op, ref = row['operation_id'], row['exposure_id']
+        req = requests.setdefault(op,dict(id=op,at=row['created'],member=members[0],version=row['experiment_version'],
+                                 user=row['user_id'],arm=row['bucket'],success=True,exposures=[]))
+        require(ref and ref not in owners and row['position']==len(req['exposures'])+1,'曝光重复或错位')
+        if req['exposures']:
+            first=owners[req['exposures'][0]]
+            require(all(first[k]==row[k] for k in (*fields,'slots','created')), '单次请求被拆分')
+        req['exposures'].append(ref)
+        owners[ref]=row
+    pages=proof['pages']
+    require(len(requests)==len(pages)==len({p['delivery_id'] for p in pages})==2
+            and set(requests)=={p['operation_id'] for p in pages}, '缺失真实请求')
+    for p in pages:
+        refs=requests[p['operation_id']]['exposures']
+        require(refs==p['exposures'] and owners[refs[0]]['delivery_id']==p['delivery_id']
+                and len(refs)==owners[refs[0]]['slots'], '浏览器与签发不一致')
+    visible, actions = [], []
+    exposure, = proof['exposure']
+    owner=owners[exposure['exposure_id']]
+    require(owner['exposure_id']==pages[0]['exposures'][0]
+            and all(exposure[k]==owner[k] for k in (*fields,'item_id','position','receipt_ref')), '行为侧资格错配')
+    require(sorted(c['kind'] for c in proof['receipt'])==['CLICK','VISIBLE'], '缺失点击或可见')
+    for row in proof['receipt']:
+        require(row['accepted_ms']>=row['observed_ms'] and row['event_id'] and not row['rejection']
+                and all(row[k]==owner[k] for k in ('operation_id','delivery_id','exposure_id','item_id','user_id',
+                        'scope','scene','experiment_version','position','bucket','traffic','receipt_ref')), '回执归属不符')
+        common=dict(user=row['user_id'],arm=row['bucket'],item=row['item_id'],traffic=row['traffic'],at=row['observed_ms'])
+        if row['kind']=='VISIBLE':
+            require(row['visible_state']=='PUBLISHED' and row['visible'] and row['focused']
+                    and row['ratio']>=owner['ratio'] and row['duration_ms']>=owner['duration_ms'], '不合格可见')
+            visible.append(dict(scope=owner['scope'],scene=owner['scene'],issued=owner['issued_ms'],
+                expires=owner['expires_ms'],qualified=True,fact=dict(common,id=row['exposure_id'],version=proof['version'],
+                accepted=True,requested=owner['requested'],served=owner['served'],artifact=owner['artifact'])))
+        else:
+            require(row['status']=='PUBLISHED' and row['action']=='CLICK' and row['behavior_id'], '未完成点击')
+            actions.append(dict(version=proof['version'],action='CLICK',fact=dict(common,
+                id=row['event_id'],exposure=row['exposure_id'],verified=True)))
+    start=min(r['at'] for r in requests.values())
+    end=max(max(d['issued_ms'] for d in owners.values()),max(c['accepted_ms'] for c in proof['receipt']))+1
+    window, = [w for w in windows if w['version']==proof['version'] and w['from_ms']<=start<end<=w['to_ms']]
+    clock=proof['clock']
+    require(clock['facts']==len(proof['receipt']) and clock['waiting']==clock['pending']==clock['unsent']==0
+            and proof['horizon']==register()['horizon'] and clock['watermark']>=end+proof['horizon'], '缺口或未成熟')
+    plan=dict(source='ISOLATED',scope=owner['scope'],scene=owner['scene'],version=proof['version'],start=start,end=end,
+              horizon=proof['horizon'],watermark=clock['watermark'],holesClosed=True)
+    execution=dict(requests=list(requests.values()),members=members,expectedRequests=len(pages),
+                   effectiveFrom=window['from_ms'],effectiveTo=window['to_ms'])
+    return dict(trial=dict(run=run,source='ISOLATED',personal=execution),
+                personal=dict(plan=plan,visible=visible,actions=actions))
+
+
 def isolated_lineage(source, run_id):
     """独立核对本人来源，不得改写成沙箱。早到点击仍属已接收行为，单列为未归因。"""
     ledger=source['trial']
     require(ledger['run']==run_id and ledger['source']=='ISOLATED','跨批次或错误来源')
     result={}
     used=set()
-    for key in ('aa','ab'):
+    for key in (('personal',) if 'personal' in ledger else ('aa','ab')):
         observation=source[key]
         plan=observation['plan']
         execution=ledger[key]
@@ -399,20 +533,77 @@ def isolated_lineage(source, run_id):
     return dict(source='ISOLATED',conclusion='WITHHELD',run=run_id,stages=result)
 
 
+def approved_source(resources):
+    """只接受启动时冻结的单个 15 封存号及摘要，禁止扫描目录拼接多批。"""
+    from uuid import UUID
+    import re
+    pin=resources.get('personalSource')
+    if not pin:
+        return None
+    require(set(pin)=={'runId','summary'} and str(UUID(pin['runId']))==pin['runId']
+            and pin['runId']!=resources['runId'] and re.fullmatch('[0-9a-f]{64}',pin['summary']),
+            '来源封存号错误')
+    return pin
+
+
+def archived_proof(source, pin):
+    def digest_text(text):
+        return hashlib.sha256(text.encode()).hexdigest()
+    summary=json.loads(source['summary'])
+    result=json.loads(source['result'])
+    run=pin['runId']
+    key='15/visible-click'
+    require(source['closed']==pin and digest_text(source['summary'])==pin['summary']
+            and summary['runId']==result['runId']==run and summary['revision']==result['revision']
+            and summary['scenarios'][key]==result['status']=='PASS' and result['exitCode']==0
+            and result['item']=='15' and result['case']=='visible-click' and result['attempt']==1
+            and digest_text(source['result'])==summary['attempts'][key]['sha256']
+            and digest_text(source['events'])==result['eventsSha256'], '封存链或本人场景不符')
+    events=[json.loads(line) for line in source['events'].splitlines()]
+    require([e['stage'] for e in events]==['begin','ready','observed','closed']
+            and events[-1]['data']=={'pending':[]},'未关闭本人场景')
+    bound={k:result[k] for k in ('attempt','runId','scope','revision','item','case','inputSha256','resourceSha256')}
+    require(all(e['binding']==bound and e['seq']==n for n,e in enumerate(events,1)), '本人事件跨批')
+    ready=events[1]['data']
+    flow=events[2]['data']
+    proof=flow.get('lineage')
+    if not proof or proof.get('blocked'):
+        return proof
+    require(proof['target']==flow['target']==ready['target'] and proof['version']==flow['version']==ready['version']
+            and proof['receipt']==flow['fact']['receipt'] and proof['run']==run
+            and proof['pages']==browser_pages(flow),'旁路来源漂移')
+    return proof
+
+
+def personal_input(root, pin):
+    folder=root.parents[3]/pin['runId']
+    def read(path):
+        require(path==path.resolve() and path.is_file() and path.stat().st_size<=1_500_000,'输入越界')
+        return path.read_bytes().decode()
+    prior=folder/'15'/'visible-click'/'1'
+    return dict(closed=json.loads(read(folder/'closed.json')),summary=read(folder/'summary.json'),
+                result=read(prior/'result.json'),events=read(prior/'events.jsonl'))
+
+
 def run_case(key,root,resources,emit):
     spec=SCENARIOS[key]
     mode=key.split('/')[1]
     if not resources.get('m2') and mode in ('independent','guard'):
         emit('blocked',dict(reason='MAVEN_CACHE_REQUIRED'))
         return
+    pin=approved_source(resources)
     if mode=='seal':
-        sidecar=Path(resources['data'])/'isolated'/resources['runId']
-        if not all((sidecar/(n+'.json')).is_file() for n in ('trial','aa','ab')):
-            emit('blocked',dict(reason='ISOLATED_LEDGER_REQUIRED'))
+        archive=personal_input(root,pin) if pin else None
+        proof=archived_proof(archive,pin) if archive else None
+        if not proof or proof.get('blocked'):
+            reason=(proof or {}).get('blocked','ISOLATED_LEDGER_REQUIRED')
+            require(reason in {'ISOLATED_LEDGER_REQUIRED','ISOLATED_APPROVAL_REQUIRED','ISOLATED_EXECUTION_REQUIRED',
+                               'ISOLATED_MATURITY_REQUIRED'}, '来源阻断码异常')
+            emit('blocked',dict(reason=reason))
             return
     design=register()
     target=sha(design)
-    emit('ready',dict(target=target,design=design))
+    emit('ready',dict(target=target,design=design,personalSource=pin))
     if mode=='register':
         with (root/'design.json').open('xb') as stream:
             stream.write(encode(design))
@@ -422,12 +613,13 @@ def run_case(key,root,resources,emit):
     require(registered.read_bytes()==encode(design), '预登记漂移')
     batch=trial(design,resources['runId'])
     if mode=='seal':
-        source={n:json.loads((sidecar/(n+'.json')).read_bytes()) for n in ('trial','aa','ab')}
-        lineage=isolated_lineage(source,resources['runId'])
+        source=personal_trial(proof,pin['runId'])
+        save(root/'isolated',source)
+        lineage=isolated_lineage(source,pin['runId'])
         with (root/'lineage-diff.json').open('x') as stream:
             json.dump(lineage,stream)
         save(root/'trial',batch)
-        emit('observed',dict(target=target,batch=batch,lineage=lineage,isolated=source))
+        emit('observed',dict(target=target,batch=batch,lineage=lineage,isolated=archive))
         return
     sealed=root.parents[1]/'seal'/'1'/'trial'
     require(all((sealed/(k+'.json')).read_bytes()==encode(v) for k,v in batch.items()), '封存输入漂移')
@@ -465,7 +657,10 @@ def verify_case(spec,rows):
             batch=data['batch']
             require(batch==trial(design,rows[0]['binding']['runId']), '未按封存真值执行')
             if name=='seal':
-                require(data['lineage']==isolated_lineage(data['isolated'],rows[0]['binding']['runId']),
+                pin=approved_source(dict(runId=rows[0]['binding']['runId'],personalSource=rows[0]['data']['personalSource']))
+                run=pin['runId']
+                proof=archived_proof(data['isolated'],pin)
+                require(data['lineage']==isolated_lineage(personal_trial(proof,run),run),
                         '旁路读数越界')
             if name=='guard':
                 require(rows[1]['data']['guards']==GUARDS and rows[-2]['data']['trial']==sha(batch['trial']), '恢复漂移')
