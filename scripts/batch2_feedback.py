@@ -104,8 +104,9 @@ def validate(mode, evidence):
                 and 1<=after['ACalls']<=2 and 1<=after['BCalls']<=2,'缺最终复核后迟写证据')
         ids+=after['A']+after['B']
         require(all(ids) and len(set(ids))==432,'复核前后曝光串用')
-        require(evidence['revisions']==[dict(generation=g,refs=m,facts=m)
-                for g,m in ((0,0),(1,1),(1,2),(1,1),(2,0))],'回滚、双击或反向删除升代错误')
+        expected=[dict(generation=0,refs=0,facts=0,outbox=0,rejected=1)]
+        expected.extend(dict(generation=g,refs=m,facts=m,outbox=1) for g,m in ((1,1),(1,2),(1,1),(2,0)))
+        require(evidence['revisions']==expected,'发件故障未命中、回滚、双击或反向删除升代错误')
         return dict(exposures=len(ids),applied=4)
     require(set(evidence)=={'db','replica'},'缺少来源')
     issued=set()
