@@ -28,10 +28,12 @@ it('真实 Snowflake 经响应、编辑和删除 URL 全程保真，原数值字
   vi.mocked(http.delete).mockResolvedValue({ data: { ok: true } });
   const [row] = await listCreatives('1');
   expect(row.creativeId).toBe(exact);
-  await updateCreative(row.creativeId, { title: '更新' });
-  await deleteCreative(row.creativeId);
-  expect(http.put).toHaveBeenCalledWith(`/api/advertiser/creative/${exact}`, { title: '更新' });
-  expect(http.delete).toHaveBeenCalledWith(`/api/advertiser/creative/${exact}`);
+  await expect(updateCreative(row.creativeId, { title: '更新' })).rejects.toMatchObject({
+    code: 'CATALOG_NOT_READY',
+  });
+  await expect(deleteCreative(row.creativeId)).rejects.toMatchObject({ code: 'CATALOG_NOT_READY' });
+  expect(http.put).not.toHaveBeenCalled();
+  expect(http.delete).not.toHaveBeenCalled();
 });
 
 it('详情路由与清除定向的请求使用原字符串，并兼容旧安全整数', async () => {
@@ -48,12 +50,10 @@ it('详情路由与清除定向的请求使用原字符串，并兼容旧安全�
   vi.mocked(http.get).mockResolvedValue({ data: row });
   vi.mocked(http.put).mockResolvedValue({ data: row });
   expect((await getAd(exact)).advertiserId).toBe('1');
-  await updateAd(exact, { title: '变更', audienceId: '0' });
-  expect(http.get).toHaveBeenCalledWith(`/api/advertiser/ad/${exact}`);
-  expect(http.put).toHaveBeenCalledWith(`/api/advertiser/ad/${exact}`, {
-    title: '变更',
-    audienceId: '0',
+  await expect(updateAd(exact, { title: '变更', audienceId: '0' })).rejects.toMatchObject({
+    code: 'CATALOG_NOT_READY',
   });
+  expect(http.put).not.toHaveBeenCalled();
   expect(
     normalizeAdvertiser({
       advertiserId: 1,

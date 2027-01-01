@@ -165,7 +165,7 @@ test.describe('普通用户不参与', () => {
       route.fulfill({ json: { userId: 1, scene: 'feed', items: [] } }),
     );
     await page.goto('/recommend');
-    await expect(page.getByText(/调试信息/).first()).toBeVisible();
+    await expect(page.getByText('没有访问权限')).toBeVisible();
     await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
     await page.goto('/observability?tab=experience');
     await expect(page.getByText('没有访问权限')).toBeVisible();

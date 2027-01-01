@@ -66,6 +66,18 @@ class GatewayProtocolCompatibilityTest {
     }
 
     @Test
+    void ordinaryAccountCannotSelectOtherUsersOrWriteManagementEvents() {
+        var web=secureClient();
+        for(var path:List.of("/api/recommend?userId=7&explain=true","/api/search?userId=7","/api/feed",
+                "/api/query/parse","/api/search-ads","/api/console/user/7","/api/console/report/file",
+                "/api/advertiser/7/report","/api/experiment/commands")) {
+            web.get().uri(path).headers(h->h.setBearerAuth("user")).exchange().expectStatus().isForbidden();
+        }
+        for(var path:List.of("/api/user/7/interests","/api/behavior","/api/behavior/batch","/api/ad/click"))
+            web.post().uri(path).headers(h->h.setBearerAuth("user")).exchange().expectStatus().isForbidden();
+    }
+
+    @Test
     void insufficientRoleRetainsForbiddenAndScopeChallenge() {
         secureClient().get().uri("/api/sandbox/action").headers(h -> h.setBearerAuth("user"))
                 .exchange().expectStatus().isForbidden()

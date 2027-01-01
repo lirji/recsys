@@ -86,6 +86,7 @@ test('预算未知不显示零进度，详情保留待确认', async ({ page }, 
 
 test('报价页面和重放不把排序分价差展示成实收', async ({ page }, testInfo) => {
   await page.goto('/search-ads');
+  await page.getByText('检索广告').click();
   await expect(page.getByRole('table')).toContainText('排序分 / 计价单价');
   await expect(page.getByRole('table')).toContainText('元/点击');
   await expect(page.getByRole('table')).toContainText('元/曝光');

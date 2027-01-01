@@ -47,7 +47,7 @@ public final class CatalogProtocolFilter implements GlobalFilter, Ordered {
         String path = request.getPath().pathWithinApplication().value();
         boolean marked = headers.containsKey(COMMAND) || headers.containsKey(OWNER);
         boolean write = WRITES.matcher(request.getMethod().name() + " " + path).matches();
-        if (!marked && (!strict || !write)) return chain.filter(exchange);
+        if (!marked && !write) return chain.filter(exchange);
         if (!write || !single(headers, COMMAND) || !UUID.matcher(headers.getFirst(COMMAND)).matches()
                 || (ROOT.equals(path) ? headers.containsKey(OWNER) : !validOwner(headers))) {
             return errors.writeError(exchange, ErrorCode.BAD_REQUEST);

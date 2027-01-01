@@ -91,3 +91,21 @@ definition registry {
     relation grant_retire: user
     permission retire = grant_retire
 }
+
+// 控制台 A 阶段的管理对象，不能共用本人身份的 user 关系。
+definition console_user {
+    relation grant_view: user
+    relation grant_diagnose: user
+    relation grant_override: user
+    relation grant_deliver: user
+    relation grant_auction: user
+    relation grant_edit_interests: user
+    relation grant_report: user
+    permission view = grant_view
+    permission diagnose = grant_diagnose
+    permission override = grant_override
+    permission deliver = grant_deliver
+    permission auction = grant_auction
+    permission edit_interests = grant_edit_interests
+    permission report = grant_report
+}

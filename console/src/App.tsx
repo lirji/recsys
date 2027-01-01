@@ -1,3 +1,5 @@
+import { GlobalUserProvider } from './hooks/GlobalUserProvider';
+import { loginOrigin } from './auth/portalLaunch';
 import { useAuth } from './hooks/useAuth';
 import { visitExperience } from './api/experience';
 import { observeAsAdmin } from './api/observations';
@@ -24,7 +26,8 @@ export default function App() {
     !switching &&
     !!user?.roles.includes('ADMIN') &&
     pathname !== '/login' &&
-    pathname !== '/callback' && !pathname.startsWith('/me/');
+    pathname !== '/callback' &&
+    !pathname.startsWith('/me/');
   useLayoutEffect(() => {
     observeAsAdmin(allowed);
     if (!ready) return;
@@ -43,10 +46,21 @@ export default function App() {
 
   // 注册 react-router 跳转,让 client.ts 的 401 拦截器能跳登录页(带 replace 不堆历史;已在 /login 则不跳)。
   useEffect(() => {
-    setRedirectToLogin(() => {
-      if (window.location.pathname !== '/login') navigate('/login', { replace: true });
+    const denied = () => navigate('/403', { replace: true });
+    window.addEventListener('console-access-denied', denied);
+    setRedirectToLogin((scope) => {
+      if (window.location.pathname !== '/login')
+        navigate('/login', {
+          replace: true,
+          state: {
+            scope,
+            from: loginOrigin(window.location),
+            owner: user?.username,
+          },
+        });
     });
-  }, [navigate]);
+    return () => window.removeEventListener('console-access-denied', denied);
+  }, [navigate, user?.username]);
 
   // /login 与 /callback 独立全屏(不套 AppLayout、在守卫之前处理——回调时刻还没有 user,
   // 套 RequireAuth 会被弹回 /login 形成死循环);其余路由经守卫,未登录拦回登录页。
@@ -66,9 +80,11 @@ export default function App() {
   return (
     <ErrorBoundary resetKey={pathname}>
       <RequireAuth>
-        <AppLayout key={epoch}>
-          <AppRoutes />
-        </AppLayout>
+        <GlobalUserProvider>
+          <AppLayout key={epoch}>
+            <AppRoutes />
+          </AppLayout>
+        </GlobalUserProvider>
       </RequireAuth>
     </ErrorBoundary>
   );

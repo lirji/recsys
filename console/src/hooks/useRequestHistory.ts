@@ -1,4 +1,5 @@
-import { useCallback, useRef, useState } from 'react';
+import { useSessionValue } from './useSessionValue';
+import { useCallback, useState } from 'react';
 import { redactExposureSecrets } from '../exposure/redact';
 
 // 每个调试台一份内存请求历史栈(最新在前)。每次成功请求 push 一条 {参数, 响应, 时间, 耗时},
@@ -11,16 +12,17 @@ export interface HistoryEntry<P = unknown, D = unknown> {
   data: D;
 }
 
-export function useRequestHistory<P, D>(max = 20) {
-  const [entries, setEntries] = useState<HistoryEntry<P, D>[]>([]);
+export function useRequestHistory<P, D>(max = 20, scope?: string) {
+  const [instance] = useState(() => crypto.randomUUID());
+  const key = 'history:' + (scope ?? instance);
+  const [entries, setEntries] = useSessionValue<HistoryEntry<P, D>[]>(key, []);
   // 选中做对比的条目 id(最多 2 条)。
-  const [selected, setSelected] = useState<string[]>([]);
-  const seq = useRef(0);
+  const [selected, setSelected] = useSessionValue<string[]>(key + ':selected', []);
 
   const push = useCallback(
     (params: P, data: D, durationMs: number) => {
       const e: HistoryEntry<P, D> = {
-        id: `h${(seq.current += 1)}`,
+        id: crypto.randomUUID(),
         ts: Date.now(),
         durationMs,
         params: redactExposureSecrets(params),
@@ -28,7 +30,7 @@ export function useRequestHistory<P, D>(max = 20) {
       };
       setEntries((prev) => [e, ...prev].slice(0, max));
     },
-    [max],
+    [max, setEntries],
   );
 
   const live = selected.filter((id) => entries.some((entry) => entry.id === id));
@@ -41,13 +43,13 @@ export function useRequestHistory<P, D>(max = 20) {
         return [...prev, id].slice(-2);
       });
     },
-    [entries],
+    [entries, setSelected],
   );
 
   const clear = useCallback(() => {
     setEntries([]);
     setSelected([]);
-  }, []);
+  }, [setEntries, setSelected]);
 
   return { entries, push, clear, selected: live, toggleSelect };
 }

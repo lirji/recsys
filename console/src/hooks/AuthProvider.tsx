@@ -62,7 +62,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         let knownScope: string | null = null;
         let knownUser: string | undefined;
         const onLoaded = (u: { access_token?: string }) => {
-          const scope = personalScope(u.access_token ?? null) ?? exposureAuthScope(u.access_token ?? null);
+          const scope =
+            personalScope(u.access_token ?? null) ?? exposureAuthScope(u.access_token ?? null);
           // 同主体续期保留队列；跨主体在通知 React 前撤销，阻止旧请求/迟到 ACK。
           const next = userFromCasdoorToken(u.access_token);
           const identity = JSON.stringify(next);
@@ -113,9 +114,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   // 登录页调用(oidc):整页跳 Casdoor 授权,returnTo 塞进 OIDC state 往返。
-  const signInOidc = useCallback(async (returnTo: string) => {
+  const signInOidc = useCallback(async (returnTo: string, scope?: string) => {
     const um = await getUserManager();
-    await um.signinRedirect({ state: { returnTo } });
+    await um.signinRedirect({ state: { returnTo, ...(scope ? { scope } : {}) } });
   }, []);
 
   // 回调页调用(oidc):兑换 code → 派生身份 → setUser 之后才返回,CallbackPage 再导航(防 RequireAuth 弹回)。
@@ -130,7 +131,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
     setUser(derived);
     queryClient.clear();
-    const state = oidcUser.state as { returnTo?: unknown } | undefined;
+    const state = oidcUser.state as { returnTo?: unknown; scope?: string } | undefined;
+    if (state?.scope && state.scope !== exposureAuthScope(oidcUser.access_token)) return '/';
     return sanitizeReturnTo(state?.returnTo) ?? '/overview';
   }, [queryClient]);
 

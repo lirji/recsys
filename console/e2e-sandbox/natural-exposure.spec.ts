@@ -108,8 +108,11 @@ test('自然推荐真实可见、丢 ACK、刷新同 ID、大 ID 与历史对比
     animations: 'disabled',
   });
   const comparisons = page.getByRole('button', { name: /对\s*比/, exact: true });
+  // 首行选中后按钮会改名，等待抽屉确认后再选下一行，避免连续点中同一项。
   await comparisons.nth(0).click();
+  await expect(page.getByRole('button', { name: /对比选中的两条.*1\/2/ })).toBeDisabled();
   await comparisons.nth(0).click();
+  await expect(page.getByRole('button', { name: /对比选中的两条.*2\/2/ })).toBeEnabled();
   await page.getByRole('button', { name: /对比选中的两条/ }).click();
   await expect(page.getByRole('dialog', { name: '自然交付对比（只读）' })).toBeVisible();
   await page.waitForTimeout(1200);

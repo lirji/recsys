@@ -28,8 +28,10 @@ export default function PermissionNotice({
           当前作用域仅可查看，未授予编辑或审核权限。
         </Typography.Text>
       ) : null}
-      {features.catalogCommands && !features.catalogWrites && (
-        <Typography.Text type="secondary">目录仅开放回查，写入已停用。</Typography.Text>
+      {!features.catalogWrites && (
+        <Typography.Text type="secondary">
+          {features.catalogCommands ? '目录仅开放回查，写入已停用。' : '目录只读，未开放命令。'}
+        </Typography.Text>
       )}
       {features.catalogCommands && access.canCheckCommand && (
         <CatalogCommands key={access.advertiserId ?? 'root'} owner={access.advertiserId} />

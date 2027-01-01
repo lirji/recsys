@@ -59,13 +59,14 @@ export default function LoginPage() {
   // 登录成功回来源页(被守卫拦截时记下的 from,完整 location),否则默认 /overview。
   // 读取侧拼全 pathname+search+hash(深链带参精确恢复;oidc 下经 Casdoor state 往返)。
   const state = location.state as {
+    owner?: string;
+    scope?: string;
     from?: { pathname?: string; search?: string; hash?: string };
   } | null;
   const rawFrom = state?.from?.pathname
     ? `${state.from.pathname}${state.from.search ?? ''}${state.from.hash ?? ''}`
     : null;
-  const from =
-    portalLaunch?.returnTo ?? requestedReturnTo ?? sanitizeInternalPath(rawFrom) ?? '/overview';
+  const from = portalLaunch?.returnTo ?? requestedReturnTo ?? sanitizeInternalPath(rawFrom) ?? '/';
   const busy = loading || pending !== null || redirecting;
   const compact = !screens.md; // 窄屏:收起品牌区,卡片自带紧凑品牌头
 
@@ -80,7 +81,8 @@ export default function LoginPage() {
     setTenantError('');
     setRedirecting(true);
     try {
-      await signInOidc(from);
+      if (state?.scope) await signInOidc(from, state.scope);
+      else await signInOidc(from);
     } catch (e) {
       setRedirecting(false);
       showApiError(e, (text) => message.error(`无法跳转统一登录:${text}(请确认 Casdoor 可达)`));
@@ -103,7 +105,7 @@ export default function LoginPage() {
     try {
       await signIn(username, password);
       message.success(`欢迎回来,${username}`);
-      navigate(from, { replace: true });
+      navigate(state?.owner && state.owner !== username ? '/' : from, { replace: true });
     } catch (e) {
       const info = toApiError(e);
       if (!info.cancelled)
@@ -175,7 +177,10 @@ export default function LoginPage() {
         </div>
       )}
 
-      <Typography.Title level={1} style={{ marginTop: 0, marginBottom: 2, fontSize: 'var(--font-title)' }}>
+      <Typography.Title
+        level={1}
+        style={{ marginTop: 0, marginBottom: 2, fontSize: 'var(--font-title)' }}
+      >
         统一身份登录
       </Typography.Title>
       <Typography.Text type="secondary">先确认 Casdoor 租户，再通过企业账号登录</Typography.Text>
@@ -241,7 +246,10 @@ export default function LoginPage() {
         </div>
       )}
 
-      <Typography.Title level={1} style={{ marginTop: 0, marginBottom: 2, fontSize: 'var(--font-title)' }}>
+      <Typography.Title
+        level={1}
+        style={{ marginTop: 0, marginBottom: 2, fontSize: 'var(--font-title)' }}
+      >
         登录
       </Typography.Title>
       <Typography.Text type="secondary">内部调试台 · 使用演示账号登录</Typography.Text>

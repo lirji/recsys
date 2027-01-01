@@ -31,14 +31,16 @@ export default function CommandPalette() {
   const destinations = useMemo<PaletteItem[]>(() => {
     const roles = user?.roles ?? [];
     const nav = NAV_DESTINATIONS.filter((d) => canAccess(d, roles));
-    const extras: PaletteItem[] = [
-      {
-        path: `/user360?userId=${userId}`,
-        label: `用户 360 · 当前 userId=${userId}`,
-        group: '深链',
-        keywords: 'user360 current yonghu',
-      },
-    ];
+    const extras: PaletteItem[] = roles.includes('ADMIN')
+      ? [
+          {
+            path: `/user360?userId=${userId}`,
+            label: `用户 360 · 当前 userId=${userId}`,
+            group: '深链',
+            keywords: 'user360 current yonghu',
+          },
+        ]
+      : [];
     if (canAccess({ roles: ['ADMIN'] }, roles)) {
       extras.push({
         path: '/experiment',
@@ -47,7 +49,7 @@ export default function CommandPalette() {
         keywords: 'experiment ab',
       });
     }
-    if (canAccess({ roles: ['ADMIN', 'ADVERTISER'] }, roles)) {
+    if (canAccess({ roles: ['ADMIN'] }, roles)) {
       extras.push({
         path: '/reports/ab-report',
         label: '最新 A/B 报表',

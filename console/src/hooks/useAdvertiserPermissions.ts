@@ -27,11 +27,10 @@ export function useAdvertiserPermissions(advertiserId?: string, enabled = true) 
   const settled = active && !query.isPending && !query.isFetching && !query.isError;
   const receipts = useSyncExternalStore(subscribeCatalogWrites, recentCatalogWrites);
   const locked =
-    features.catalogCommands &&
-    (!features.catalogWrites ||
-      receipts.some(
-        (row) => row.owner === advertiserId && (row.state === 'sending' || row.state === 'unknown'),
-      ));
+    !features.catalogWrites ||
+    receipts.some(
+      (row) => row.owner === advertiserId && (row.state === 'sending' || row.state === 'unknown'),
+    );
   return {
     query,
     advertiserId,

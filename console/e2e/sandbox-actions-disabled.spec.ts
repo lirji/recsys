@@ -16,6 +16,7 @@ test('缺省构建保留旧搜索广告，关闭两项新入口且不发新协�
   });
   const legacy = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/search-ads');
   await page.goto('/search-ads');
+  await page.getByText('检索广告').click();
   expect((await legacy).status()).toBe(200);
   await expect(page.getByText('CPC / OCPC Sandbox', { exact: true })).toHaveCount(0);
   await expect(page.getByText('CPA Sandbox', { exact: true })).toHaveCount(0);

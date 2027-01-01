@@ -178,7 +178,7 @@ class CatalogApplicationTest {
             assertThat(one.queryForObject("SELECT count(*) FROM catalog_outbox WHERE purpose='KAFKA' AND command_id=?",Integer.class,id)).isOne();
         } finally {release.countDown();proxy.stop(0);executor.shutdownNow();}
     }
-    @Test void defaultOffBootWithActualOldProfileAndNoNewMigrationPreservesLegacyRootWrites() throws Exception {
+    @Test void defaultOffBootWithActualOldProfileAndNoNewMigrationRejectsLegacyRootWrites() throws Exception {
         String database="catalog_legacy";var sources=new ArrayList<org.springframework.jdbc.datasource.DriverManagerDataSource>();
         for(var container:List.of(PG0,PG1)) {
             var admin=new org.springframework.jdbc.core.JdbcTemplate(new org.springframework.jdbc.datasource.DriverManagerDataSource(container.getJdbcUrl(),container.getUsername(),container.getPassword()));
@@ -197,9 +197,13 @@ class CatalogApplicationTest {
         assertThat(call(app,"POST","/api/advertiser","{\"name\":\"blocked\",\"dailyBudget\":15}","owner","ADVERTISER",UUID.randomUUID()).statusCode()).isEqualTo(503);
         for(var ds:sources)assertThat(new org.springframework.jdbc.core.JdbcTemplate(ds).queryForObject("SELECT count(*) FROM advertiser",Integer.class)).isZero();
         var response=call(app,"POST","/api/advertiser","{\"name\":\"旧模式\",\"dailyBudget\":15}","owner","ADVERTISER",null);
-        assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
-        long owner=fixture.object.readTree(response.body()).get("advertiserId").longValue();
-        assertThat(new org.springframework.jdbc.core.JdbcTemplate(sources.get((int)(owner%2))).queryForObject("SELECT name FROM advertiser WHERE advertiser_id=?",String.class,owner)).isEqualTo("旧模式");
+        // 关闭可靠写不能重启无头旧写。两个分片均须维持零业务效果。
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(503);
+        assertThat(fixture.object.readTree(response.body()).required("code").asText()).isEqualTo("CATALOG_NOT_READY");
+        for (var ds : sources) {
+            assertThat(new org.springframework.jdbc.core.JdbcTemplate(ds)
+                    .queryForObject("SELECT count(*) FROM advertiser", Integer.class)).isZero();
+        }
         for(var ds:sources)assertThat(new org.springframework.jdbc.core.JdbcTemplate(ds).queryForObject("SELECT count(*) FROM pg_class WHERE relname LIKE 'catalog_%' AND relkind='r'",Integer.class)).isZero();
         assertThatThrownBy(()->start("http-b",false,false,true,true,Map.of("PG_JDBC_URL",sources.get(0).getUrl(),"PG_DS1_JDBC_URL",sources.get(1).getUrl(),"PG_DB",database)))
                 .isInstanceOf(AssertionError.class);

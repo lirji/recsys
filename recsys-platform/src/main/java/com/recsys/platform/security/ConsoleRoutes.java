@@ -1,16 +1,19 @@
 package com.recsys.platform.security;
 
-import java.util.stream.Stream;
-
-/** 两层安全链只兼容原公开 GET，新增子路径不继承公开权限。 */
+/** 旧控制台可指定任意用户或策略，必须先过管理角色，再按领域核验资源。 */
 public final class ConsoleRoutes {
     private ConsoleRoutes() {}
 
-    /** 每次返回独立数组，路径参数限数字，避免后续静态子路由误入白名单。 */
-    public static String[] publicReads() {
-        return Stream.of("alerts", "diagnosis", "items", "items/{id:[0-9]+}", "user/{id:[0-9]+}",
-                "report/index", "report/file", "system/overview", "system/modules", "system/health",
-                "system/metrics", "system/apis", "system/commands", "system/ops")
-                .map(path -> "/api/console/" + path).toArray(String[]::new);
+    public static String[] management() {
+        return new String[]{"/api/console/**", "/api/debug/**", "/api/recommend/**", "/api/search/**",
+                "/api/feed/**", "/api/search-ads/**", "/api/query/**", "/api/user/**",
+                "/api/behavior", "/api/behavior/", "/api/behavior/batch", "/api/behavior/batch/",
+                "/api/experiment/**"};
+    }
+
+    /** 旧回传缺少可核验的交付资格，旧实验写绕过版本锁。 */
+    public static String[] retired() {
+        return new String[]{"/api/ad/**", "/api/experiment/enabled", "/api/experiment/*/enabled",
+                "/api/experiment/*/*/weight", "/api/experiment/override"};
     }
 }

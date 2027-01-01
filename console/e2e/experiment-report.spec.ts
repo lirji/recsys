@@ -91,7 +91,7 @@ test('广告实验分桶与广告位次、汇总隔离', async ({ page }) => {
   ).toBeVisible();
   await screens(page, 'ad-bucket');
 });
-test('兼容模式在保存前复读目标层，冲突未确认零写，核对后仅提交原草稿', async ({ page }) => {
+test('兼容模式仅复读快照，重载后不能直写', async ({ page }) => {
   let count = 0;
   let actual = 50;
   const writes: string[] = [];
@@ -113,24 +113,10 @@ test('兼容模式在保存前复读目标层，冲突未确认零写，核对�
     return r.fulfill({ json: { ok: true } });
   });
   await page.goto('/experiment');
-  const input = page.getByLabel('rank/A 权重');
-  const save = page.getByRole('button', { name: /^保\s*存$/ });
-  await input.fill('60');
-  await save.click();
-  await expect(page.getByText('rank 层配置已变化，草稿已保留')).toBeVisible();
-  await expect(page.getByText('当前 42')).toBeVisible();
-  await expect(input).toHaveValue('60');
-  await expect(save).toBeDisabled();
-  expect(writes).toHaveLength(0);
-  await page.setViewportSize({ width: 390, height: 844 });
-  const notice = page.getByText('rank 层配置已变化，草稿已保留');
-  await expect.poll(() => notice.evaluate((n) => n.clientWidth)).toBeGreaterThan(165);
-  await screens(page, 'experiment-conflict');
-  await page.getByText('以当前配置继续编辑').click();
-  await save.click();
-  await expect(page.getByText(/已确认项与回读一致/)).toBeVisible();
-  expect(writes).toHaveLength(1);
-  expect(actual).toBe(60);
+  await expect(page.getByLabel('rank/A 权重')).toBeDisabled();
+  await page.reload();
+  await expect(page.getByLabel('rank/A 权重')).toHaveValue('42');
+  expect(writes).toEqual([]);
 });
 
 test('可见 CTR 只读一次全批计数，跨行摘要冲突时隐藏比率', async ({ page }) => {

@@ -3,7 +3,9 @@ import { useQuery } from '@tanstack/react-query';
 import { getItems } from '../api/items';
 
 export function useItemMeta(ids: number[]) {
-  const unique = Array.from(new Set(ids)).sort((a, b) => a - b);
+  const unique = Array.from(new Set(ids.filter((id) => Number.isSafeInteger(id) && id > 0))).sort(
+    (a, b) => a - b,
+  );
   const query = useQuery({
     queryKey: ['itemMeta', unique],
     queryFn: async ({ signal }) => {

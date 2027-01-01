@@ -30,7 +30,7 @@
 
 ```sh
 mvn -B -pl recsys-advertiser -am test \
-  '-Dtest=AdvertiserRepositoryPostgresTest,AdvertiserAuthzTest,AdvertiserBudgetViewTest,CatalogHttpPolicyTest,CatalogApplicationTest#realProductHttpAuthenticationQueryOriginalResponseAndSqlLogRedaction+defaultOffBootWithActualOldProfileAndNoNewMigrationPreservesLegacyRootWrites' \
+  '-Dtest=AdvertiserRepositoryPostgresTest,AdvertiserAuthzTest,AdvertiserBudgetViewTest,CatalogHttpPolicyTest,CatalogApplicationTest#realProductHttpAuthenticationQueryOriginalResponseAndSqlLogRedaction+defaultOffBootWithActualOldProfileAndNoNewMigrationRejectsLegacyRootWrites' \
   -Dsurefire.failIfNoSpecifiedTests=false
 python3 scripts/check_persistence_boundaries.py
 python3 scripts/check_public_errors.py

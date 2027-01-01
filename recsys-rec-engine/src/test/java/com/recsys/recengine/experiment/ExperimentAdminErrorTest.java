@@ -44,50 +44,12 @@ class ExperimentAdminErrorTest {
     @BeforeEach void reset(){redis.delete(RedisKeys.EXP_OVERRIDE);asRole("ADMIN");}
     @AfterEach void clearIdentity(){SecurityContextHolder.clearContext();}
 
-    @Test void missingStoreKeeps200AndKnownRejectionForAllWriteRoutes() throws Exception {
-        try(var context=context(null,null)) {
-            var mvc=mvc(context);
-            for(var request:requests()) rejected(mvc,request,ErrorCode.EXPERIMENT_STORE_UNAVAILABLE);
-        }
-    }
-    @Test void actualAclFailuresDoNotExposeRedisMessagesAndKeepExistingValues() throws Exception {
+    @Test void legacyWritesNeverTouchRedisEvenWithoutVersionService() throws Exception {
         redis.opsForHash().put(RedisKeys.EXP_OVERRIDE,"enabled","true");
-        assertEquals(0,REDIS.execInContainer("redis-cli","ACL","SETUSER","experiment-test","on",">test-password","resetkeys","~*","+@all","-hset","-del").getExitCode());
-        var config=new RedisStandaloneConfiguration(REDIS.getHost(),REDIS.getMappedPort(6379));
-        config.setUsername("experiment-test");config.setPassword("test-password");
-        var denied=new LettuceConnectionFactory(config);denied.afterPropertiesSet();denied.start();
-        try(var context=context(new StringRedisTemplate(denied),null)) {
-            for(var request:requests()) rejected(mvc(context),request,ErrorCode.EXPERIMENT_WRITE_UNCONFIRMED);
-            assertEquals("true",redis.opsForHash().get(RedisKeys.EXP_OVERRIDE,"enabled"));
-        } finally {denied.destroy();}
         try(var context=context(redis,null)) {
-            mvc(context).perform(post("/api/experiment/enabled").param("value","false"))
-                    .andExpect(status().isOk()).andExpect(jsonPath("$.ok").value(true));
-            assertEquals("false",redis.opsForHash().get(RedisKeys.EXP_OVERRIDE,"enabled"));
-        }
-    }
-    @Test void successfulWritesKeepFieldsAndNegativeWeightClamp() throws Exception {
-        try(var context=context(redis,null)) {
-            var mvc=mvc(context);
-            mvc.perform(post("/api/experiment/rank/enabled").param("value","false"))
-                    .andExpect(status().isOk()).andExpect(jsonPath("$.ok").value(true))
-                    .andExpect(jsonPath("$.field").value("rank.enabled")).andExpect(jsonPath("$.value").value("false"));
-            mvc.perform(post("/api/experiment/rank/v1/weight").param("value","-1"))
-                    .andExpect(status().isOk()).andExpect(jsonPath("$.value").value("0"));
-            assertEquals("0",redis.opsForHash().get(RedisKeys.EXP_OVERRIDE,"rank.v1.weight"));
-            mvc.perform(delete("/api/experiment/override")).andExpect(status().isOk())
-                    .andExpect(jsonPath("$.ok").value(true)).andExpect(jsonPath("$.cleared").value(true));
-            assertFalse(Boolean.TRUE.equals(redis.hasKey(RedisKeys.EXP_OVERRIDE)));
-        }
-    }
-    @Test void failureAfterWriteReportsUnknownRatherThanClaimingNotApplied() throws Exception {
-        var override=mock(ExperimentOverrideService.class);
-        doThrow(new IllegalStateException("PRIVATE_INVALIDATE_DETAIL")).when(override).invalidate();
-        try(var context=context(redis,override)) {
-            rejected(mvc(context),post("/api/experiment/enabled").param("value","true"),ErrorCode.EXPERIMENT_WRITE_UNCONFIRMED);
-            assertEquals("true",redis.opsForHash().get(RedisKeys.EXP_OVERRIDE,"enabled"));
-            rejected(mvc(context),delete("/api/experiment/override"),ErrorCode.EXPERIMENT_WRITE_UNCONFIRMED);
-            assertFalse(Boolean.TRUE.equals(redis.hasKey(RedisKeys.EXP_OVERRIDE)));
+            for(var request:requests()) mvc(context).perform(request).andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.code").value(ErrorCode.CONFLICT.code()));
+            assertEquals(java.util.Map.of("enabled","true"),redis.opsForHash().entries(RedisKeys.EXP_OVERRIDE));
         }
     }
     @Test void nonAdminCannotReachAnyWriteDespiteValidSession() throws Exception {
@@ -103,12 +65,6 @@ class ExperimentAdminErrorTest {
             post("/api/experiment/rank/enabled").param("value","false"),
             post("/api/experiment/rank/v1/weight").param("value","10"),
             delete("/api/experiment/override"));}
-    private static void rejected(MockMvc mvc,MockHttpServletRequestBuilder request,ErrorCode code)throws Exception {
-        String body=mvc.perform(request).andExpect(status().isOk()).andExpect(jsonPath("$.ok").value(false))
-                .andExpect(jsonPath("$.code").value(code.code())).andExpect(jsonPath("$.reason").value(code.message()))
-                .andReturn().getResponse().getContentAsString();
-        assertFalse(body.contains("PRIVATE_"));assertFalse(body.contains("NOPERM"));assertFalse(body.contains("test-password"));
-    }
     private static AnnotationConfigApplicationContext context(StringRedisTemplate target,ExperimentOverrideService override){
         var context=new AnnotationConfigApplicationContext();context.register(Security.class);
         if(target!=null)context.registerBean(StringRedisTemplate.class,()->target);

@@ -3,8 +3,8 @@ import type { RecommendExplain, RecommendItem } from '../../api/types';
 // 逐召回通道的三级计数:原始召回 → 去重贡献 → 最终存活。
 export interface ChannelStat {
   channel: string;
-  rawCount: number; // 去重前该路原始召回条数(来自 explain.channelRecall)
-  contribution: number; // 去重后对候选池的贡献条数(来自 explain.channelContribution)
+  rawCount: number | null; // 去重前该路原始召回条数(来自 explain.channelRecall)
+  contribution: number | null; // 去重后对候选池的贡献条数(来自 explain.channelContribution)
   survived: number; // 最终结果里由该路命中的 item 数(数 final items 的 recallFrom)
 }
 
@@ -31,12 +31,14 @@ export function deriveChannelStats(
   return Array.from(channels)
     .map((channel) => ({
       channel,
-      rawCount: raw.get(channel) ?? 0,
-      contribution: contrib.get(channel) ?? 0,
+      rawCount: raw.get(channel) ?? null,
+      contribution: contrib.get(channel) ?? null,
       survived: survived.get(channel) ?? 0,
     }))
     .sort(
       (a, b) =>
-        b.rawCount - a.rawCount || b.survived - a.survived || a.channel.localeCompare(b.channel),
+        (b.rawCount ?? -1) - (a.rawCount ?? -1) ||
+        b.survived - a.survived ||
+        a.channel.localeCompare(b.channel),
     );
 }

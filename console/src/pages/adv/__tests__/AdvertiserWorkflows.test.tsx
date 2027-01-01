@@ -275,3 +275,11 @@ it.each(['creative', 'bidword'])('%s 加载失败有明确重试，不作为空�
   await screen.findByRole('table');
   expect(load).toHaveBeenCalledTimes(2);
 });
+
+vi.mock('../../../config/features', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../../../config/features')>();
+  return {
+    ...original,
+    features: { ...original.features, catalogWrites: true, catalogCommands: true },
+  };
+});

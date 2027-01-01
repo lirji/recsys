@@ -9,6 +9,12 @@ import com.recsys.behavior.BehaviorController;
 import com.recsys.behavior.BehaviorService;
 import com.recsys.platform.security.InternalSecurityConfig;
 import com.recsys.platform.security.InternalToken;
+import com.recsys.platform.security.MethodSecurityConfig;
+import com.recsys.platform.security.ResourceAccess;
+import com.lrj.authz.protocol.AuthzEngine;
+import com.lrj.authz.protocol.Consistency;
+import com.lrj.authz.protocol.ResourceRef;
+import com.lrj.authz.protocol.SubjectRef;
 import com.recsys.platform.web.GlobalExceptionHandler;
 import jakarta.servlet.Filter;
 import org.junit.jupiter.api.BeforeEach;
@@ -73,7 +79,14 @@ class BehaviorBatchPostgresTest {
 
     private void run(BehaviorService service, Scenario scenario, String... properties) {
         var ids = LongStream.rangeClosed(73000001, 73001000).mapToObj(Long::toString).collect(Collectors.joining(","));
+        // 只授予隔离样本对象。专用批量身份仍走 v2 自己的 grants。
+        var engine = org.mockito.Mockito.mock(AuthzEngine.class);
+        org.mockito.Mockito.when(engine.check(SubjectRef.user("operator"), "report",
+                ResourceRef.of("console_user", ResourceAccess.objectId("lab", "72001018")),
+                Consistency.fullyConsistent())).thenReturn(true);
         new WebApplicationContextRunner()
+                .withBean(AuthzEngine.class, () -> engine)
+                .withUserConfiguration(MethodSecurityConfig.class, ResourceAccess.class)
                 .withUserConfiguration(Web.class, InternalSecurityConfig.class, BehaviorController.class,
                         BehaviorBatchController.class, GlobalExceptionHandler.class)
                 .withBean(ObjectMapper.class, () -> JSON)
@@ -248,18 +261,25 @@ class BehaviorBatchPostgresTest {
         }, ENABLED);
     }
 
-    @Test void legacySamplesRetainSizesAndNullEntryPartialCommit() {
+    @Test void legacyBatchChecksEveryObjectBeforeWriting() {
         run(f.service(), mvc -> {
-            send(mvc, LEGACY, legacy("1001"), token, 400);
+            var admin = sign("operator", "ADMIN", "edge");
+            send(mvc, LEGACY, legacy("1"), token, 403);
+            send(mvc, LEGACY, legacy("1"), sign("operator", "USER", "edge"), 403);
+            send(mvc, LEGACY, legacy("1001"), admin, 403);
+            send(mvc, LEGACY, legacy("0"), admin, 403);
+            var mixed = (ArrayNode) JSON.readTree(legacy("2"));
+            ((ObjectNode) mixed.get(1)).put("userId", 72001019);
+            send(mvc, LEGACY, mixed.toString(), admin, 403);
             counts(0, 0);
-            for (int size : List.of(0, 1, 2, 1000)) {
-                var reply = send(mvc, LEGACY, legacy(Integer.toString(size)), token, 200);
+            for (int size : List.of(1, 2, 1000)) {
+                var reply = send(mvc, LEGACY, legacy(Integer.toString(size)), admin, 200);
                 assertTrue(reply.get("ok").asBoolean());
                 assertEquals(size, reply.get("count").asInt());
             }
             counts(1003, 0);
-            send(mvc, LEGACY, legacy("null-entry"), token, 500);
-            counts(1004, 0);
+            send(mvc, LEGACY, legacy("null-entry"), admin, 403);
+            counts(1003, 0);
         });
     }
 }

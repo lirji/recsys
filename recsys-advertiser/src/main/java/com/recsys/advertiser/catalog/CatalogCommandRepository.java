@@ -1,5 +1,6 @@
 package com.recsys.advertiser.catalog;
 
+import com.recsys.platform.security.CommandWindow;
 import com.recsys.advertiser.persistence.mapper.primary.CatalogLocalMapper;
 import com.recsys.advertiser.persistence.model.GeneratedId;
 import org.springframework.dao.DuplicateKeyException;
@@ -20,6 +21,17 @@ public final class CatalogCommandRepository {
 
     /** 已删除资源仍可先查原命令；调用方须在调用前完成当前权限校验。 */
     public CommandRow find(CommandKey key) { return mapper.command(key); }
+
+    /** 开户号在固定 home，按账户的命令只查归属分片。 */
+    public CommandWindow.Page recent(java.util.UUID source,Long owner,String actor,CommandWindow window) {
+        var rows=new java.util.ArrayList<CommandWindow.Row>();
+        for(int shard=0;shard<2;shard++) {
+            if(owner!=null && owner%2!=shard) continue;
+            rows.addAll(mapper.recent(shard,source,owner==null?"ROOT_CREATE":owner.toString(),
+                    owner==null?"ROOT_CREATE":"ADVERTISER",actor,window));
+        }
+        return window.page(rows,"catalog_command");
+    }
 
     /** 开户已在固定home冻结身份，才可在实际owner库提交该身份的持久占有。 */
     public void acquireRootOwner(CommandRow root) {

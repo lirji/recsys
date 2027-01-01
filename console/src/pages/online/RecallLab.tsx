@@ -35,11 +35,7 @@ type Params = { userId: number; size: number; scene: string; q: string; recallCh
 // 最终存活多少、哪些 item 被多路协同命中。复用 ?explain=true 的 channelRecall/channelContribution + recallFrom。
 // recallChannels 非空时走后端调试覆盖,只跑指定通道(对齐 eval --recall-only)。
 export default function RecallLab() {
-  return isolatedRecall ? (
-    <RecallEvidence />
-  ) : (
-    <LegacyRecallLab />
-  );
+  return isolatedRecall ? <RecallEvidence /> : <LegacyRecallLab />;
 }
 
 function LegacyRecallLab() {
@@ -86,9 +82,9 @@ function LegacyRecallLab() {
   const maxScore = items.reduce((m, it) => Math.max(m, it.score), 0);
   const meta = useItemMeta(items.map((it) => it.itemId));
 
-  const liveChannels = stats.filter((s) => s.rawCount > 0).length;
+  const liveChannels = stats.filter((s) => (s.rawCount ?? 0) > 0).length;
   const multiHit = items.filter((it) => new Set(it.recallFrom).size >= 2).length;
-  const rawTotal = stats.reduce((s, c) => s + c.rawCount, 0);
+  const rawTotal = stats.reduce((s, c) => s + (c.rawCount ?? 0), 0);
 
   const shownItems = selectedChannel
     ? items.filter((it) => it.recallFrom.includes(selectedChannel))
@@ -172,7 +168,7 @@ function LegacyRecallLab() {
             <Col xs={12} sm={12} lg={6}>
               <StatCard
                 title="命中通道"
-                value={liveChannels}
+                value={query.data?.explain?.channelRecall ? liveChannels : '未知'}
                 icon={<ApartmentOutlined />}
                 accent={ACCENTS.recall}
                 suffix="路"
@@ -181,7 +177,7 @@ function LegacyRecallLab() {
             <Col xs={12} sm={12} lg={6}>
               <StatCard
                 title="去重前原始召回"
-                value={rawTotal}
+                value={query.data?.explain?.channelRecall ? rawTotal : '未知'}
                 icon={<DatabaseOutlined />}
                 accent={ACCENTS.rank}
                 suffix="条"

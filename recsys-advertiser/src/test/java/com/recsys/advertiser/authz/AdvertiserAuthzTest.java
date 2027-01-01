@@ -173,7 +173,7 @@ class AdvertiserAuthzTest {
     }
 
     @Test
-    void onAdvertiserCreated_writesPlatformAndOwnerTuples_andLaterChecksCarryZedToken() {
+    void onAdvertiserCreated_writesPlatformAndOwnerTuples_andEnforcedChecksAreFullyConsistent() {
         loginAs("u_owner1");
         when(engine.writeRelationships(anyList())).thenReturn(new ZedTokenView("zed-1"));
         when(engine.check(any(), anyString(), any(), any())).thenReturn(true);
@@ -191,7 +191,20 @@ class AdvertiserAuthzTest {
         assertThat(updates.getValue()).anySatisfy(u ->
                 assertThat(u.relation()).isEqualTo("platform"));
 
-        // 写归属后,后续判读带 ZedToken(at_least_as_fresh),防量化快照漏读刚建的归属
+        // 创建者仍可能被即时撤权，强制模式必须检查最新关系。
+        a.requireAdvertiser("view", 1001);
+        ArgumentCaptor<Consistency> c = ArgumentCaptor.forClass(Consistency.class);
+        verify(engine).check(any(), anyString(), any(), c.capture());
+        assertThat(c.getValue().mode()).isEqualTo(Consistency.Mode.FULLY_CONSISTENT);
+    }
+
+    @Test
+    void shadowChecksStillCarryCreationToken() {
+        loginAs("u_owner1");
+        when(engine.writeRelationships(anyList())).thenReturn(new ZedTokenView("zed-1"));
+        when(engine.check(any(), anyString(), any(), any())).thenReturn(true);
+        AdvertiserAuthz a = authz("shadow");
+        a.onAdvertiserCreated(1001);
         a.requireAdvertiser("view", 1001);
         ArgumentCaptor<Consistency> c = ArgumentCaptor.forClass(Consistency.class);
         verify(engine).check(any(), anyString(), any(), c.capture());

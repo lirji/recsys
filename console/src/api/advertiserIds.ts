@@ -32,7 +32,7 @@ export function advertiserId(value: unknown, allowZero = false): string {
 
 const invalid = () => new ClientError('ADVERTISER_RESPONSE_INVALID');
 
-function readId(value: unknown, text: unknown, allowZero = false): string {
+export function readId(value: unknown, text: unknown, allowZero = false): string {
   if (text === undefined) return advertiserId(value, allowZero);
   const exact = advertiserId(text, allowZero);
   // 大数字原字段仅用于旧客户端兼容；有精确文本时不再尝试修复已舍入的值。

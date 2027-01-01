@@ -9,6 +9,15 @@ async function session(page: Page) {
   await page.route('**/api/**', (r) =>
     r.fulfill({ status: 503, json: { code: 'SERVICE_UNAVAILABLE' } }),
   );
+  await page.route('**/api/user/*/permissions', (r) =>
+    r.fulfill({
+      json: {
+        userId: new URL(r.request().url()).pathname.split('/')[3],
+        report: true,
+        editInterests: true,
+      },
+    }),
+  );
   await page.route('**/api/console/items?*', (r) => r.fulfill({ json: [] }));
 }
 

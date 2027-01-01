@@ -27,6 +27,7 @@ public class UserInterestController {
         this.userGateway = userGateway;
     }
 
+    @org.springframework.security.access.prepost.PreAuthorize("hasRole('ADMIN') and @resourceAccess.userAction(#userId,'edit_interests')")
     @PostMapping("/api/user/{id}/interests")
     public Map<String, Object> setInterests(@PathVariable("id") long userId,
                                             @RequestBody List<String> categories) {
@@ -34,6 +35,7 @@ public class UserInterestController {
         return Map.of("userId", userId, "categories", categories, "ok", true);
     }
 
+    @org.springframework.security.access.prepost.PreAuthorize("hasRole('ADMIN') and @resourceAccess.userAction(#userId,'view')")
     @GetMapping("/api/user/{id}/interests")
     public Map<String, Object> getInterests(@PathVariable("id") long userId) {
         return Map.of("userId", userId, "categories", userGateway.getInterests(userId));

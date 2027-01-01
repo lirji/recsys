@@ -17,6 +17,7 @@ test('混排开关默认关闭保留旧 feed 调用与展示', async ({ page }) 
       json:
         path === '/api/feed'
           ? {
+              userId: 1,
               entries: [
                 {
                   position: 1,
@@ -35,6 +36,9 @@ test('混排开关默认关闭保留旧 feed 调用与展示', async ({ page }) 
     });
   });
   await page.goto('/feed');
+  await expect(page.getByText('手动拉取会更新频控')).toBeVisible();
+  expect(legacyCalls).toBe(0);
+  await page.getByText('拉取混排 Feed').click();
   await expect(page.getByText('旧混排兼容结果', { exact: true })).toBeVisible();
   expect(legacyCalls).toBe(1);
   expect(sandboxCalls).toBe(0);

@@ -210,6 +210,27 @@ test('开户先验证严格准入，丢失回执只读原号且不换成广告�
   await page.getByText('已核对结果，刷新业务数据').click();
   await page.keyboard.press('Escape');
   await expect(create).toBeEnabled();
+  await page.route('**/api/advertiser/catalog-commands?*', (r) =>
+    r.fulfill({
+      json: {
+        items: [
+          {
+            commandId: id,
+            action: 'ROOT_CREATE',
+            state: 'COMPLETED',
+            createdAt: new Date().toISOString(),
+          },
+        ],
+      },
+    }),
+  );
+  await page.reload();
+  await page.getByRole('button', { name: '查询开户命令' }).click();
+  await page.getByText('查询本人近期命令').click();
+  await page.getByText('选择原号').click();
+  await expect(page.getByLabel('原命令号（UUID）')).toHaveValue(id);
+  await submit(page).click();
+  await expect(page.getByText('命令已完成')).toBeVisible();
   expect([checks, writes]).toEqual([2, 1]);
 });
 

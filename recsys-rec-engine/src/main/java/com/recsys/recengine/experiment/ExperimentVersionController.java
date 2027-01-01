@@ -1,5 +1,6 @@
 package com.recsys.recengine.experiment;
 
+import com.recsys.platform.security.CommandWindow;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
@@ -39,5 +40,17 @@ public class ExperimentVersionController {
     @ExceptionHandler({DataAccessException.class,TransactionException.class})
     public ResponseEntity<ApiError> unavailable(HttpServletRequest request) {
         return ResponseEntity.status(503).body(ApiError.of(ErrorCode.SERVICE_UNAVAILABLE,request.getRequestURI(),null));
+    }
+
+    @org.springframework.beans.factory.annotation.Value("${recsys.security.internal-secret:}")
+    private String cursorKey=java.util.UUID.randomUUID().toString();
+
+    /** 按提交时间列出当前主体的命令，单号详情仍须重新鉴权。 */
+    @GetMapping("/commands")
+    public CommandWindow.Page recent(
+            @RequestParam(required=false) String state, @RequestParam(required=false) java.time.Instant from,
+            @RequestParam(required=false) java.time.Instant to, @RequestParam(defaultValue="20") int limit,
+            @RequestParam(required=false) String cursor) {
+        return authority.recent(cursorKey,state,from,to,limit,cursor);
     }
 }

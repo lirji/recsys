@@ -1,5 +1,6 @@
 package com.recsys.recengine.experiment;
 
+import com.recsys.platform.security.CommandWindow;
 import com.recsys.common.constant.RedisKeys;
 import com.recsys.common.error.ErrorCode;
 import com.recsys.platform.security.ResourceAccess;
@@ -250,5 +251,15 @@ public class ExperimentAuthority {
 
     private static void affected(int count) {
         if(count!=1) throw new PublicHttpException(ErrorCode.SERVICE_UNAVAILABLE);
+    }
+
+    /** 停写后仍按当前授权查本人记录，不读取请求载荷。 */
+    public CommandWindow.Page recent(String cursorKey,String state,java.time.Instant from,java.time.Instant to,int limit,String cursor) {
+        access.require("experiment","current","view");
+        String actor=access.actor();
+        var window=new CommandWindow(cursorKey,"experiment/"+scope,actor,state,from,to,limit,cursor);
+        var page=window.page(store.recent(scope,actor,window),"experiment_command");
+        affected(store.audit(scope,actor,"commands","current"));
+        return page;
     }
 }

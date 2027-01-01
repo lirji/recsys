@@ -22,12 +22,14 @@ public class ReportController {
     }
 
     /** 列出 eval 目录下所有报表 CSV(按分类 + 时间倒序)。 */
+    @org.springframework.security.access.prepost.PostFilter("@resourceAccess.allows('report',filterObject.fileName(),'view')")
     @GetMapping("/index")
     public List<ReportFileInfo> index() {
-        return service.list();
+        return new java.util.ArrayList<>(service.list());
     }
 
     /** 读取单个报表文件,解析为 {columns, rows}。 */
+    @org.springframework.security.access.prepost.PreAuthorize("hasRole('ADMIN') and @resourceAccess.allows('report',#name,'view')")
     @GetMapping("/file")
     public ReportTable file(@RequestParam String name) {
         return service.read(name);

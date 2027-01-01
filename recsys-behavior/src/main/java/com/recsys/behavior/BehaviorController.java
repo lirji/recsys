@@ -33,6 +33,7 @@ public class BehaviorController {
     }
 
     /** 单条上报。 */
+    @org.springframework.security.access.prepost.PreAuthorize("hasRole('ADMIN') and @resourceAccess.userAction(#event.userId(),'report')")
     @PostMapping
     public ResponseEntity<Map<String, Object>> report(@Valid @RequestBody BehaviorEvent event) {
         service.record(event);
@@ -40,6 +41,7 @@ public class BehaviorController {
     }
 
     /** 批量上报(前端可攒批降低请求数)。上限 1000 条,防止无界请求体拖垮服务。 */
+    @org.springframework.security.access.prepost.PreAuthorize("hasRole('ADMIN') and @resourceAccess.behaviorBatch(#events)")
     @PostMapping("/batch")
     public ResponseEntity<Map<String, Object>> reportBatch(
             @RequestBody @Size(max = 1000, message = "单次批量上报最多 1000 条") List<@Valid BehaviorEvent> events) {

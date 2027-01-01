@@ -1,10 +1,14 @@
 package com.recsys.recengine.persistence.mapper.primary;
 
+import com.recsys.platform.security.CommandWindow;
 import org.apache.ibatis.annotations.Param;
 import java.util.List;
 
 /** 实验版本与回执只读写主库，锁和 CAS 在同一事务内完成。 */
 public interface ExperimentVersionMapper {
+    /** 按当前主体和资源过滤后再分页，只读取命令摘要。 */
+    List<CommandWindow.Row> recent(@Param("scope") String scope,
+        @Param("actor") String actor, @Param("w") CommandWindow window);
     /** 敏感读取返回前留存审计。 */
     int audit(@Param("scope")String scope,@Param("actor")String actor,@Param("operation")String operation,@Param("resource")String resource);
     record Entry(String version,long revision,String payload,String digest,boolean writable) {}

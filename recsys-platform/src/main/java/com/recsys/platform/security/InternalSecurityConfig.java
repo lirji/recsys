@@ -49,18 +49,16 @@ public class InternalSecurityConfig {
 
             if (!props.isEnabled()) {
                 // nosec:显式 permit-all,覆盖 Spring Boot 默认安全,避免关闭安全反被锁死。
-                http.authorizeHttpRequests(reg -> reg.anyRequest().permitAll());
+                http.authorizeHttpRequests(reg -> reg.requestMatchers(ConsoleRoutes.retired()).denyAll()
+                        .requestMatchers(ConsoleRoutes.management()).denyAll().anyRequest().permitAll());
                 return http.build();
             }
 
             String[] permit = props.getPermitPaths().toArray(new String[0]);
             http.authorizeHttpRequests(reg -> {
-                        if ("recsys-console".equals(env.getProperty("spring.application.name"))) {
-                            reg.requestMatchers(org.springframework.http.HttpMethod.GET, ConsoleRoutes.publicReads()).permitAll();
-                        }
-                        reg
-                            // 优先于外部配置，避免旧 Nacos 的通配路径重新公开敏感数据。
-                            .requestMatchers("/api/console/**").hasRole("ADMIN")
+                        reg.requestMatchers(ConsoleRoutes.retired()).denyAll()
+                            .requestMatchers(ConsoleRoutes.management()).hasRole("ADMIN")
+                            .requestMatchers("/api/behavior/v2/**").hasRole("BEHAVIOR_REPORT")
                             .requestMatchers(permit).permitAll()
                             .anyRequest().authenticated();
                     })

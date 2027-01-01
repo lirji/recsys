@@ -65,6 +65,7 @@ class CatalogHttpPolicyTest {
             HttpMethod method = HttpMethod.valueOf(parts[0]);
             var marked = request(method, path).header(COMMAND_HEADER,ID);
             if (!ROOT.equals(path)) marked.header(OWNER_HEADER, "1");
+            legacy.perform(request(method,path)).andExpect(status().isServiceUnavailable());
             legacy.perform(marked).andExpect(status().isServiceUnavailable());
             strict.perform(request(method,path)).andExpect(status().isBadRequest());
         }

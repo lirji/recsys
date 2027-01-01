@@ -5,7 +5,12 @@ import type { RecommendExplain, RecommendItem } from '../../../api/types';
 // deriveChannelStats 把 explain 的逐路计数(channelRecall/channelContribution)+ final items 的
 // recallFrom 归约成逐通道三级统计(rawCount → contribution → survived)。纯函数,这里只断言归约口径。
 
-const item = (itemId: number, recallFrom: string[]): RecommendItem => ({ itemId, score: 1, recallFrom, reason: '' });
+const item = (itemId: number, recallFrom: string[]): RecommendItem => ({
+  itemId,
+  score: 1,
+  recallFrom,
+  reason: '',
+});
 
 describe('deriveChannelStats', () => {
   it('returns [] for empty explain and no items', () => {
@@ -38,7 +43,7 @@ describe('deriveChannelStats', () => {
     expect(stats[2]).toEqual({ channel: 'I2I', rawCount: 20, contribution: 10, survived: 0 });
   });
 
-  it('includes channels present only in items.recallFrom (rawCount 0) via union', () => {
+  it('includes channels present only in items.recallFrom (unknown rawCount) via union', () => {
     const explain = {
       stages: [],
       channelRecall: [{ channel: 'VECTOR', rawCount: 10 }],
@@ -47,11 +52,11 @@ describe('deriveChannelStats', () => {
     } as unknown as RecommendExplain;
     const stats = deriveChannelStats(explain, [item(1, ['VECTOR', 'COLD'])]);
     const cold = stats.find((s) => s.channel === 'COLD');
-    expect(cold).toEqual({ channel: 'COLD', rawCount: 0, contribution: 0, survived: 1 });
+    expect(cold).toEqual({ channel: 'COLD', rawCount: null, contribution: null, survived: 1 });
   });
 
   it('counts survival at most once per item even with duplicate recallFrom entries', () => {
     const stats = deriveChannelStats(null, [item(1, ['HOT', 'HOT'])]);
-    expect(stats).toEqual([{ channel: 'HOT', rawCount: 0, contribution: 0, survived: 1 }]);
+    expect(stats).toEqual([{ channel: 'HOT', rawCount: null, contribution: null, survived: 1 }]);
   });
 });

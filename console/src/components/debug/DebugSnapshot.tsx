@@ -1,4 +1,6 @@
 import { Alert } from 'antd';
+import { useEffect, useRef } from 'react';
+import { useSessionValue } from '../../hooks/useSessionValue';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../../hooks/useAuth';
 import { toApiError } from '../../api/errors';
@@ -7,8 +9,16 @@ import { observationId } from '../../api/observations';
 export function RequestLink({ value, label = '查看请求记录' }: { value: unknown; label?: string }) {
   const { user } = useAuth();
   const record = observationId(value);
+  const ref = useRef<HTMLAnchorElement>(null);
+  const [position, save] = useSessionValue<number | null>('focus:' + record, null);
+  useEffect(() => {
+    if (position === null || !ref.current) return;
+    ref.current.focus({ preventScroll: true });
+    window.scrollTo(0, position);
+    save(null);
+  }, [position, save]);
   return record && user?.roles.includes('ADMIN') ? (
-    <Link to="/observability" state={{ record }}>
+    <Link ref={ref} onClick={() => save(window.scrollY)} to="/observability" state={{ record }}>
       {label}
     </Link>
   ) : null;

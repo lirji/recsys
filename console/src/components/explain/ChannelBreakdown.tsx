@@ -37,7 +37,7 @@ export default function ChannelBreakdown({
   // 三级计数统一右对齐 + 等宽,漏损逐级看得清。
   const numCell = (v: number, color: string) => (
     <span className="mono" style={{ color, fontWeight: 600 }}>
-      {v}
+      {v ?? '未知'}
     </span>
   );
 
@@ -79,12 +79,23 @@ export default function ChannelBreakdown({
       width: 148,
       align: 'right' as const,
       render: (_: unknown, r: ChannelStat) => {
+        if (r.rawCount === null) return '未知';
         if (r.rawCount <= 0) return <Typography.Text type="secondary">—</Typography.Text>;
         const rate = (r.survived / r.rawCount) * 100;
         const color = rate >= 30 ? ACCENTS.gsp : rate >= 10 ? ACCENTS.ad : '#98a1b2';
         return (
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 8 }}>
-            <span style={{ width: 60, height: 6, borderRadius: 3, background: '#eef1f6', overflow: 'hidden' }}>
+          <div
+            style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 8 }}
+          >
+            <span
+              style={{
+                width: 60,
+                height: 6,
+                borderRadius: 3,
+                background: '#eef1f6',
+                overflow: 'hidden',
+              }}
+            >
               <span
                 style={{
                   display: 'block',
@@ -130,7 +141,8 @@ export default function ChannelBreakdown({
         pagination={false}
         scroll={{ x: 560 }}
         onRow={(record) => ({
-          onClick: () => onSelectChannel(selectedChannel === record.channel ? null : record.channel),
+          onClick: () =>
+            onSelectChannel(selectedChannel === record.channel ? null : record.channel),
           style: {
             cursor: 'pointer',
             background: selectedChannel === record.channel ? rgba(BRAND, 0.08) : undefined,

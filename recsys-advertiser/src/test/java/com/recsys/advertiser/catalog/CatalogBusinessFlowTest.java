@@ -124,11 +124,32 @@ class CatalogBusinessFlowTest {
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray();long owner=object.readTree(body).get("advertiserId").longValue();
         assertThat(commands.find(CatalogProtocol.CommandKey.root(SOURCE,id)).advertiserId()).isEqualTo(owner);
         http.perform(post("/api/advertiser").header(CatalogWriteRouter.COMMAND_HEADER,id).contentType("application/json").content(input)).andExpect(status().isOk()).andExpect(jsonPath("advertiserId").value(owner));
+        http.perform(get("/api/advertiser/catalog-commands")).andExpect(status().isOk())
+                .andExpect(jsonPath("items[0].commandId").value(id.toString()))
+                .andExpect(jsonPath("items[0].actor").doesNotExist()).andExpect(jsonPath("items[0].requestBytes").doesNotExist());
         http.perform(get("/api/advertiser/catalog-commands/"+id)).andExpect(status().isOk()).andExpect(jsonPath("hasResult").value(true));
         redis.opsForValue().set(com.recsys.common.constant.RedisKeys.adBudget(owner,java.time.LocalDate.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd"))),"1234");
         http.perform(put("/api/advertiser/"+owner).contentType("application/json").content("{\"name\":\"新名字\",\"dailyBudget\":100}"))
                 .andExpect(status().isOk()).andExpect(jsonPath("spentToday").value(12.34));
         assertThat(business.root(owner).name()).isEqualTo("新名字");
+
+        // 停准入后保留原库和可靠路由，验证新号未入库且已有原号仍可核查。
+        var authz = new AdvertiserAuthz("disabled", new StaticListableBeanFactory()
+                .getBeanProvider(com.lrj.authz.protocol.AuthzEngine.class));
+        var stopped = new CatalogWriteRouter(SOURCE, false, commands, service, business, json, authz);
+        var roots = new AdvertiserController(null);
+        roots.setCatalogRouter(stopped);
+        var reads = MockMvcBuilders.standaloneSetup(roots,
+                new CatalogCommandController(stopped, new CatalogCommandQuery(local, tasks)))
+                .setMessageConverters(new org.springframework.http.converter.json.MappingJackson2HttpMessageConverter(object)).build();
+        UUID rejected = UUID.randomUUID();
+        reads.perform(post("/api/advertiser").header(CatalogWriteRouter.COMMAND_HEADER, rejected)
+                .contentType("application/json").content(input)).andExpect(status().isServiceUnavailable());
+        assertThat(commands.find(CatalogProtocol.CommandKey.root(SOURCE, rejected))).isNull();
+        reads.perform(get("/api/advertiser/catalog-commands")).andExpect(status().isOk())
+                .andExpect(jsonPath("items[0].commandId").value(id.toString()));
+        reads.perform(get("/api/advertiser/catalog-commands/" + id)).andExpect(status().isOk())
+                .andExpect(jsonPath("advertiserId").value(Long.toString(owner)));
     }
 
     private VersionedAdCatalogEvent lastEvent(long ad) {

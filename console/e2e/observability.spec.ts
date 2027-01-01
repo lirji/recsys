@@ -55,6 +55,7 @@ test('错误无 trace 以及广告 DTO 变换后仅有 requestId 仍可核对', 
   );
   for (const path of ['/recommend', '/search-ads']) {
     await page.goto(path);
+    if (path === '/search-ads') await page.getByText('检索广告').click();
     if (path === '/search-ads')
       await page
         .getByText(/调试信息/)

@@ -310,8 +310,11 @@ test('受控契约状态：503、202 按原参数恢复，过期及空结果不�
   const compareButtons = page
     .getByRole('dialog', { name: '请求历史' })
     .getByRole('button', { name: /^对\s*比$/ });
+  // 首行选中后按钮会改名，等待抽屉确认后再选下一行，避免连续点中同一项。
   await compareButtons.nth(0).click();
+  await expect(page.getByRole('button', { name: /对比选中的两条.*1\/2/ })).toBeDisabled();
   await compareButtons.nth(0).click();
+  await expect(page.getByRole('button', { name: /对比选中的两条.*2\/2/ })).toBeEnabled();
   await page.getByRole('button', { name: '对比选中的两条 (2/2)' }).click();
   await expect(page.getByRole('dialog', { name: '交付对比（只读）' })).toBeVisible();
   await page.waitForTimeout(350);

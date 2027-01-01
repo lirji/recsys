@@ -463,7 +463,7 @@ class Lab:
         offsets = {n: len(self.decisions(n)) for n in 'ab'}
         pages = []
         for pin, user in requests:
-            name, page = self.request('/api/recommend?size=3&userId='+str(user), pin, auth=False)
+            name, page = self.request('/api/recommend?size=3&userId='+str(user), pin)
             require(page['traceId'] and page['traceId'] not in self.traces and not page.get('explain')
                     and page['userId'] == user and len(page['items']) == 3, page)
             self.traces.add(page['traceId'])
@@ -525,7 +525,7 @@ class Lab:
         before = self.snapshot('empty-before', version)
         (fault/'empty-recall').touch()
         for n in 'ab':
-            _, page = self.request('/api/recommend?size=3&userId=7', n, auth=False)
+            _, page = self.request('/api/recommend?size=3&userId=7', n)
             require(not page['items'], page)
             self.log('empty-recall', member=n, page=page)
         (fault/'empty-recall').unlink()
@@ -549,7 +549,7 @@ class Lab:
                            if row.startswith('recsys_recommend_cache_total{') and 'result="hit"' in row)
             previous = hits()
             for i in range(2):
-                _, page = self.request('/api/recommend?size=3&userId=7', 'a', auth=False)
+                _, page = self.request('/api/recommend?size=3&userId=7', 'a')
                 pages.append(page)
                 require(len(page['items']) == 3 and len(self.decisions('a')) == n+1, page)
                 current = self.ready()['execution']

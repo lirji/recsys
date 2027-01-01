@@ -96,6 +96,12 @@ class DeploymentTest(unittest.TestCase):
         with self.assertRaisesRegex(Rejected, "批准构建"):
             check(self.services)
 
+    def test_stop_preserves_reads(self):
+        for feature in ("catalog-commands", "experiment-versions"):
+            self.args["VITE_CONSOLE_FEATURES"] = feature
+            with self.assertRaisesRegex(Rejected, "停写仍需"):
+                check(self.services)
+
     def test_catalog_split(self):
         self.services["advertiser"]["environment"]["AD_CATALOG_ADMISSION"] = "true"
         with self.assertRaisesRegex(Rejected, "目录节点"):

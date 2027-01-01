@@ -121,11 +121,22 @@ const NAV_ICON: Record<string, ReactNode> = {
 };
 
 // 分组展示顺序(= 侧边菜单分区顺序)。必须与 nav.ts 的 group 值逐字一致。
-const GROUP_ORDER = ['个人空间', '在线链路', '实验与增长', '广告平台', '数据与模型', '平台运维'] as const;
+const GROUP_ORDER = [
+  '首页',
+  '用户与内容',
+  '推荐与搜索',
+  '实验与增长',
+  '广告平台',
+  '数据与模型',
+  '平台运维',
+  '个人空间',
+] as const;
 
 const GROUP_ICON: Record<(typeof GROUP_ORDER)[number], ReactNode> = {
   个人空间: <UserOutlined />,
-  在线链路: <ApiOutlined />,
+  首页: NAV_ICON['/overview'],
+  用户与内容: <UserOutlined />,
+  推荐与搜索: <ApiOutlined />,
   实验与增长: <ExperimentOutlined />,
   广告平台: <ShopOutlined />,
   数据与模型: <BarChartOutlined />,
@@ -399,7 +410,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       .map((c) => c.key)
       .filter((k) => p === k || p.startsWith(k + '/'))
       .sort((a, b) => b.length - a.length)[0];
-    return match ?? '/recommend';
+    return match ?? '';
   }, [location.pathname, menuItems]);
 
   const [openKeys, setOpenKeys] = useState<string[]>([]);
@@ -412,19 +423,20 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   const hasOwnControls =
     (isolatedRecall && path === '/recall-lab') ||
     (isolatedRank && path === '/strategy-lab') ||
-    (features.decisionExtensions && ['/feed', '/recommend', '/search', '/search-ads'].includes(path)) ||
+    (features.decisionExtensions &&
+      ['/feed', '/recommend', '/search', '/search-ads'].includes(path)) ||
     (import.meta.env.VITE_FEED_EXPOSURE_SANDBOX_ENABLED === 'true' && path === '/feed') ||
     (import.meta.env.VITE_NATURAL_EXPOSURE_SANDBOX_ENABLED === 'true' &&
       ['/recommend', '/search'].includes(path)) ||
     (import.meta.env.VITE_SANDBOX_EXPOSURE_ENABLED === 'true' && path === '/search-ads');
-  const debugContext = showsDebugContext(path) && !hasOwnControls;
+  const debugContext = user?.roles.includes('ADMIN') && showsDebugContext(path) && !hasOwnControls;
   const showScene = !['/query', '/search', '/user-interests'].includes(path);
   const rail = !mobile && collapsed;
   const navigation = (
     <nav aria-label="主导航">
       <Menu
         mode="inline"
-        selectedKeys={[selectedKey]}
+        selectedKeys={selectedKey ? [selectedKey] : []}
         items={menuItems}
         onClick={({ key }) => {
           if (String(key).startsWith('/')) {

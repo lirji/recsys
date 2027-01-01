@@ -12,7 +12,6 @@ import java.util.*;
 import java.util.concurrent.*;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /** 复用真实PG/Redis推荐fixture，在不响应中断的影子模型拥堵时测主HTTP及曝光落库。 */
@@ -41,7 +40,7 @@ class ShadowRecommendIntegrationTest extends RecommendIntegrationTest {
             var latencies = new ArrayList<Long>(); int expectedExposures = 0;
             for (int i = 0; i < 50; i++) {
                 long begin = System.nanoTime();
-                var result = mockMvc.perform(get("/api/recommend").param("userId", String.valueOf(1000 + i)).param("size", "5"))
+                var result = mockMvc.perform(authorizedGet("/api/recommend").param("userId", String.valueOf(1000 + i)).param("size", "5"))
                         .andExpect(status().isOk()).andReturn();
                 var response = objectMapper.readValue(result.getResponse().getContentAsString(), RecommendResponse.class);
                 assertFalse(response.items().isEmpty()); expectedExposures += response.items().size();

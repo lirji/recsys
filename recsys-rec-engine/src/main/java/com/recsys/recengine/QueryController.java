@@ -23,6 +23,7 @@ public class QueryController {
         this.queryService = queryService;
     }
 
+    @org.springframework.security.access.prepost.PreAuthorize("hasRole('ADMIN') and @resourceAccess.userAction(#userId,'diagnose')")
     @GetMapping("/api/query/parse")
     public StructuredQuery parse(
             @RequestParam("q") String q,

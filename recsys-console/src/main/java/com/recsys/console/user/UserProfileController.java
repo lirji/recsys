@@ -19,6 +19,7 @@ public class UserProfileController {
         this.service = service;
     }
 
+    @org.springframework.security.access.prepost.PreAuthorize("hasRole('ADMIN') and @resourceAccess.userAction(#id,'view')")
     @GetMapping("/{id}")
     public UserProfileView get(@PathVariable long id) {
         return service.get(id);

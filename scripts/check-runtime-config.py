@@ -12,7 +12,7 @@ import sys
 import time
 from pathlib import Path
 from urllib.parse import urlencode
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 INFRA = ("recsys-postgres", "recsys-redis", "recsys-kafka", "recsys-nacos")
 SERVICE = {
@@ -324,6 +324,9 @@ def switches(services):
     engine = services["rec-engine"]["environment"]
     for key in ("AD_CATALOG_ADMISSION", "AD_CATALOG_STRICT_HEADERS"):
         require(gateway.get(key) == catalog.get(key), "目录节点开关不一致 " + key)
+    if "catalog-commands" in keys:
+        require(catalog.get("AD_CATALOG_RELIABLE") == "true"
+                and catalog.get("AD_CATALOG_STRICT_HEADERS") == "true", "目录停写仍需保留可靠查询和严格头")
     if catalog.get("AD_CATALOG_ADMISSION") == "true" or "catalog-writes" in keys:
         require(
             all(
@@ -335,6 +338,8 @@ def switches(services):
         )
     versions = "RECSYS_EXPERIMENT_VERSIONS_ENABLED"
     require(gateway.get(versions) == engine.get(versions), "实验版本开关不一致")
+    if "experiment-versions" in keys:
+        require(engine.get(versions) == "true", "实验停写仍需保留版本查询")
     if engine.get(versions) == "true":
         require(engine.get("RECSYS_EXPERIMENT_VERSIONS_INSTANCE"), "缺少实验实例标识")
     if (
@@ -681,7 +686,7 @@ def inspect_stack(app, infra, stage):
     return registered
 
 
-def live(nodes):
+def live(nodes, services):
     gateway = "http://127.0.0.1:" + os.environ["GATEWAY_PORT"]
     nacos = (
         "http://127.0.0.1:" + os.environ["NACOS_PORT"] + "/nacos/v1/ns/instance/list?"
@@ -702,14 +707,25 @@ def live(nodes):
             and hosts[0]["port"] == port,
             "Nacos 接流集合不符 " + name,
         )
+    # 仅向本次本机网关提供管理读取凭据，避免向注册中心传递。
+    token = os.getenv("RECSYS_PROBE_TOKEN")
+    if not token:
+        require(services["gateway"]["environment"].get("RECSYS_EDGE_CASDOOR") != "true",
+                "OIDC 健康核验需要 RECSYS_PROBE_TOKEN")
+        token = read(Request(gateway + "/api/auth/login", data=b'{"username":"admin","password":"admin"}',
+                             headers={"Content-Type": "application/json"}))["token"]
+
+    def management(path):
+        return read(Request(gateway + path, headers={"Authorization": "Bearer " + token}))
+
     up = {
         s["service"]
-        for s in read(gateway + "/api/console/system/health")
+        for s in management("/api/console/system/health")
         if s["kind"] == "app" and s["status"] == "UP"
     }
     require(up == set(nodes), "网关健康集合不匹配")
     require(
-        isinstance(read(gateway + "/api/console/items?ids=1"), list), "标题接口响应异常"
+        isinstance(management("/api/console/items?ids=1"), list), "标题接口响应异常"
     )
     print("就绪", *sorted(up))
 
@@ -726,7 +742,7 @@ def main():
         try:
             nodes = inspect_stack(app, infra, args.stage)
             if args.stage == "live":
-                live(nodes)
+                live(nodes, app["services"])
             return
         except (ValueError, OSError, subprocess.SubprocessError) as exc:
             if args.stage != "live" or time.monotonic() >= deadline:
