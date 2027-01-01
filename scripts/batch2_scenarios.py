@@ -361,7 +361,13 @@ def failure_location(exc):
         if file.parent == Path(__file__).parent and re.fullmatch(r'[a-z0-9_]+[.]py', file.name):
             locations.append(dict(file=file.name, function=code.co_name, line=frame.tb_lineno))
         frame = frame.tb_next
-    return dict(error=type(exc).__name__, locations=locations[-8:])
+    evidence = dict(error=type(exc).__name__, locations=locations[-8:])
+    # 浏览器仅允许登记固定阶段和标准错误名，排除请求、凭据及个人标识。
+    if isinstance(exc, ValueError) and re.fullmatch(
+            r'browser (begin|discovery|callback|click|credentials|delivery|preferences|visible)'
+            r'(-[1-5][0-9]{2})?-(AssertionError|TimeoutError|TypeError|Error)', str(exc)):
+        evidence['browserStage'] = str(exc).split(' ')[1]
+    return evidence
 
 
 def execute(b, root, plan, resources):
