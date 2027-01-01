@@ -60,6 +60,11 @@ class SimulationWorkerFlowIT {
 
     @Test void frozenFileHttpAndStandaloneWorker() throws Exception {
         setup();
+        // 隔离库禁止出现投放表。其余三类写探针同时核对表和序列，避免漏掉先写后删。
+        String servingTables="SELECT count(*) FROM pg_class WHERE relname IN ('ad_servable','ad_event','ad_budget','ad_reservation')";
+        assertEquals(0,db.queryForObject(servingTables,Integer.class));
+        var probes=List.of("billing_ledger","user_behavior","experiment_assignment");
+        for(String table:probes)db.execute("CREATE TABLE "+table+"(id bigserial primary key)");
         var f=new SimulationCatalogPostgresTest();
         f.seed();
         db.execute("TRUNCATE simulation_v1.command,simulation_v1.run,simulation_v1.source,simulation_v1.trajectory");
@@ -94,6 +99,16 @@ class SimulationWorkerFlowIT {
                 .andExpect(jsonPath("$.result.forecast.spendMicros").value("2640000"))
                 .andExpect(jsonPath("$.result.comparison.spendErrorMicros").value("0"))
                 .andExpect(jsonPath("$.result.intervals.repetitions").value(200));
+        assertEquals(0,db.queryForObject(servingTables,Integer.class));
+        for(String table:probes) {
+            assertEquals(0,db.queryForObject("SELECT count(*) FROM "+table,Integer.class));
+            assertFalse(db.queryForObject("SELECT is_called FROM "+table+"_id_seq",Boolean.class));
+        }
         assertEquals(1,db.queryForObject("SELECT count(*) FROM simulation_v1.run WHERE result IS NOT NULL",Integer.class));
+        // 最后才放入同名空表，验证混库时拒绝继续服务，不修改权限函数。
+        db.execute("CREATE TABLE ad_event(id bigint primary key)");
+        var denied=assertThrows(com.recsys.platform.web.PublicHttpException.class,()->f.service.inputs(7,0,5));
+        assertEquals(403,denied.getStatusCode().value());
+        assertEquals(0,db.queryForObject("SELECT count(*) FROM ad_event",Integer.class));
     }
 }

@@ -99,6 +99,10 @@ public final class CatalogBusinessSteps {
                 before=required(business.ad(owner,request.adId()));
                 var aggregate=business.lockAggregate(shard,before.adId());
                 if(aggregate==null || aggregate.deleted() || aggregate.advertiserId()!=owner)throw failure(Failure.NOT_READY);
+                // 子资源也占用同一聚合版本；旧确认在占用前拒绝，不留下版本空洞。
+                if(m.kind()==Kind.AD_REVIEW && (!"pending_review".equals(before.reviewStatus())
+                        || !Objects.equals(m.expectedVersion(),aggregate.lastMaterializedVersion())
+                        || aggregate.reservedVersion()!=aggregate.lastMaterializedVersion()))throw failure(Failure.CONFLICT);
                 affected(business.reserveVersion(shard,before.adId(),aggregate.reservedVersion()));version=aggregate.reservedVersion()+1;
                 desired=CatalogBusinessPolicy.ad(owner,before.adId(),before,m);
             }
@@ -179,7 +183,16 @@ public final class CatalogBusinessSteps {
                 var r=owner.root();Double spent=frozen.spent();
                 response=new AdvertiserView(r.advertiserId(),r.name(),r.dailyBudget(),r.status(),spent,spent==null?null:Math.round(Math.max(0,r.dailyBudget()-spent)*100)/100.0);
             } else {
-                if(update){affected(business.updateAd(owner.desired()));effects.add(new Effect("ad","UPDATE",owner.desired().adId()));}
+                if(m.kind()==Kind.AD_REVIEW) {
+                    // 同一物理事务锁定版本直到事件写入；零行命中绝不发布成功事件。
+                    var current=business.lockAggregate(shard,m.resourceId());
+                    if(current==null || current.deleted() || current.advertiserId()!=claim.advertiserId()
+                            || current.reservedVersion()!=owner.version()
+                            || !Objects.equals(m.expectedVersion(),current.lastMaterializedVersion())
+                            || owner.version()!=current.lastMaterializedVersion()+1
+                            || business.applyReview(owner.desired(),current.lastMaterializedVersion(),m.expectedVersion())!=1)throw failure(Failure.CONFLICT);
+                    effects.add(new Effect("ad","UPDATE",m.resourceId()));
+                } else if(update){affected(business.updateAd(owner.desired()));effects.add(new Effect("ad","UPDATE",owner.desired().adId()));}
                 if(m.kind()!=Kind.AD_DELETE) {
                     var event=assembler.event(claim.key(),owner,frozen.children(),frozen.embedding(),false);
                     outbox.append(claim.key(),"FINAL",event,codec.encode(event));affected(business.materialize(shard,event.adId(),event.aggregateVersion(),event.eventId(),false));

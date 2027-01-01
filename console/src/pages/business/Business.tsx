@@ -16,6 +16,7 @@ import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useSessionValue } from '../../hooks/useSessionValue';
 import { useCatalogOrigin } from '../../components/adv/useCatalogOrigin';
 import PageHeader from '../../components/PageHeader';
+import { AccountDrill } from '../adv/DailyReport';
 import { features } from '../../config/features';
 import { useRead, type Access, type Row, type Page, type Filter } from './api';
 import CatalogActions from './CatalogActions';
@@ -278,6 +279,12 @@ function ListPage({ kind, access }: { kind: string; access: Access }) {
                 <div>
                   <dt>广告收入</dt>
                   <dd>账本未接入</dd>
+                  {features.dailyReports && (
+                    <dd>
+                      正式收入不可用。隔离日账按账户核对，不区分场景。
+                      <AccountDrill day={filter.date} />
+                    </dd>
+                  )}
                 </div>
               </dl>
               <Typography.Text className="business-note">

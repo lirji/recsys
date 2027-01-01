@@ -25,7 +25,8 @@ class ConsoleBoundaryTest {
         var client = WebTestClient.bindToWebHandler(x -> x.getResponse().setComplete())
                 .webFilter(new WebFilterChainProxy(chain)).build();
         client.post().uri("/api/debug/decisions").exchange().expectStatus().is4xxClientError();
-        for(String route:List.of("operation-access","campaign-commands/a","campaigns","groups/4/ads","simulations",
+        client.get().uri("/api/advertiser/review-queue").exchange().expectStatus().is4xxClientError();
+        for(String route:List.of("daily-report","operation-access","campaign-commands/a","campaigns","groups/4/ads","simulations",
                 "simulation-commands/a","finance/entries","conversion-events"))
             client.get().uri("/api/advertiser/7/"+route).exchange().expectStatus().is4xxClientError();
         client.get().uri("/api/me/preferences").exchange().expectStatus().is4xxClientError();

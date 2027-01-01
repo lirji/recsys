@@ -32,6 +32,13 @@ public interface CatalogBusinessMapper {
     int materialize(@Param("shard") int shard,@Param("ad") long ad,@Param("version") long version,@Param("event") String event,@Param("deleted") boolean deleted);
     int insertRoot(@Param("root") Root root);
     int updateRoot(@Param("root") Root root);
+    record Review(long advertiserId,long adId,String title,String status,String reason,long version,Instant changedAt) {}
+    List<Review> reviews(@Param("shard") int shard,@Param("owners") List<Long> owners,@Param("status") String status,
+                         @Param("after") long after,@Param("ad") Long ad,@Param("from") Instant from,@Param("to") Instant to);
+    record Decision(long version,Instant atTime,byte[] payload) {}
+    List<Decision> decisions(@Param("shard") int shard,@Param("owner") long owner,@Param("ad") long ad,
+                             @Param("source") java.util.UUID source,@Param("version") long version);
+    int applyReview(@Param("ad") Ad ad,@Param("lockedVersion") long lockedVersion,@Param("expected") long expected);
     int updateAd(@Param("ad") Ad ad);
     int deleteAd(@Param("owner") long owner,@Param("ad") long ad);
     int updateBidword(@Param("word") BidwordView word);

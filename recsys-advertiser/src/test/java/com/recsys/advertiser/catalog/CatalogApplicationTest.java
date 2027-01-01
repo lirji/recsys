@@ -90,6 +90,7 @@ class CatalogApplicationTest {
         env.put("AD_CATALOG_WORKER",Boolean.toString(worker));env.put("AD_CATALOG_RELAY",Boolean.toString(relay));env.put("AD_CATALOG_RECOVERY",Boolean.toString(recovery));
         env.put("AD_CATALOG_SOURCE_ID",SOURCE.toString());env.put("AD_CATALOG_WRITER_NAME",name);env.put("CATALOG_WRITER_ID",name.equals("http-a")?"8":"9");env.put("AD_CATALOG_PUBLISH","false");
         env.put("CATALOG_FIXTURE_READY",ready.toString());
+        env.put("AD_CATALOG_REVIEWS","true");
         env.put("AD_CATALOG_STRICT_HEADERS",overrides.getOrDefault("AD_CATALOG_RELIABLE","true"));
         env.put("RECSYS_INTEGRATION_SCOPE","catalog-fixture");
         if (!overrides.containsKey("AUTHZ_SERVER_URL")) env.put("AUTHZ_SERVER_URL",localAuthorization());
@@ -394,7 +395,8 @@ class CatalogApplicationTest {
         assertThat(creative.statusCode()).isEqualTo(200);long creativeId=fixture.object.readTree(creative.body()).get("creativeId").longValue();
         assertThat(call(app,"PUT","/api/advertiser/creative/"+creativeId,"{\"status\":\"paused\"}","owner","ADVERTISER",UUID.randomUUID()).statusCode()).isEqualTo(200);
         assertThat(call(app,"PUT","/api/advertiser/ad/102/status?status=paused",null,"owner","ADVERTISER",UUID.randomUUID()).statusCode()).isEqualTo(200);
-        assertThat(call(app,"POST","/api/advertiser/ad/102/review?decision=reject&reason=review-test",null,"reviewer","ADMIN",UUID.randomUUID()).statusCode()).isEqualTo(200);
+        assertThat(call(app,"POST","/api/advertiser/ad/102/submit-review",null,"owner","ADVERTISER",UUID.randomUUID()).statusCode()).isEqualTo(200);
+        assertThat(call(app,"POST","/api/advertiser/ad/102/review?expectedVersion=7&decision=reject&reason=review-test",null,"reviewer","ADMIN",UUID.randomUUID()).statusCode()).isEqualTo(200);
         assertThat(call(app,"POST","/api/advertiser/ad/102/submit-review",null,"owner","ADVERTISER",UUID.randomUUID()).statusCode()).isEqualTo(200);
         assertThat(fixture.business.ad(1,102).reviewStatus()).isEqualTo("pending_review");
         UUID deleteWord=UUID.randomUUID();for(int retry=0;retry<2;retry++)assertThat(call(app,"DELETE","/api/advertiser/bidword/"+wordId,null,"owner","ADVERTISER",deleteWord).statusCode()).isEqualTo(200);

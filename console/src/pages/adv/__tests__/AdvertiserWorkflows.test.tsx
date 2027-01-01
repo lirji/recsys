@@ -47,6 +47,7 @@ const permissions: AdvertiserPermissions = {
   manageAdvertiser: false,
 };
 const sample: AdView = {
+  reviewVersion: '3',
   adId: id,
   advertiserId: '1',
   itemId: '10',
@@ -162,7 +163,7 @@ it('驳回失败保留原因，成功后读取实际审核状态，不显示示�
   fireEvent.click(within(dialog).getByRole('button', { name: /确\s*定|OK/ }));
   await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
   expect(screen.getByText('审核说明').closest('tr')).toHaveTextContent('补充落地页');
-  expect(api.reviewAd).toHaveBeenLastCalledWith(id, 'reject', '补充落地页', '1');
+  expect(api.reviewAd).toHaveBeenLastCalledWith(id, 'reject', '补充落地页', '1', '3');
 });
 
 it('写入进行中阻止重复审核请求', async () => {
@@ -177,7 +178,9 @@ it('写入进行中阻止重复审核请求', async () => {
   const approve = await screen.findByRole('button', { name: '审核通过' });
   await waitFor(() => expect(approve).toBeEnabled());
   fireEvent.click(approve);
-  fireEvent.click(approve);
+  const ok = within(await screen.findByRole('dialog')).getByRole('button', { name: /确\s*定|OK/ });
+  fireEvent.click(ok);
+  fireEvent.click(ok);
   expect(api.reviewAd).toHaveBeenCalledTimes(1);
   expect(approve).toBeDisabled();
   finish({ ...sample, reviewStatus: 'approved' });

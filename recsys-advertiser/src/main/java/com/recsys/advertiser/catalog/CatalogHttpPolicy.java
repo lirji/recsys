@@ -91,7 +91,7 @@ public class CatalogHttpPolicy implements HandlerInterceptor, WebMvcConfigurer {
         // 仅接受会进入命令载荷的查询参数，防止异参因 Spring 忽略未知参数而错误重放。
         Set<String> params = switch (method.getMethod().getName()) {
             case "setStatus" -> Set.of("status");
-            case "review" -> Set.of("decision", "reason");
+            case "review" -> Set.of("decision", "reason", "expectedVersion");
             default -> Set.of();
         };
         if (!params.containsAll(request.getParameterMap().keySet())) throw badRequest();

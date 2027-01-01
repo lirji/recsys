@@ -1,3 +1,6 @@
+import { features } from '../../config/features';
+import DailyReport from './DailyReport';
+import Access from './pilot/Access';
 import { useEffect, useMemo } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Alert, Button, Card, Grid, Space, Table } from 'antd';
@@ -56,6 +59,14 @@ export default function AdvertiserReport() {
         />
       ) : (
         <>
+          {identity && features.dailyReports && (
+            <>
+              <Access owner={advertiserId} />
+              <Access owner={advertiserId} area="finance">
+                {(scope) => <DailyReport scope={scope} />}
+              </Access>
+            </>
+          )}
           {SANDBOX_RECONCILIATION_ENABLED && (
             <SandboxBillingReportPanel
               key={advertiserId}

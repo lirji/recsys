@@ -68,6 +68,7 @@ public class GatewaySecurityConfig {
                     .pathMatchers(com.recsys.platform.security.ConsoleRoutes.retired()).denyAll()
                     .pathMatchers(com.recsys.platform.security.ConsoleRoutes.management()).denyAll()
                     .pathMatchers(BehaviorBatchGate.PREFIX, "/api/me/**", "/api/delivery/v1/**", "/api/partners/**", "/api/debug/**", "/api/console/**", "/api/experiment/versions/**", "/api/experiment/commands/**",
+                            "/api/advertiser/review-queue", "/api/advertiser/*/daily-report/**",
                             "/api/advertiser/catalog-capabilities", "/api/advertiser/search", "/api/advertiser/*/ad/search",
                             "/api/advertiser/*/operation-access", "/api/advertiser/*/campaign-commands/**",
                             "/api/advertiser/*/campaigns/**", "/api/advertiser/*/groups/**", "/api/advertiser/*/finance/**",

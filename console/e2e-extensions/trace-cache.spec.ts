@@ -45,6 +45,13 @@ test('调用树每次到达 HTTP 服务时都禁止缓存', async ({ page }) => 
         }
       }
       if (path === '/favicon.ico') return data({}, 404);
+      if (path === '/api/advertiser/permissions')
+        return data({
+          reviewAds: false,
+          editAds: false,
+          createAdvertiser: false,
+          manageAdvertiser: false,
+        });
       if (path === '/api/recommend') return data({ userId: 1, scene: 'feed', traceId, items: [] });
       if (path === '/api/console/system/health') return data([]);
       if (path === '/api/console/system/metrics')

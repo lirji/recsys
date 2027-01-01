@@ -4,6 +4,12 @@
 
 ---
 
+# 独立任务 · 2027-01-01 控制台 D 阶段
+
+B 基线 `3351195a`，分支 `feat/console-d`。审核与隔离日账 `fa50eda5`，控制台与试点联调 `ccc103ee`，模拟防混库 `d17b32f4`，独占登录验证 `8c059dbf`。全量 verify 因未改动的 RealtimeProjectionRedisTest.java:72 失败停在召回模块，独立复现，保留任务分支待集成，验证与回退见 [CONSOLE_D.md](docs/plans/recsys-upgrade/CONSOLE_D.md)。Q6 未签收，正式收入保持不可用。仅隔离验收，未部署。
+
+---
+
 # 独立任务 · 2027-01-01 控制台 B 阶段
 
 基线 `e29fa7f6`，分支 `feat/console-b`。后端 `f5a2377f`、控制台 `9e76871d`、隔离联调 `707c2d52`、预览隔离与网关测试 `6a195bd2`。本地分段验证通过，条件跳过与复验、默认关闭的功能、演示种子和回退见 [CONSOLE_B.md](docs/plans/recsys-upgrade/CONSOLE_B.md)。C、D 从含此记录的远程 main 同一提交起步。未启动后续阶段。用户追加要求为交付后更新本机 Docker 9095 栈并另起独立 B 演示，保留原栈配置和共享数据。

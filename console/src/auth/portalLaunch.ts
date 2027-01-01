@@ -16,7 +16,7 @@ export function sanitizeInternalPath(raw: unknown): string | null {
   const path = raw.split(/[?#]/)[0];
   if (
     !/^\/(?:[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*)?$/.test(path) ||
-    !/^\/(?:strategies|search-ops|recommendation-quality|dashboard|events|audit|users|items(?:\/[1-9]\d*)?|overview|recommend|search|search-ads|feed|query|recall-lab|strategy-lab|user-interests|user360|experiment|bucket-board|observability|alerts|diagnosis|ops(?:\/runs\/[\w-]+)?|(?:features|models)(?:\/[\w-]+\/versions\/[\w-]+)?|reports(?:\/[\w-]+)?|me\/(?:feed|preferences|search)|advertiser(?:\/ad\/[1-9]\d*|\/[1-9]\d*(?:\/(?:ads|report|simulation|conversions|finance|campaigns(?:\/[\w-]+(?:\/groups\/[\w-]+)?)?))?)?)?$/.test(
+    !/^\/(?:strategies|search-ops|recommendation-quality|dashboard|events|audit|users|items(?:\/[1-9]\d*)?|overview|recommend|search|search-ads|ad-reviews|feed|query|recall-lab|strategy-lab|user-interests|user360|experiment|bucket-board|observability|alerts|diagnosis|ops(?:\/runs\/[\w-]+)?|(?:features|models)(?:\/[\w-]+\/versions\/[\w-]+)?|reports(?:\/[\w-]+)?|me\/(?:feed|preferences|search)|advertiser(?:\/ad\/[1-9]\d*|\/[1-9]\d*(?:\/(?:ads|report|simulation|conversions|finance|campaigns(?:\/[\w-]+(?:\/groups\/[\w-]+)?)?))?)?)?$/.test(
       path,
     )
   )

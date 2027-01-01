@@ -46,11 +46,21 @@ export default function AdDetail() {
   const navigate = useNavigate();
   const { source } = useCatalogOrigin(false);
   const client = useQueryClient();
-  const query = useQuery({ queryKey: queryKeys.ad(adId), queryFn: () => getAd(adId) });
+  const query = useQuery({
+    queryKey: queryKeys.ad(adId),
+    queryFn: ({ signal }) => getAd(adId, signal),
+    retry: false,
+    gcTime: 0,
+  });
   const ad = query.data;
   const access = useAdvertiserPermissions(ad?.advertiserId, !!ad);
   const [editOpen, setEditOpen] = useState(false);
-  const [rejectOpen, setRejectOpen] = useState(false);
+  const [intent, setIntent] = useState<{
+    version: string;
+    decision: 'approve' | 'reject';
+    id: string;
+    owner: string;
+  }>();
   const [reason, setReason] = useState('');
   const [form] = Form.useForm<AdUpsert>();
   const [busy, setBusy] = useState(false);
@@ -76,9 +86,14 @@ export default function AdDetail() {
         else navigate(path, { replace: true });
       } else await client.invalidateQueries({ queryKey: queryKeys.ad(adId) });
       await client.invalidateQueries({ queryKey: queryKeys.ads(ad!.advertiserId) });
+      if (permission === 'reviewAds' && source === '/ad-reviews') navigate(-1);
       return true;
     } catch (error) {
-      showApiError(error, message.error);
+      if (permission === 'reviewAds' && toApiError(error).status === 409) {
+        setIntent(undefined);
+        message.warning('广告或创意已变化，已取消确认。请核对最新版本。');
+        await query.refetch();
+      } else showApiError(error, message.error);
       void access.query.refetch();
       return false;
     } finally {
@@ -120,8 +135,21 @@ export default function AdDetail() {
   if (!ad) return null;
   const paused = ad.status === 'paused';
   const canEdit = access.can('editAds');
-  const canReview = access.can('reviewAds');
-  const reviewKnown = ['approved', 'pending_review', 'rejected'].includes(ad.reviewStatus ?? '');
+  const canReview =
+    access.can('reviewAds') &&
+    ad.reviewStatus === 'pending_review' &&
+    !!ad.reviewVersion &&
+    !query.isFetching;
+  const confirmable =
+    canReview &&
+    intent?.version === ad.reviewVersion &&
+    intent?.id === adId &&
+    intent.owner === ad.advertiserId;
+  const openReview = (decision: 'approve' | 'reject') => {
+    if (!canReview || !ad.reviewVersion) return;
+    setReason('');
+    setIntent({ decision, version: ad.reviewVersion, id: adId, owner: ad.advertiserId });
+  };
 
   const openEdit = () => {
     // 只在用户打开时取快照，后台刷新不能覆盖尚未保存的输入。
@@ -143,7 +171,9 @@ export default function AdDetail() {
         title={`广告 #${ad.adId}`}
         accent={ACCENTS.ad}
         extra={
-          source === `/advertiser/${ad.advertiserId}/report` ? (
+          source === '/ad-reviews' ? (
+            <Button onClick={() => navigate(-1)}>返回审核队列</Button>
+          ) : source === `/advertiser/${ad.advertiserId}/report` ? (
             <Button onClick={() => navigate(-1)}>返回投放报表</Button>
           ) : source === `/advertiser/${ad.advertiserId}/ads` ? (
             <Button onClick={() => navigate(-1)}>返回广告列表</Button>
@@ -209,6 +239,24 @@ export default function AdDetail() {
           <Descriptions.Item label="审核状态">
             <ReviewStatusTag status={ad.reviewStatus} />
           </Descriptions.Item>
+          {ad.reviewVersion && (
+            <Descriptions.Item label="目录版本">{ad.reviewVersion}</Descriptions.Item>
+          )}
+          {ad.history?.length ? (
+            <Descriptions.Item label="最近审核">
+              {ad.history.map((h) => (
+                <div key={h.version}>
+                  版本 {h.version} · {new Date(h.at).toLocaleString()} ·{' '}
+                  {['approve', 'approved', 'pass'].includes(h.decision)
+                    ? '通过'
+                    : ['reject', 'rejected', 'deny'].includes(h.decision)
+                      ? '驳回'
+                      : '其他'}{' '}
+                  {h.reason}
+                </div>
+              ))}
+            </Descriptions.Item>
+          ) : null}
           <Descriptions.Item label="审核说明">
             {ad.reviewReason || '暂无审核说明'}
           </Descriptions.Item>
@@ -222,25 +270,12 @@ export default function AdDetail() {
           </Button>
           <Button
             type="primary"
-            disabled={!canReview || busy || !reviewKnown || ad.reviewStatus === 'approved'}
-            onClick={() =>
-              act(
-                'reviewAds',
-                () => reviewAd(adId, 'approve', undefined, ad.advertiserId),
-                '审核已通过',
-              )
-            }
+            disabled={!canReview || busy}
+            onClick={() => openReview('approve')}
           >
             审核通过
           </Button>
-          <Button
-            danger
-            disabled={!canReview || busy || !reviewKnown || ad.reviewStatus === 'rejected'}
-            onClick={() => {
-              setReason('');
-              setRejectOpen(true);
-            }}
-          >
+          <Button danger disabled={!canReview || busy} onClick={() => openReview('reject')}>
             驳回
           </Button>
           <Button
@@ -300,33 +335,59 @@ export default function AdDetail() {
         </Form>
       </Modal>
       <Modal
-        title="驳回广告"
-        open={rejectOpen}
+        title={intent?.decision === 'reject' ? '驳回广告' : '确认审核通过'}
+        open={!!intent}
         confirmLoading={busy}
-        okButtonProps={{ disabled: !canReview }}
+        okButtonProps={{ disabled: !confirmable }}
         cancelButtonProps={{ disabled: busy }}
         closable={!busy}
         maskClosable={!busy}
         onOk={async () => {
+          if (!intent || !confirmable) return;
+          const reject = intent.decision === 'reject';
           if (
             await act(
               'reviewAds',
-              () => reviewAd(adId, 'reject', reason, ad.advertiserId),
-              '已驳回',
+              () =>
+                reviewAd(
+                  adId,
+                  intent.decision,
+                  reject ? reason : undefined,
+                  ad.advertiserId,
+                  intent.version,
+                ),
+              reject ? '已驳回' : '审核已通过',
             )
           )
-            setRejectOpen(false);
+            setIntent(undefined);
         }}
-        onCancel={() => !busy && setRejectOpen(false)}
+        onCancel={() => !busy && setIntent(undefined)}
       >
-        <Input.TextArea
-          aria-label="驳回原因"
-          rows={3}
-          placeholder="驳回原因(可选)"
-          value={reason}
-          disabled={busy || !canReview}
-          onChange={(e) => setReason(e.target.value)}
-        />
+        <p>
+          账户 #{ad.advertiserId} · 广告 #{adId} · 版本 {intent?.version}
+        </p>
+        <p>
+          {ad.title} · {ad.landingUrl}
+        </p>
+        {ad.creatives.map((c) => (
+          <p key={c.creativeId}>
+            创意 #{c.creativeId} · {c.title} · {c.landingUrl}
+          </p>
+        ))}
+        {intent && intent.version !== ad.reviewVersion && (
+          <Alert type="warning" message="版本已更新，请关闭后重新核对" />
+        )}
+        {intent?.decision === 'reject' && (
+          <Input.TextArea
+            maxLength={500}
+            aria-label="驳回原因"
+            rows={3}
+            placeholder="驳回原因(可选)"
+            value={reason}
+            disabled={busy || !canReview}
+            onChange={(e) => setReason(e.target.value)}
+          />
+        )}
       </Modal>
     </Space>
   );

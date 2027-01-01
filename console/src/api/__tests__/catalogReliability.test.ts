@@ -93,7 +93,7 @@ it('14 种写按同一可靠协议校验，每次显式操作新编号，开户�
   await api.createAd(owner, input);
   await api.updateAd('2', input, owner);
   await api.setAdStatus('2', 'active', owner);
-  await api.reviewAd('2', 'reject', '理由', owner);
+  await api.reviewAd('2', 'reject', '理由', owner, '7');
   await api.submitReview('2', owner);
   await api.deleteAd('2', owner);
   await api.createCreative('2', input, owner);
@@ -109,7 +109,7 @@ it('14 种写按同一可靠协议校验，每次显式操作新编号，开户�
   expect(configs[0].headers[scope]).toBeUndefined();
   expect(configs.slice(1).every((c) => c.headers[scope] === owner)).toBe(true);
   expect(new Set(configs.map((c) => c.headers[echo])).size).toBe(14);
-  expect(configs[5].params).toEqual({ decision: 'reject', reason: '理由' });
+  expect(configs[5].params).toEqual({ decision: 'reject', reason: '理由', expectedVersion: '7' });
   expect(fake.get).toHaveBeenCalledTimes(14);
   expect(recentCatalogWrites().every((c) => c.state === 'confirmed')).toBe(true);
   expect(JSON.stringify(recentCatalogWrites())).not.toMatch(/理由|关键字|待保存/);

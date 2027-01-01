@@ -16,6 +16,7 @@ import { personalEnabled, personalSearch } from './config/personal';
 import type { Role } from './api/auth';
 
 const StrategyOperations = lazyPage(() => import('./pages/operations/Operations'));
+const AdReviews = lazyPage(() => import('./pages/adv/AdReviews'));
 const Business = lazyPage(() => import('./pages/business/Business'));
 const DecisionPanel = lazyPage(() => import('./components/debug/DecisionPanel'));
 
@@ -260,6 +261,16 @@ export default function AppRoutes() {
             }
           />
 
+          {features.adReviews && (
+            <Route
+              path="/ad-reviews"
+              element={
+                <RequireRole roles={['ADMIN', 'ADVERTISER']}>
+                  <AdReviews />
+                </RequireRole>
+              }
+            />
+          )}
           <Route
             path="/advertiser"
             element={

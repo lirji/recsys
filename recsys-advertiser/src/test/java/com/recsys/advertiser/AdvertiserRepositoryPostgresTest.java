@@ -154,7 +154,10 @@ class AdvertiserRepositoryPostgresTest {
         http.perform(put("/api/advertiser/ad/" + ad).contentType("application/json")
                 .content("{\"audienceId\":-1}" )).andExpect(status().isBadRequest());
         http.perform(post("/api/advertiser/ad/" + ad + "/review").param("decision", "reject").param("reason", "需要修改落地页"))
-                .andExpect(status().isOk());
+                .andExpect(status().isServiceUnavailable());
+        assertThat(repository.findAdRow(ad).reviewStatus()).isNotEqualTo("rejected");
+        // 无可靠路由时只核对旧回执的读取兼容性，模拟既有审核记录。
+        assertThat(repository.setAdReview(ad,"rejected","需要修改落地页")).isOne();
         var rejected = json.readTree(http.perform(get("/api/advertiser/ad/" + ad))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString(java.nio.charset.StandardCharsets.UTF_8));
         assertThat(rejected.get("reviewStatus").asText()).isEqualTo("rejected");

@@ -1,3 +1,5 @@
+import { AccountDrill } from '../adv/DailyReport';
+import { features } from '../../config/features';
 import ErrorBoundary from '../../components/ErrorBoundary';
 import { formatError } from '../../api/errors';
 import SandboxSearchAdsConsole from './SandboxSearchAdsConsole';
@@ -406,8 +408,25 @@ function LegacySearchAdsConsole() {
   );
 }
 
+const SettlementLookup = lazy(() => import('./SettlementLookup'));
 export default function SearchAdsConsole() {
   const [mode, setMode] = useState('existing');
+  if (features.dailyReports)
+    return (
+      <div className="ad-work">
+        <Card size="small" title="候选与投放凭证">
+          <p>
+            候选及报价不证明已投放。点击需核验曝光凭证，转化需有效归因依据，独立转化按订单原号查询。仅凭广告编号不能回传。
+          </p>
+          <p>在账户报表核对已入账与未决金额，或按授权进入隔离模拟。模拟不会产生投放凭证。</p>
+          <AccountDrill />
+          <Suspense fallback={null}>
+            <SettlementLookup />
+          </Suspense>
+        </Card>
+        <LegacySearchAdsConsole />
+      </div>
+    );
   const existing =
     import.meta.env.VITE_SANDBOX_EXPOSURE_ENABLED === 'true' ? (
       <SandboxSearchAdsConsole />
