@@ -61,16 +61,28 @@ public class Batch2FeedbackHost extends VersionedSeenKafkaRedisTest {
                 source=new DbSeenItemsSource(sessions.getMapper(EngineBehaviorMapper.class));
             } else source=new ReplicaSeenItemsSource(redis);
             var props=new RecEngineProperties();
-            props.getCache().setFeedbackGenerations(true);
-            props.getCache().setStrictFreshness(true);
+            boolean strict=args[3].equals("strict");
+            props.getCache().setFeedbackGenerations(strict);
+            props.getCache().setCandidateChecks(args[3].equals("candidate"));
+            props.getCache().setResultEnabled(!args[3].equals("disabled"));
+            props.getCache().setStrictFreshness(strict);
             props.getCache().setCoalesceWaitMs(2000);
             props.getCache().setActiveTtlSeconds(3);
             props.getCache().setRecTtlSeconds(3);
             var meters=new SimpleMeterRegistry();
             var calls=new AtomicInteger();
             var hits=new AtomicInteger();
+            var writes=new AtomicInteger();
+            var unknown=meters.counter("recsys.recommend.result.cache.events","reason","feedback_unknown");
+            var keyName=new java.util.concurrent.atomic.AtomicReference<String>();
             var cache=new RecCache(redis,JSON,props,meters) {
+                @Override public void put(Scope key,List<RecommendItem> items,String bucket,long changed){
+                    writes.incrementAndGet();
+                    super.put(key,items,bucket,changed);
+                }
                 @Override public CacheEntry get(Scope key) {
+                    keyName.set(key.feedback()==null?RedisKeys.recommendResult(key.userId(),key.scene(),key.size(),key.version()):
+                            RedisKeys.recommendSnapshot(key.userId(),key.scene(),key.size(),key.version(),key.feedback()));
                     var result=super.get(key);
                     if(result!=null)hits.incrementAndGet();
                     return result;
@@ -98,10 +110,14 @@ public class Batch2FeedbackHost extends VersionedSeenKafkaRedisTest {
             var select=Arrays.stream(RecommendOrchestrator.class.getDeclaredMethods())
                     .filter(m->m.getName().equals("selectInputs")).findFirst().orElseThrow();
             select.setAccessible(true);
-            select.invoke(engine,"","legacy",OWNER,"test",Optional.empty(),Optional.empty(),null);
+            select.invoke(engine,"","legacy",strict?OWNER:"","test",Optional.empty(),Optional.empty(),null);
             var input=new java.io.BufferedReader(new java.io.InputStreamReader(System.in,java.nio.charset.StandardCharsets.UTF_8));
             for(String line;(line=input.readLine())!=null;) {
-                long id=Long.parseLong(line);
+                boolean compat=line.startsWith("compat:");
+                long id=Long.parseLong(compat?line.substring(7):line);
+                props.getCache().setStrictFreshness(strict && !compat);
+                int writesBefore=writes.get();
+                double unknownBefore=unknown.count();
                 var row=new TreeMap<String,Object>();
                 row.put("pid",ProcessHandle.current().pid());
                 row.put("user",id);
@@ -112,6 +128,9 @@ public class Batch2FeedbackHost extends VersionedSeenKafkaRedisTest {
                     row.put("exposures",page.items().stream().map(RecommendItem::exposureId).toList());
                     row.put("status",200);
                 } catch(PublicHttpException rejected) {row.put("status",rejected.getStatusCode().value());}
+                row.put("cache",keyName.get());
+                row.put("unknown",unknown.count()-unknownBefore);
+                row.put("writes",writes.get()-writesBefore);
                 row.put("calls",calls.get());
                 row.put("hits",hits.get());
                 System.out.println("RX07 "+JSON.writeValueAsString(row));
@@ -121,16 +140,18 @@ public class Batch2FeedbackHost extends VersionedSeenKafkaRedisTest {
 
     static final class Engine implements AutoCloseable {
         final Process child;
-        Engine(String name, String source) throws Exception {
+        Engine(String name, String source) throws Exception {this(name,source,"strict");}
+        Engine(String name,String source,String profile) throws Exception {
             var builder=new ProcessBuilder("java","-Xmx384m","-XX:ActiveProcessorCount=2","-Drecsys.owner="+OWNER,
                     "-cp", System.getProperty("java.class.path"),Batch2FeedbackHost.class.getName(),
-                    source,REDIS.getHost(),""+REDIS.getMappedPort(6379));
+                    source,REDIS.getHost(),""+REDIS.getMappedPort(6379),profile);
             builder.environment().clear();
             if(source.equals("db"))builder.environment().putAll(Map.of("RX_URL",PG.getJdbcUrl()+(PG.getJdbcUrl().contains("?")?"&":"?")+"socketTimeout=1&connectTimeout=1","RX_USER",PG.getUsername(),
                     "RX_PASSWORD", PG.getPassword()));
             child=builder.redirectError(root.resolve(source+name+".log").toFile()).start();
         }
-        com.fasterxml.jackson.databind.JsonNode read(long user) throws Exception {
+        com.fasterxml.jackson.databind.JsonNode read(long user) throws Exception {return read(""+user);}
+        com.fasterxml.jackson.databind.JsonNode read(String user) throws Exception {
             child.outputWriter().write(user+"\n");
             child.outputWriter().flush();
             String line;
@@ -159,6 +180,150 @@ public class Batch2FeedbackHost extends VersionedSeenKafkaRedisTest {
         return repo;
     }
 
+    /** 每次写入通过行为仓储接受。副本只有在实际消费后才允许核对后继交付。 */
+    void apply(BehaviorEventRepository repo,BehaviorEventRelay relay,boolean replica,BehaviorEvent event) throws Exception {
+        assertEquals(BehaviorEventRepository.Acceptance.INSERTED,repo.accept(event));
+        if(!replica)return;
+        assertTrue(relay.relayOne());
+        var ref=event.exposureId();
+        var db=new JdbcTemplate(new DriverManagerDataSource(PG.getJdbcUrl(),PG.getUsername(),PG.getPassword()));
+        var id=db.queryForObject("SELECT event_id FROM behavior_event_outbox JOIN user_behavior ON behavior_id=user_behavior.id "+
+                "WHERE exposure_id=?",String.class,ref);
+        var query="SELECT partition_id,record_offset,status FROM seen_record WHERE convert_from(value_bytes,'UTF8')::json->>'eventId'=?";
+        await(()->!f.jdbc.queryForList(query,id).isEmpty(),15);
+        var row=f.jdbc.queryForMap(query,id);
+        waitOffset(LIVE,((Number)row.get("partition_id")).intValue(),((Number)row.get("record_offset")).longValue()+1);
+        assertEquals(event.action()==ActionType.IMPRESSION?"NO_EFFECT":"APPLIED",f.jdbc.queryForMap(query,id).get("status"));
+    }
+
+    /** 每个边界用独立用户。以实际剩余时间唤醒，不能从配置反推键尚未过期。 */
+    List<Object> matrix(String source,BehaviorEventRepository repo,BehaviorEventRelay relay,
+                        StringRedisTemplate redis,Engine strictA,Engine strictB) throws Exception {
+        boolean replica=source.equals("replica");
+        var rows=new ArrayList<>();
+        long user=830000;
+        for(var profile:List.of("strict","candidate","disabled")){
+            boolean strict=profile.equals("strict"),disabled=profile.equals("disabled");
+            try(var left=strict?null:new Engine(profile+"a",source,profile);
+                var right=strict?null:new Engine(profile+"b",source,profile)){
+                var a=strict?strictA:left;
+                var b=strict?strictB:right;
+                for(var phase:disabled?List.of("bypass"):List.of("hit","middle","edge","expired")){
+                    for(var action:List.of("click","duplicate","impression","all")){
+                        ++user;
+                        if(replica)SeenRedis.add(redis,user,21L);
+                        var record=new TreeMap<String,Object>();
+                        record.put("profile",profile);
+                        record.put("phase",phase);
+                        record.put("action",action);
+                        BehaviorEvent previous=null;
+                        if(action.equals("duplicate")){
+                            var old=a.read(user);
+                            record.put("old",old);
+                            previous=new BehaviorEvent(user,1L,ActionType.CLICK,1,"feed",null,System.currentTimeMillis(),
+                                    old.path("exposures").get(0).asText());
+                            apply(repo,relay,replica,previous);
+                        }
+                        var first=a.read(user);
+                        var second=a.read(user);
+                        record.put("first",first);
+                        record.put("second",second);
+                        var key=second.path("cache").asText();
+                        long ttl=disabled?-2:redis.getExpire(key,TimeUnit.MILLISECONDS);
+                        record.put("ttl",ttl);
+                        long target=switch(phase){case "middle" -> ttl/2;case "edge" -> 90;case "expired" -> -2;default -> ttl;};
+                        long remaining=ttl;
+                        while(remaining>target){
+                            Thread.sleep(Math.min(50,Math.max(1,remaining-target-20)));
+                            remaining=redis.getExpire(key,TimeUnit.MILLISECONDS);
+                        }
+                        record.put("remaining",remaining);
+                        if(previous!=null)record.put("retry",repo.accept(previous).name());
+                        else {
+                            var kind=action.equals("all")?ActionType.LIKE:action.equals("click")?ActionType.CLICK:ActionType.IMPRESSION;
+                            for(long item=1;item<=(action.equals("all")?4:1);item++)
+                                apply(repo,relay,replica,new BehaviorEvent(user,item,kind,1,"feed",null,System.currentTimeMillis(),
+                                        kind==ActionType.LIKE?UUID.randomUUID().toString():first.path("exposures").get(0).asText()));
+                        }
+                        record.put("later",b.read(user));
+                        record.put("again",a.read(user));
+                        rows.add(record);
+                    }
+                }
+            }
+        }
+        return rows;
+    }
+
+    /** 验证丢集合、丢元数据和实际暂停时的原坐标重投。恢复由受控 RESTORE 命令负责。 */
+    Map<String,Object> recoverReplica(SeenRecoveryFixture.Runtime live,Engine a,Engine b,long user,int p,long offset)
+            throws Exception {
+        var result=new TreeMap<String,Object>();
+        var seen=RedisKeys.seenItems(user);
+        var meta=RedisKeys.seenGeneration(user);
+        var original=f.at(LIVE,p,offset);
+        live.listener.stop();
+        long before=committed(LIVE,p);
+        publish(LIVE,p,user,original.valueBytes());
+        assertEquals(before,committed(LIVE,p));
+        assertNull(f.at(LIVE,p,before));
+        assertTrue(live.redis.delete(seen));
+        result.put("missingSet",List.of(a.read(user),b.read(user)));
+        assertTrue(live.redis.delete(meta));
+        SeenRedis.add(live.redis,user,21L);
+        var id=UUID.randomUUID();
+        live.recovery.requestRecovery(id,original.recordId(),SeenRecoveryService.Mode.RESTORE,original.digest(),
+                "owner","丢失集合后按原号恢复");
+        assertEquals("SUCCEEDED",live.recovery.advance(id).status());
+        assertEquals(Set.of("1","21"),live.redis.opsForSet().members(seen));
+        assertTrue(live.redis.delete(meta));
+        result.put("missingMetadata",List.of(a.read(user),b.read(user)));
+        live.listener.start();
+        waitOffset(LIVE,p,before+1);
+        var repeated=f.at(LIVE,p,before);
+        assertArrayEquals(original.valueBytes(),repeated.valueBytes());
+        assertEquals("APPLIED",repeated.status());
+        result.put("positions",List.of(before,committed(LIVE,p)));
+        result.put("members",new TreeSet<>(live.redis.opsForSet().members(seen)));
+        result.put("generation",SeenRedis.generation(live.redis,user).orElseThrow().generation());
+        return result;
+    }
+
+    /** 在同一个独占副本另取测试用户，运行合并请求及有界等待组件的全部断言。 */
+    static List<String> pressure(StringRedisTemplate redis) throws Exception {
+        var ran=new ArrayList<String>();
+        var method=Class.forName("com.recsys.recengine.FeedbackCacheProbe").getDeclaredMethod("run",StringRedisTemplate.class);
+        method.setAccessible(true);
+        method.invoke(null,redis);
+        ran.add(method.getDeclaringClass().getSimpleName()+"."+method.getName());
+        var type=Class.forName("com.recsys.recengine.CandidateFlightsTest");
+        var ctor=type.getDeclaredConstructor();
+        ctor.setAccessible(true);
+        for(var name:List.of("boundsWaitersAndDoesNotShareDeliveryIds","leaderFailureReleasesAllSlots","invalidationStormLeavesRoomForColdUsers")){
+            var test=type.getDeclaredMethod(name);
+            test.setAccessible(true);
+            test.invoke(ctor.newInstance());
+            ran.add(name);
+        }
+        return ran;
+    }
+
+    /** 独立线程记录可见区间。下界用前次未命中的请求开始时刻，避免缩小轮询误差。 */
+    static List<Long> observe(java.util.function.BooleanSupplier ready,long start,long deadline) throws Exception {
+        long lower=start,polls=0;
+        while(System.nanoTime()<deadline){
+            long attempt=System.nanoTime();
+            polls++;
+            boolean present=ready.getAsBoolean();
+            long end=System.nanoTime();
+            if(present && end<=deadline)return List.of(lower,end,polls);
+            if(present)break;
+            lower=attempt;
+            Thread.sleep(1);
+        }
+        return List.of(lower,-1L,polls);
+    }
+
     /** 每源独占进程与库。投影流只从实际发件读取；单调时钟覆盖受理、可读和下一页。 */
     List<Object> measure(String source,String mode) throws Exception {
         boolean replica=source.equals("replica");
@@ -169,6 +334,7 @@ public class Batch2FeedbackHost extends VersionedSeenKafkaRedisTest {
         setup();
         var dest=BehaviorEventRepository.Destination.LIVE;
         try(var live=runtime(LIVE);
+            var pool=java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor();
             var publisher=new BehaviorKafkaPublisher(new KafkaProducer<>(Map.of("bootstrap.servers",KAFKA.bootstrap(),
                     "key.serializer",StringSerializer.class,"value.serializer",StringSerializer.class,"acks","all")),
                     dest,topics.get(LIVE));
@@ -192,20 +358,33 @@ public class Batch2FeedbackHost extends VersionedSeenKafkaRedisTest {
                 String ref=first.get("exposures").get(0).asText();
                 var event=new BehaviorEvent(user,1L,ActionType.CLICK,1,"feed",null,System.currentTimeMillis(),ref);
                 long t0=System.nanoTime();
+                long deadline=t0+TimeUnit.SECONDS.toNanos(10);
+                var commit=pool.submit(()->observe(()->jdbc.queryForObject(
+                        "SELECT count(*) FROM feedback_v1.member WHERE user_id=? AND item_id=1",Integer.class,user)==1,
+                        t0,deadline));
+                var projection=replica?pool.submit(()->observe(()->live.redis.opsForSet().isMember("seen:"+user,"1"),
+                        t0,deadline)):commit;
                 record.put("accepted",repo.accept(event).toString());
                 long t1=System.nanoTime();
                 if(replica)assertTrue(relay.relayOne());
                 long publish=System.nanoTime();
-                if(replica)await(()->live.redis.opsForSet().isMember("seen:"+user,"1"),10);
-                else assertEquals(1,jdbc.queryForObject("SELECT count(*) FROM feedback_v1.member WHERE user_id=? AND item_id=1",
-                        Integer.class,user));
-                long t2=System.nanoTime();
-                record.put("later",page.read(user));
-                record.put("t",List.of(t0,t1,t2,System.nanoTime()));
+                var sample=projection.get(15,TimeUnit.SECONDS);
+                long t2=sample.get(1);
+                record.put("deadline",deadline);
+                record.put("sample",sample);
+                if(t2!=-1){
+                    record.put("later",page.read(user));
+                    record.put("t",List.of(t0,t1,t2,System.nanoTime()));
+                }else{
+                    assertEquals("delay",mode);
+                    record.put("t",Arrays.asList(t0,t1,null,null));
+                }
+                record.put("commit",commit.get(15,TimeUnit.SECONDS));
                 record.put("publish",publish);
-                var outbox=jdbc.queryForMap("SELECT event_id,status,wire_payload_sha256 FROM behavior_event_outbox o "
+                var outbox=jdbc.queryForMap("SELECT event_id,status,wire_payload_sha256,floor(extract(epoch FROM o.created_at)*1000)::bigint AS captured_ms, floor(extract(epoch FROM o.published_at)*1000)::bigint AS published_ms FROM behavior_event_outbox o "
                         +"JOIN user_behavior u ON u.id=o.behavior_id WHERE u.exposure_id=?",ref);
                 record.put("outbox",outbox);
+                if(t2==-1){result.add(record);continue;}
                 if(replica) {
                     var observed=f.jdbc.queryForMap("SELECT partition_id,record_offset,encode(sha256(value_bytes),'hex') AS sha,"
                             +"status FROM seen_record WHERE convert_from(value_bytes,'UTF8')::json->>'eventId'=?",outbox.get("event_id"));
@@ -223,14 +402,25 @@ public class Batch2FeedbackHost extends VersionedSeenKafkaRedisTest {
                         String count=(String)live.redis.opsForHash().get(key,"members");
                         live.redis.opsForHash().put(key,"members","999");
                         record.put("bad",List.of(a.read(user),b.read(user)));
+                        record.put("compat",a.read("compat:"+user));
                         live.redis.opsForHash().put(key,"members",count);
+                        if(n==rounds-1){
+                            var observed=(Map<?,?>)record.get("projection");
+                            record.put("loss",recoverReplica(live,a,b,user,((Number)observed.get("partition_id")).intValue(),
+                                    ((Number)observed.get("record_offset")).longValue()));
+                            record.put("pressure",pressure(live.redis));
+                        }
                     } else {
                         PG.getDockerClient().pauseContainerCmd(PG.getContainerId()).exec();
-                        try {record.put("bad",List.of(a.read(user),b.read(user)));}
+                        try {
+                            record.put("bad",List.of(a.read(user),b.read(user)));
+                            record.put("compat",a.read("compat:"+user));
+                        }
                         finally {PG.getDockerClient().unpauseContainerCmd(PG.getContainerId()).exec();}
                     }
                     record.put("recovered",List.of(a.read(user),b.read(user)));
                 }
+                if(mode.equals("fresh-page") && n==rounds-1)record.put("matrix",matrix(source,repo,relay,live.redis,a,b));
                 result.add(record);
             }
         }
@@ -263,6 +453,7 @@ public class Batch2FeedbackHost extends VersionedSeenKafkaRedisTest {
         long user=817013;
         String key=RedisKeys.seenItems(user);
         try(var live=runtime(LIVE);var client=SeenRecoveryFixture.admin(KAFKA.bootstrap())){
+            live.projection.enableGenerations(true);
             var topic=topics.get(LIVE);
             var cluster=client.describeCluster().clusterId().get(10,TimeUnit.SECONDS);
             var identity=client.describeTopics(List.of(topic)).allTopicNames().get(10,TimeUnit.SECONDS).get(topic).topicId().toString();
@@ -289,7 +480,8 @@ public class Batch2FeedbackHost extends VersionedSeenKafkaRedisTest {
                 assertEquals(1,committed(LIVE,0));
                 unacked.put("observed",point("record",List.of(record.status(),record.digest(),committed(LIVE,0))));
                 lost.put("trigger",point("members",live.redis.opsForSet().members(key)));
-                assertTrue(live.redis.delete(key));
+                assertEquals(2,SeenRedis.generation(live.redis,user).orElseThrow().generation());
+                assertEquals(2L,live.redis.delete(List.of(key,RedisKeys.seenGeneration(user))));
                 assertFalse(live.redis.hasKey(key));
                 lost.put("observed",point("size",live.redis.opsForSet().size(key)));
             }else if(stage.equals("replay") && request.path("site").asText().equals("new")){
@@ -311,6 +503,7 @@ public class Batch2FeedbackHost extends VersionedSeenKafkaRedisTest {
             }
             result.put("tombstones",f.jdbc.queryForList("SELECT digest FROM seen_record WHERE value_bytes IS NULL ORDER BY digest"));
             result.put("fields",Map.of("members",new TreeSet<>(live.redis.opsForSet().members(key)),
+                    "generation",SeenRedis.generation(live.redis,user).map(SeenGeneration::generation).orElse(-1L),
                     "applied",f.repo.statusCount(LIVE.name(),"APPLIED")));
             result.put("faults",List.of(lost,unacked));
             var offsets=new ArrayList<>();
@@ -330,6 +523,58 @@ public class Batch2FeedbackHost extends VersionedSeenKafkaRedisTest {
         }
     }
 
+    /** 真实提交和回滚都从权威表复读；两条引用中只撤最后一条才推进反馈代。 */
+    static List<Object> revisions() throws Exception {
+        var ds=new DriverManagerDataSource(PG.getJdbcUrl(),PG.getUsername(),PG.getPassword());
+        var repo=prepare(ds);
+        var db=new JdbcTemplate(ds);
+        var rows=new ArrayList<>();
+        Runnable read=()->rows.add(db.queryForMap("""
+                SELECT COALESCE((SELECT generation FROM feedback_v1.revision WHERE user_id=910007),0) AS generation,
+                       COALESCE((SELECT refs FROM feedback_v1.member WHERE user_id=910007 AND item_id=1),0) AS refs,
+                       (SELECT count(*) FROM user_behavior WHERE user_id=910007 AND item_id=1) AS facts
+                """));
+        db.execute("ALTER TABLE behavior_event_outbox ADD CONSTRAINT reject_event CHECK(false) NOT VALID");
+        var click=new BehaviorEvent(910007L,1L,ActionType.CLICK,1,"feed",null,System.currentTimeMillis(),UUID.randomUUID().toString());
+        assertThrows(org.springframework.dao.DataIntegrityViolationException.class,()->repo.accept(click));
+        read.run();
+        db.execute("ALTER TABLE behavior_event_outbox DROP CONSTRAINT reject_event");
+        try(var pool=java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()){
+            var go=new java.util.concurrent.CountDownLatch(1);
+            var jobs=List.of(1,2).stream().map(k->pool.submit(()->{go.await();return repo.accept(click);})).toList();
+            go.countDown();
+            assertEquals(Set.of(BehaviorEventRepository.Acceptance.INSERTED,BehaviorEventRepository.Acceptance.DUPLICATE),
+                    Set.of(jobs.getFirst().get(20,TimeUnit.SECONDS),jobs.getLast().get(20,TimeUnit.SECONDS)));
+        }
+        read.run();
+        db.update("INSERT INTO user_behavior(user_id,item_id,action) VALUES(910007,1,'LIKE')");
+        read.run();
+        assertEquals(1,db.update("DELETE FROM user_behavior WHERE user_id=910007 AND action='LIKE'"));
+        read.run();
+        assertEquals(1,db.update("DELETE FROM user_behavior WHERE user_id=910007 AND action='CLICK'"));
+        read.run();
+        return rows;
+    }
+
+    /** 复用既有两个工作进程的写入屏障，使用另一个独占副本避免先前用户和键污染。 */
+    static Map<String,Object> afterReview() throws Exception {
+        var result=new TreeMap<String,Object>();
+        var folder=Files.createDirectory(root.resolve("after"));
+        try(var redis=new GenericContainer<>("redis:7-alpine").withExposedPorts(6379).withLabel("recsys.owner",OWNER)){
+            redis.start();
+            var race=CandidateMultiInstanceIT.class.getDeclaredMethod("race",Path.class,GenericContainer.class,
+                    CandidateMultiInstanceIT.Projection.class);
+            race.setAccessible(true);
+            race.invoke(null,folder,redis,null);
+            for(String name:List.of("A","B")){
+                result.put(name,Files.readAllLines(folder.resolve(name+".ids")));
+                result.put(name+"Calls",Integer.parseInt(Files.readString(folder.resolve(name+".calls"))));
+            }
+            result.put("turns",LongStream.range(0,40).filter(i->Files.exists(folder.resolve("turn"+i))).count());
+        }
+        return result;
+    }
+
     static void joint() throws Exception {
         try(KAFKA;REDIS){
             for(var c:List.of(KAFKA,REDIS)){c.withLabel("recsys.owner",OWNER);c.start();}
@@ -342,7 +587,7 @@ public class Batch2FeedbackHost extends VersionedSeenKafkaRedisTest {
 
     public static void main(String[] args) throws Exception {
         if(args[0].equals("recovery")){joint();return;}
-        if(args.length==3){worker(args);return;}
+        if(args.length==4){worker(args);return;}
         root=Path.of(args[0]);
         var mode=args[1];
         System.setProperty("surefire.test.class.path",System.getProperty("java.class.path"));
@@ -360,6 +605,8 @@ public class Batch2FeedbackHost extends VersionedSeenKafkaRedisTest {
                     }
                     report.put("attempts",host.f.jdbc.queryForList("SELECT partition_id,record_offset,status,digest FROM seen_record ORDER BY record_offset"));
                     report.put("next",host.committed(LIVE,0));
+                    report.put("after",afterReview());
+                    report.put("revisions",revisions());
                 } else report.put(args[1].split(":")[1],host.measure(args[1].split(":")[1],args[1].split(":")[0]));
                 JSON.writeValue(root.resolve("observed.json").toFile(),report);
             } finally {closeClient();}

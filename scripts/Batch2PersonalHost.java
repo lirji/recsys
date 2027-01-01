@@ -23,6 +23,12 @@ import java.util.concurrent.TimeUnit;
 public class Batch2PersonalHost {
     static final ObjectMapper JSON = new ObjectMapper();
 
+    /** 仅联合恢复独占进程使用此入口。 */
+    public static void main(String[] args) throws Exception {
+        if(args.length!=2 || !args[0].equals("recovery"))throw new IllegalArgumentException();
+        NaturalRecovery.main(args);
+    }
+
     @Bean ApplicationRunner observePersonal(ApplicationContext context) {
         return args -> {
             var path=Path.of(System.getenv("RX_CONTROL"));
@@ -122,5 +128,105 @@ class PersonalServer {
                 },headers);
             }
         });
+    }
+}
+
+/** 13 仅在受限 PG 恢复已签发的合成交付。没有实验及排序写者，任何新签发都必须失败。 */
+final class NaturalRecovery {
+    static final ObjectMapper JSON=new ObjectMapper();
+
+    static String nullable(com.fasterxml.jackson.databind.JsonNode row,String field){
+        return row.path(field).isTextual()?row.path(field).asText():null;
+    }
+
+    /** 复用正式 store、授权和回执服务。内容只从本次真实交付中的展示字段恢复并复查摘要。 */
+    static Map<String,Object> inspect(com.fasterxml.jackson.databind.JsonNode request,
+                                      com.fasterxml.jackson.databind.JsonNode source) throws Exception {
+        var pg=request.path("pg");
+        var ds=new org.springframework.jdbc.datasource.DriverManagerDataSource(
+                "jdbc:postgresql://127.0.0.1:"+pg.path("PGPORT").asInt()+"/natural",
+                pg.path("PGUSER").asText(),pg.path("PGPASSWORD").asText());
+        var sessions=new org.mybatis.spring.SqlSessionTemplate(
+                com.recsys.persistence.spring.SpringSqlSessions.create(ds,"classpath*:mapper/*/primary/**/*.xml"));
+        var pref=new com.recsys.user.PreferenceService(
+                sessions.getMapper(com.recsys.user.persistence.mapper.PreferenceMapper.class),ds,"local48",false);
+        var who=new com.recsys.common.personal.PersonalIdentity("local48",source.path("subject").asText(),
+                source.path("source").asText(),com.recsys.common.personal.PersonalIdentity.NO_DEVICE);
+        var catalog=new HashMap<Long,com.recsys.content.Item>();
+        for(var card:source.path("view").path("items")){
+            long id=card.path("itemId").asLong();
+            catalog.put(id,new com.recsys.content.Item(id,nullable(card,"title"),nullable(card,"category"),
+                    List.of(),nullable(card,"description"),0));
+        }
+        var store=Class.forName("com.recsys.recengine.personal.PersonalDeliveryStore")
+                .getDeclaredConstructor(org.mybatis.spring.SqlSessionTemplate.class);
+        store.setAccessible(true);
+        com.recsys.recengine.content.ContentGateway content=ids->{
+            var selected=new HashMap<Long,com.recsys.content.Item>();
+            for(long id:ids)if(catalog.containsKey(id))selected.put(id,catalog.get(id));
+            return selected;
+        };
+        var delivery=(com.recsys.recengine.personal.VerifiedNaturalDeliveryService)
+                com.recsys.recengine.personal.VerifiedNaturalDeliveryService.class.getConstructors()[0]
+                        .newInstance(store.newInstance(sessions),pref,null,null,content,false,false);
+        var receipts=new com.recsys.behavior.personal.VerifiedReceiptService(delivery::proof,null,sessions,false,false,false);
+        var command=UUID.fromString(source.path("click").asText());
+        var operation=UUID.fromString(source.path("view").path("operationId").asText());
+        String stage=request.path("stage").asText();
+        var report=new TreeMap<String,Object>();
+        if(source.path("extended").asBoolean()){
+            // 合成设备仅用于服务层关闭及复删，不冒充登录声明或浏览器签发。
+            var device=new com.recsys.common.personal.PersonalIdentity(who.scope(),who.subject(),who.source(),
+                    source.path("device").asText());
+            var auth=new com.recsys.platform.security.AuthProperties();
+            auth.setInternalSecret(UUID.randomUUID().toString());
+            delivery.configureSessions(new com.recsys.recengine.personal.SessionInterestClient(auth,
+                    java.net.URI.create("http://127.0.0.1:1")),false);
+            var service=new com.recsys.behavior.personal.SessionEventService(delivery::permit,sessions,null,"local48",true,false);
+            if(stage.equals("seed")){
+                var open=service.control(device,UUID.fromString(source.path("open").asText()),
+                        com.recsys.common.personal.PersonalSession.Action.OPEN,null);
+                report.put("session",open.sessionRef());
+            }else if(stage.equals("delta") || stage.equals("replay")){
+                var ref=new org.springframework.jdbc.core.JdbcTemplate(ds).queryForObject(
+                        "SELECT session_ref FROM personal_receipt_v1.session_owner",UUID.class);
+                var close=service.control(device,UUID.fromString(source.path("close").asText()),
+                        com.recsys.common.personal.PersonalSession.Action.CLOSE,ref);
+                if(!close.state().equals("CLOSED"))throw new IllegalStateException("会话未关闭");
+                report.put("closedMs",System.currentTimeMillis());
+            }
+        }
+        if(stage.equals("seed")){
+            var old=delivery.read(who,operation);
+            var original=receipts.find(who,command);
+            var slot=old.items().getFirst();
+            var repeat=receipts.submit(who,new com.recsys.behavior.personal.VerifiedReceiptService.Command(command,
+                    com.recsys.behavior.personal.VerifiedReceiptService.Kind.CLICK,UUID.fromString(slot.receiptRef()==null?
+                    source.path("view").path("items").get(0).path("receiptRef").asText():slot.receiptRef()),
+                    UUID.fromString(slot.exposureId()),old.policyVersion(),null));
+            if(!original.equals(repeat) || !original.qualified())throw new IllegalStateException("原号回执不符");
+            report.put("receipt",original.receiptId());
+            report.put("delivery",old.deliveryId());
+        }else{
+            for(String kind:List.of("delivery","receipt")){
+                try{
+                    if(kind.equals("delivery"))delivery.read(who,operation);
+                    else receipts.find(who,command);
+                    throw new IllegalStateException("撤权仍可读取");
+                }catch(com.recsys.common.error.PublicErrorException denied){
+                    if(denied.errorCode()!=com.recsys.common.error.ErrorCode.FORBIDDEN)throw denied;
+                    report.put(kind,denied.errorCode().name());
+                }
+            }
+        }
+        return report;
+    }
+
+    /** 凭据按阶段只经父进程匿名输入管道传入。 */
+    public static void main(String[] args) throws Exception {
+        var source=JSON.readTree(Path.of(args[1]).resolve("natural-source.json").toFile());
+        var input=new java.io.BufferedReader(new java.io.InputStreamReader(System.in));
+        for(String line;(line=input.readLine())!=null;)
+            System.out.println("RX13 "+JSON.writeValueAsString(inspect(JSON.readTree(line),source)));
     }
 }
