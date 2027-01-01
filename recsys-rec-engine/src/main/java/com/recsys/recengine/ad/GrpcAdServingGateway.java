@@ -283,7 +283,7 @@ public class GrpcAdServingGateway implements AdServingGateway {
     @Override
     @CircuitBreaker(name = "ad-serving-grpc", fallbackMethod = "recordClickFallback")
     public void recordClick(String requestId, long adId, long userId) {
-        Ack reply = writeResult(() -> stub.recordClick(ClickRequest.newBuilder()
+        Ack reply = feedback(() -> stub.recordClick(ClickRequest.newBuilder()
                 .setRequestId(nz(requestId)).setAdId(adId).setUserId(userId).build()));
         if (!reply.getOk()) throw new PublicErrorException(ErrorCode.AD_WRITE_RESULT_UNKNOWN);
     }
@@ -292,7 +292,7 @@ public class GrpcAdServingGateway implements AdServingGateway {
     @Override
     @CircuitBreaker(name = "ad-serving-grpc", fallbackMethod = "recordConversionFallback")
     public void recordConversion(String requestId, long adId, long userId) {
-        Ack reply = writeResult(() -> stub.recordConversion(ConversionRequest.newBuilder()
+        Ack reply = feedback(() -> stub.recordConversion(ConversionRequest.newBuilder()
                 .setRequestId(nz(requestId)).setAdId(adId).setUserId(userId).build()));
         if (!reply.getOk()) throw new PublicErrorException(ErrorCode.AD_WRITE_RESULT_UNKNOWN);
     }
@@ -308,6 +308,29 @@ public class GrpcAdServingGateway implements AdServingGateway {
                 .setOccurredAtEpochMs((occurredAt == null ? Instant.now() : occurredAt).toEpochMilli())
                 .build()));
         return ack.getOk();
+    }
+
+    /** 只认可投放方的单个匹配拒绝码，其他状态、缺失或重复元数据均按未知处理。 */
+    private Ack feedback(java.util.function.Supplier<Ack> call) {
+        try {
+            return call.get();
+        } catch (StatusRuntimeException failure) {
+            var codes = failure.getTrailers() == null ? null : failure.getTrailers().getAll(GrpcErrors.ERROR_CODE);
+            if (codes != null) {
+                var it = codes.iterator();
+                String code = it.hasNext() ? it.next() : "";
+                if (!it.hasNext()) {
+                    if (failure.getStatus().getCode() == io.grpc.Status.Code.PERMISSION_DENIED
+                            && ErrorCode.RPC_RECEIPT_FORBIDDEN.code().equals(code))
+                        throw new PublicErrorException(ErrorCode.FORBIDDEN);
+                    if (failure.getStatus().getCode() == io.grpc.Status.Code.ALREADY_EXISTS
+                            && ErrorCode.RPC_RECEIPT_CONFLICT.code().equals(code))
+                        throw new PublicErrorException(ErrorCode.CONFLICT);
+                }
+            }
+            throw new PublicErrorException(ErrorCode.AD_WRITE_RESULT_UNKNOWN,
+                    GrpcErrors.sanitize(failure, ErrorCode.RPC_AD_WRITE_RESULT_UNKNOWN));
+        }
     }
 
     /** 无论是否装配AOP，写入未知都不能成为成功；cause已去除远端任意详情。 */

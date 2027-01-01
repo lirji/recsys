@@ -50,7 +50,17 @@ public class AntiFraudService {
             if (Boolean.FALSE.equals(first)) {
                 return Verdict.invalid("duplicate");
             }
-            // 2. 频次:同用户每分钟点击计数
+            return velocity(userId);
+        } catch (Exception e) {
+            log.debug("反作弊去重不可用", e);
+            return Verdict.VALID;
+        }
+    }
+
+    /** 有数据库唯一受理的路径只检查频率，不在事务提交前写点击去重标记。 */
+    Verdict velocity(long userId) {
+        if (!props.getAntiFraud().isEnabled()) return Verdict.VALID;
+        try {
             String key = RedisKeys.adClickRate(userId, LocalDateTime.now().format(MINUTE));
             Long cnt = redis.opsForValue().increment(key);
             if (cnt != null && cnt == 1L) {

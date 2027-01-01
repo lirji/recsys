@@ -4,7 +4,7 @@ import com.recsys.common.ad.AdCandidate;
 import com.recsys.common.ad.AdChannel;
 import com.recsys.common.ad.SponsoredAd;
 import com.recsys.ad.persistence.config.AdPersistenceConfiguration;
-import com.recsys.ad.persistence.mapper.addb.AdEventMapper;
+import org.mybatis.spring.SqlSessionTemplate;
 import com.recsys.ad.persistence.mapper.addb.AdConversionFactMapper;
 import com.recsys.ad.persistence.mapper.addb.UpliftAssignmentMapper;
 import com.recsys.ad.persistence.mapper.sharded.AdCatalogMapper;
@@ -76,7 +76,7 @@ class AdEventsPostgresTest {
         var values = mock(ValueOperations.class);
         when(redis.opsForValue()).thenReturn(values);
         when(values.get(anyString())).thenReturn(null);
-        logger = new AdEventLogger(context.getBean(AdEventMapper.class), context.getBean(AdCatalogMapper.class), redis);
+        logger = new AdEventLogger(context.getBean("adDbSqlSessionTemplate",SqlSessionTemplate.class), context.getBean(AdCatalogMapper.class), redis);
         outcomes = new AdOutcomeService(context.getBean(AdConversionFactMapper.class));
         properties = new AdProperties();
         properties.getUplift().setCollectionEnabled(true);

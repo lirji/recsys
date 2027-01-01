@@ -59,16 +59,27 @@ public final class PilotBrokerProbe {
             consumer.seek(partition,0);
             assertEquals(6L,consumer.endOffsets(List.of(partition),Duration.ofSeconds(10)).get(partition));
             var counts=new HashMap<String,Integer>();
+            // 在独立测试接收表按事件号受理，不能仅证明生产者重发了两次。
+            lab.f.jdbc.execute("CREATE TABLE pilot_sink(event_id text PRIMARY KEY,kind text,amount bigint)");
+
             long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(15);
             while(consumer.position(partition)<6 && System.nanoTime()<deadline) {
                 for(var row:consumer.poll(Duration.ofMillis(500))) {
                     assertArrayEquals(sent.get(row.key()),row.value());
                     counts.merge(row.key(),1,Integer::sum);
+                    var fact=PilotStore.JSON.readValue(row.value(),PilotSettlement.Fact.class);
+                    assertEquals(row.key(),fact.eventId());
+                    lab.f.jdbc.update("INSERT INTO pilot_sink VALUES(?,?,?) ON CONFLICT DO NOTHING",
+                            row.key(),fact.kind(),fact.amountMicros());
                 }
             }
             assertEquals(sent.keySet(),counts.keySet());
             assertTrue(counts.values().stream().allMatch(n->n==2));
         }
+        assertEquals(3,lab.f.jdbc.queryForObject("SELECT count(*) FROM pilot_sink",Integer.class));
+        assertEquals(2000000L,lab.f.jdbc.queryForObject("SELECT sum(amount) FROM pilot_sink WHERE kind='CHARGE'",Long.class));
+        System.out.printf("S1-Kafka op=%s ref=%s eventIds=%s messages=6 accepted=3 chargedMicros=2000000%n",
+                view.operationId(),view.qualificationRef(),sent.keySet());
         assertEquals(2,lab.count("finance_v1.journal"));
         assertEquals("98.000000",lab.f.balance().posted());
     }

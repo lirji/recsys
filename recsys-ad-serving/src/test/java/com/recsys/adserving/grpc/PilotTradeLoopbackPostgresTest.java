@@ -59,8 +59,30 @@ class PilotTradeLoopbackPostgresTest {
     static ConversionAttributionService conversions;
     static CampaignProjection books;
 
-    @BeforeAll static void start() throws Exception {
-        var ds=new DriverManagerDataSource(DB.getJdbcUrl(),DB.getUsername(),DB.getPassword());
+    static PilotSettlement payments;
+    static final java.util.concurrent.atomic.AtomicBoolean loseIssue=new java.util.concurrent.atomic.AtomicBoolean();
+
+    /** 服务端已提交后吞掉签发应答，只能使用原操作号回查。 */
+    private static final ServerInterceptor LOSS=new ServerInterceptor() {
+        @Override public <Q,R> ServerCall.Listener<Q> interceptCall(ServerCall<Q,R> call,Metadata headers,
+                ServerCallHandler<Q,R> next) {
+            if(!"Issue".equals(call.getMethodDescriptor().getBareMethodName()) || !loseIssue.compareAndSet(true,false))
+                return next.startCall(call,headers);
+            return next.startCall(new ForwardingServerCall.SimpleForwardingServerCall<Q,R>(call) {
+                @Override public void sendMessage(R message) {}
+                @Override public void close(Status status,Metadata trailers) {
+                    super.close(Status.UNAVAILABLE,trailers);
+                }
+            },headers);
+        }
+    };
+
+    /** 每个宿主和计费方式有独立库，签发后不改目录和计费规则。 */
+    private static void start(CampaignBook.Charge mode) throws Exception {
+        String name="pilot_"+UUID.randomUUID().toString().replace("-","");
+        var root=new DriverManagerDataSource(DB.getJdbcUrl(),DB.getUsername(),DB.getPassword());
+        new JdbcTemplate(root).execute("CREATE DATABASE "+name);
+        var ds=new DriverManagerDataSource(DB.getJdbcUrl().replace("/"+DB.getDatabaseName(),"/"+name),DB.getUsername(),DB.getPassword());
         jdbc=new JdbcTemplate(ds);
         for(String file:List.of("finance/V001__journal.sql","ad-pilot/V001__campaign.sql","ad-trial/V001__assignment.sql",
                 "ad-pilot/V002__qualification.sql","ad-pilot/V003__conversion.sql")) jdbc.execute(script(file));
@@ -68,17 +90,17 @@ class PilotTradeLoopbackPostgresTest {
         jdbc.execute("CREATE TABLE ad_servable(ad_id bigint PRIMARY KEY);CREATE TABLE ad_embedding(ad_id bigint PRIMARY KEY);"
                 +"SET recsys.catalog.projection.digest='"+CatalogEventCodec.digest(catalog.getBytes(StandardCharsets.UTF_8))+"';"+catalog);
         var db=new PilotStore(new SqlSessionTemplate(SpringSqlSessions.create(ds,"classpath*:mapper/ad/addb/**/*.xml")),ds,SCOPE);
-        seed();
+        seed(mode);
         books=new CampaignProjection(db,SOURCE);
         finance=new FinanceCommandService(db,new IsolatedChannel(db));
-        var payments=new PilotSettlement(db,books);
-        local=new PilotDeliveryService(payments,new AdMixer(new AdProperties()),pipeline()::pilotCandidates,null);
+        payments=new PilotSettlement(db,books);
+        local=new PilotDeliveryService(payments,new AdMixer(new AdProperties()),pipeline(mode)::pilotCandidates,null);
         conversions=new ConversionAttributionService(payments,null);
         var auth=new AuthProperties();
         auth.setInternalSecret(SECRET);
         var api=new PilotTradeGrpcService(auth,SCOPE,ENGINE,ADMIN,local,books,finance,conversions);
         server=NettyServerBuilder.forAddress(new InetSocketAddress("127.0.0.1",0))
-                .addService(ServerInterceptors.intercept(api,new InternalAuthGrpcServerInterceptor(HEADER,SECRET,true)))
+                .addService(ServerInterceptors.intercept(api,LOSS,new InternalAuthGrpcServerInterceptor(HEADER,SECRET,true)))
                 .build().start();
         channel=ManagedChannelBuilder.forAddress("127.0.0.1",server.getPort()).usePlaintext().build();
         engine=client(SCOPE,ENGINE,"SERVICE");
@@ -94,12 +116,12 @@ class PilotTradeLoopbackPostgresTest {
         var target=stub;
         return new PilotClient(scope,()->target);
     }
-    @AfterAll static void stop() throws Exception {
+    @AfterEach void stop() throws Exception {
         if(channel!=null)channel.shutdownNow().awaitTermination(5,TimeUnit.SECONDS);
         if(server!=null)server.shutdownNow().awaitTermination(5,TimeUnit.SECONDS);
     }
 
-    private static void seed() throws Exception {
+    private static void seed(CampaignBook.Charge mode) throws Exception {
         jdbc.update("""
             INSERT INTO catalog_projection_control(singleton,source_id,cluster_id,topic_id,topic_name,group_id,
                 state,worker_id,fence,lease_until,error_code)
@@ -108,7 +130,7 @@ class PilotTradeLoopbackPostgresTest {
         var now=Instant.ofEpochMilli(System.currentTimeMillis());
         var e=new VersionedAdCatalogEvent(1,CatalogEventType.AD_SNAPSHOT,SOURCE,1,VersionedAdCatalogEvent.TOPOLOGY,
                 CatalogEventCodec.eventId(SOURCE,18,3),18,7,3,1,UUID.randomUUID(),now,now,
-                Lifecycle.PRESENT,true,new Ad(42,"title","/ad",1,"active","approved",null,"CPA",1d,null),
+                Lifecycle.PRESENT,true,new Ad(42,"title","/ad",1,"active","approved",null,mode.name(),mode==CampaignBook.Charge.CPA?1d:null,null),
                 "active",List.of(new Bidword(13,"movie","EXACT",5,"CPC")),List.of(),
                 new Embedding(EmbeddingState.UNKNOWN,42L,null,null,now,EmbeddingReason.MISSING),true,null);
         CatalogEventCodec.validate(e);
@@ -128,15 +150,15 @@ class PilotTradeLoopbackPostgresTest {
         jdbc.update("""
             INSERT INTO ad_pilot_v1.placement(scope,source,placement,approval,traffic,charge,keyword,floor_micros,
                 per_ad,per_owner,issuing,receiving)
-            VALUES(?,?,'flow-v1','test','ISOLATED','CPA','movie',1000,10,10,true,true)
-            """,SCOPE,ACTOR.source());
+            VALUES(?,?,'flow-v1','test','ISOLATED',?,'movie',1000,10,10,true,true)
+            """,SCOPE,ACTOR.source(),mode.name());
         jdbc.update("""
             INSERT INTO ad_pilot_v1.partner(scope,source,organization,advertiser_id,certificate_sha,objective,
              approval,accepting,reading,independent) VALUES(?,'source','org',7,?,'PURCHASE','test',true,true,false)
             """,SCOPE,PARTNER.certificateSha());
     }
 
-    private static AdPipeline pipeline() {
+    private static AdPipeline pipeline(CampaignBook.Charge mode) {
         var rows=List.of(new AdCandidate(18,42,7,13,1,AdChannel.KW_EXACT,5,1));
         var recall=mock(AdRecallService.class);
         var relevance=mock(RelevanceGate.class);
@@ -144,7 +166,7 @@ class PilotTradeLoopbackPostgresTest {
         var targeting=mock(AudienceTargeting.class);
         var rank=mock(RankRouter.class);
         var catalog=mock(AdCatalogReader.class);
-        when(catalog.ocpcParams(anyCollection())).thenReturn(Map.of(18L,new AdRepository.OcpcParams("CPA",1)));
+        when(catalog.ocpcParams(anyCollection())).thenReturn(Map.of(18L,new AdRepository.OcpcParams(mode.name(),1)));
         when(catalog.titles(anyCollection())).thenReturn(Map.of(18L,"title"));
         when(recall.recall(any())).thenReturn(rows);
         when(relevance.filter(rows)).thenReturn(rows);
@@ -167,7 +189,8 @@ class PilotTradeLoopbackPostgresTest {
         return pipe;
     }
 
-    @Test void serviceIdentityAndScopeAreBothMandatory() {
+    @Test void serviceIdentityAndScopeAreBothMandatory() throws Exception {
+        start(CampaignBook.Charge.CPA);
         assertThrows(PublicErrorException.class,()->client(SCOPE,null,null).balance(7,READ));
         assertThrows(PublicErrorException.class,()->client(SCOPE,ADMIN,"ADMIN").balance(7,READ));
         assertThrows(PublicErrorException.class,()->client("other",ADMIN,"SERVICE").balance(7,READ));
@@ -176,7 +199,12 @@ class PilotTradeLoopbackPostgresTest {
         assertThrows(PublicErrorException.class,()->client(SCOPE,"unknown","SERVICE").balance(7,READ));
     }
 
-    @Test void fromApprovedCreditToOneCpaWithDelayedVisibility() throws Exception {
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({"true,CPA","false,CPA","true,CPC","false,CPC","true,CPM","false,CPM"})
+    void fromApprovedCreditToOneSettlement(boolean rpc,CampaignBook.Charge mode) throws Exception {
+        start(mode);
+        PilotDelivery.Owner delivery=rpc?engine:local;
+        PilotConversions.Inbox inbox=rpc?admin:conversions;
         long version=admin.balance(7,READ).version();
         var id=UUID.randomUUID();
         var req=new PilotFinance.Request(PilotFinance.Action.TOP_UP,7,"100","CNY",null,version,"LAB",null,null);
@@ -194,7 +222,7 @@ class PilotTradeLoopbackPostgresTest {
         var book=new CampaignBook(SCOPE,SOURCE,7,1,pub,1,"50",true,
                 List.of(new CampaignBook.Campaign(11,"计划",CampaignBook.Objective.TRAFFIC,1,253402300799000L,
                         "Asia/Shanghai","50",CampaignBook.State.ACTIVE,1)),
-                List.of(new CampaignBook.Group(21,11,"组",null,CampaignBook.Charge.CPA,0,24,"20",CampaignBook.State.ACTIVE,1)),
+                List.of(new CampaignBook.Group(21,11,"组",null,mode,0,24,"20",CampaignBook.State.ACTIVE,1)),
                 List.of(new CampaignBook.Binding(18,21,42,3,1)));
         byte[] body=JSON.writeValueAsBytes(book);
         var message=new CampaignBook.PublisherMessage(SCOPE,SOURCE,7,1,pub,CatalogEventCodec.digest(body),body);
@@ -202,11 +230,16 @@ class PilotTradeLoopbackPostgresTest {
         var op=UUID.randomUUID();
         var request=new PilotDelivery.Request("flow-v1","FEED",3,UUID.randomUUID());
         var ctx=new PilotDelivery.Context(List.of(91L,92L,93L),System.currentTimeMillis()+120000);
-        var view=engine.issue(ACTOR,op,request,ctx);
+        if(rpc) {
+            loseIssue.set(true);
+            assertThrows(PublicErrorException.class,()->delivery.issue(ACTOR,op,request,ctx));
+            assertFalse(loseIssue.get());
+        }
+        var view=rpc?delivery.operation(ACTOR,op):delivery.issue(ACTOR,op,request,ctx);
         assertEquals(PilotDelivery.Status.HELD,view.status());
-        assertEquals(view,engine.operation(ACTOR,op));
-        assertEquals(view,engine.issue(ACTOR,op,request,ctx));
-        assertThrows(PublicErrorException.class,()->engine.operation(
+        assertEquals(view,delivery.operation(ACTOR,op));
+        assertEquals(view,delivery.issue(ACTOR,op,request,ctx));
+        assertThrows(PublicErrorException.class,()->delivery.operation(
                 new PersonalIdentity(SCOPE,"9".repeat(64),ACTOR.source(),"-"),op));
         var slot=view.slots().stream().filter(PilotDelivery.Slot::sponsored).findFirst().orElseThrow();
         assertEquals("42",slot.itemId());
@@ -219,25 +252,68 @@ class PilotTradeLoopbackPostgresTest {
         var event=UUID.randomUUID();
         var order=new PilotConversions.Request("e".repeat(64),null,ACTOR.subject(),"PURCHASE",now,
                 "10","CNY",view.qualificationRef(),null,null);
-        var received=admin.receive(PARTNER,event,order);
-        assertEquals(received,admin.query(PARTNER,event));
+        boolean cpa=mode==CampaignBook.Charge.CPA;
+        if(mode==CampaignBook.Charge.CPC) assertFalse(delivery.receive(ACTOR,UUID.randomUUID(),
+                new PilotDelivery.ReceiptRequest(view.qualificationRef(),PilotDelivery.Kind.CLICK,slot.position(),0,0,false)).accepted());
+        var received=cpa?inbox.receive(PARTNER,event,order):null;
+        if(cpa) assertEquals(received,inbox.query(PARTNER,event));
         var cmd=UUID.randomUUID();
-        var ack=engine.receive(ACTOR,cmd,proof);
+        var ack=delivery.receive(ACTOR,cmd,proof);
         assertTrue(ack.accepted());
-        assertEquals(ack,engine.receipt(ACTOR,cmd));
-        assertEquals("WAITING",received.settlement());
-        Thread.sleep(Math.clamp(received.nextCheckAt()-System.currentTimeMillis()+20,0L,2000L));
-        assertEquals(1,conversions.drain(10));
-        assertEquals("CHARGED",admin.query(PARTNER,event).settlement());
-        assertEquals(PilotDelivery.Status.CHARGED,engine.receipt(ACTOR,cmd).status());
-        var page=admin.results(7,null,now-5000,now+5000,5);
-        var row=page.items().getFirst();
-        assertEquals(row,admin.detail(7,row.id()));
-        assertEquals("CHARGED",admin.receive(PARTNER,event,order).settlement());
+        assertEquals(ack,delivery.receipt(ACTOR,cmd));
+        if(cpa) {
+            assertEquals("WAITING",received.settlement());
+            Thread.sleep(Math.clamp(received.nextCheckAt()-System.currentTimeMillis()+20,0L,2000L));
+            assertEquals(1,conversions.drain(10));
+            assertEquals("CHARGED",inbox.query(PARTNER,event).settlement());
+            assertEquals(PilotDelivery.Status.CHARGED,delivery.receipt(ACTOR,cmd).status());
+            var page=admin.results(7,null,now-5000,now+5000,5);
+            var row=page.items().getFirst();
+            assertEquals(row,admin.detail(7,row.id()));
+            assertEquals("CHARGED",inbox.receive(PARTNER,event,order).settlement());
+        } else if(mode==CampaignBook.Charge.CPC) {
+            var click=new PilotDelivery.ReceiptRequest(view.qualificationRef(),PilotDelivery.Kind.CLICK,slot.position(),0,0,false);
+            var barrier=new java.util.concurrent.CyclicBarrier(6);
+            try(var pool=java.util.concurrent.Executors.newFixedThreadPool(6)) {
+                var jobs=java.util.stream.IntStream.range(0,6).mapToObj(i->pool.submit(()->{
+                    barrier.await(5,TimeUnit.SECONDS);
+                    return delivery.receive(ACTOR,UUID.randomUUID(),click).accepted();
+                })).toList();
+                int winners=0;
+                for(var job:jobs) if(job.get(15,TimeUnit.SECONDS)) winners++;
+                assertEquals(1,winners);
+            }
+        }
+        assertEquals(PilotDelivery.Status.CHARGED,delivery.operation(ACTOR,op).status());
+        assertEquals(PilotDelivery.Status.CHARGED,delivery.receive(ACTOR,cmd,proof).status());
         assertEquals(2,admin.entries(7,READ,null,10).items().size());
         assertEquals("0.000000",admin.balance(7,READ).held());
         assertEquals(new java.math.BigDecimal("100").subtract(charge).toPlainString(),admin.balance(7,READ).posted());
         assertTrue(admin.statements(7,READ,null,10).items().isEmpty());
+        var sent=new HashMap<String,byte[]>();
+        assertEquals(3,payments.deliver(10,(key,bytes)->assertNull(sent.put(key,bytes))));
+        assertEquals(0,payments.deliver(10,(key,bytes)->fail()));
+        long micros=charge.movePointRight(6).longValueExact();
+        assertEquals(3,jdbc.queryForObject("SELECT count(*) FROM ad_pilot_v1.budget WHERE held=0 AND charged=?",Integer.class,micros));
+        var audit=jdbc.queryForMap("""
+                SELECT q.op_id,q.ref,q.advertiser_id,q.campaign_id,q.group_id,q.day_id,q.charge,q.position_no,
+                    q.amount,q.visible_ms,q.state,q.settlement,j.amount AS journal,j.day_id AS posting_day,
+                    m.posted,m.held AS released_hold,o.event_id,o.sent_ms,(q.amount-j.amount) AS delta
+                FROM ad_pilot_v1.qualification q
+                JOIN finance_v1.journal j ON j.scope=q.scope AND j.entry_id=q.settlement
+                JOIN finance_v1.movement m ON m.scope=q.scope AND m.ref=q.settlement AND m.kind='CHARGE'
+                JOIN ad_pilot_v1.outbox o ON o.scope=q.scope AND o.ref=q.ref AND o.kind='CHARGE'
+                WHERE q.op_id=?
+                """,op.toString());
+        assertEquals(micros,audit.get("journal"));
+        assertEquals(-micros,audit.get("posted"));
+        assertEquals(-micros,audit.get("released_hold"));
+        assertEquals(0L,audit.get("delta"));
+        assertNotNull(audit.get("sent_ms"));
+        assertNotNull(audit.get("visible_ms"));
+        System.out.println("S1 "+JSON.writeValueAsString(Map.of("rpc",rpc,"audit",audit,
+                "balance",admin.balance(7,READ).posted(),"held",admin.balance(7,READ).held(),
+                "events",sent.keySet(),"receipt",cmd,"order",cpa?event.toString():"")));
         verifyNoInteractions(LEGACY);
     }
 }

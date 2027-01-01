@@ -69,19 +69,34 @@ public class AdServingGrpcService extends AdServingServiceGrpc.AdServingServiceI
     /** 写失败不能发送成功ACK；协议UNKNOWN保留原可能部分生效的语义。 */
     @Override
     public void recordClick(ClickRequest req, StreamObserver<Ack> obs) {
-        GrpcErrors.respondWithUnknownOnFailure(obs, ErrorCode.RPC_AD_WRITE_RESULT_UNKNOWN, () -> {
-            pipeline.recordClick(req.getRequestId(), req.getAdId(), req.getUserId());
-            return Ack.newBuilder().setOk(true).build();
-        });
+        feedback(obs, () -> pipeline.recordClick(req.getRequestId(), req.getAdId(), req.getUserId()));
     }
 
-    /** 保留原转化计费逻辑，仅在异常时提供安全提示，不声称事务已回滚。 */
+    /** 已核验的业务拒绝单独返回，其他异常仍保留未知。 */
     @Override
     public void recordConversion(ConversionRequest req, StreamObserver<Ack> obs) {
-        GrpcErrors.respondWithUnknownOnFailure(obs, ErrorCode.RPC_AD_WRITE_RESULT_UNKNOWN, () -> {
-            pipeline.recordConversion(req.getRequestId(), req.getAdId(), req.getUserId());
-            return Ack.newBuilder().setOk(true).build();
-        });
+        feedback(obs, () -> pipeline.recordConversion(req.getRequestId(), req.getAdId(), req.getUserId()));
+    }
+
+    private void feedback(StreamObserver<Ack> obs, Runnable action) {
+        try {
+            action.run();
+        } catch (RuntimeException failure) {
+            if (failure instanceof com.recsys.common.error.PublicErrorException known) {
+                if (known.errorCode() == ErrorCode.FORBIDDEN) {
+                    obs.onError(GrpcErrors.exception(io.grpc.Status.Code.PERMISSION_DENIED, ErrorCode.RPC_RECEIPT_FORBIDDEN));
+                    return;
+                }
+                if (known.errorCode() == ErrorCode.CONFLICT) {
+                    obs.onError(GrpcErrors.exception(io.grpc.Status.Code.ALREADY_EXISTS, ErrorCode.RPC_RECEIPT_CONFLICT));
+                    return;
+                }
+            }
+            obs.onError(GrpcErrors.exception(io.grpc.Status.Code.UNKNOWN, ErrorCode.RPC_AD_WRITE_RESULT_UNKNOWN));
+            return;
+        }
+        obs.onNext(Ack.newBuilder().setOk(true).build());
+        obs.onCompleted();
     }
 
     /** 正常重复仍返回false；异常保持UNKNOWN，不把未知写入归类成重复。 */
