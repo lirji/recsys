@@ -142,6 +142,14 @@ class ConsoleBoundaryTest {
             routed.incrementAndGet();
             return e.getResponse().writeWith(e.getRequest().getBody());
         })).build();
+        String preview="/api/debug/preview";
+        var media=org.springframework.http.MediaType.APPLICATION_JSON;
+        client.post().uri(preview+"?mode=recall").exchange().expectStatus().isBadRequest();
+        client.post().uri(preview).contentType(media).exchange().expectStatus().isBadRequest();
+        client.post().uri(preview).contentType(media).body(reactor.core.publisher.Flux.just(new byte[4096],new byte[1]),byte[].class)
+                .exchange().expectStatus().isBadRequest();
+        client.post().uri(preview).contentType(media).bodyValue("{}").exchange().expectStatus().isOk();
+        org.junit.jupiter.api.Assertions.assertEquals(1,routed.getAndSet(0));
         String path="/api/debug/decisions";
         var json=org.springframework.http.MediaType.APPLICATION_JSON;
         for(String query:List.of("?userId=7","?mode=recall&mode=recall","?mode=unknown","?source=DIAGNOSTIC"))
@@ -158,6 +166,24 @@ class ConsoleBoundaryTest {
         client.post().uri(path).contentType(json).bodyValue("[1,2]").exchange().expectStatus().isOk()
                 .expectHeader().valueEquals("Cache-Control","no-store").expectBody(String.class).isEqualTo("[1,2]");
         org.junit.jupiter.api.Assertions.assertEquals(2,routed.get());
+    }
+
+    @Test void businessSearchAndCommandsUseExactMethodsAndBoundedBodies() {
+        var filter=new ConsoleWriteFilter(false,0,false,errors);
+        var client=WebTestClient.bindToWebHandler(x->filter.filter(x,e->e.getResponse().setComplete())).build();
+        var json=org.springframework.http.MediaType.APPLICATION_JSON;
+        for(String name:List.of("users/search","events/search","audit/search","catalog/import-checks")){
+            var path="/api/console/"+name;
+            client.post().uri(path).contentType(json).bodyValue("{}").exchange().expectStatus().isOk();
+            client.post().uri(path+"?extra=1").contentType(json).bodyValue("{}").exchange().expectStatus().isBadRequest();
+            client.post().uri(path).contentType(json).bodyValue("x".repeat(4097)).exchange().expectStatus().isEqualTo(413);
+        }
+        for(String prefix:List.of("/api/console/catalog/commands/","/api/user/7/interest-commands/")){
+            String path=prefix+java.util.UUID.randomUUID();
+            client.put().uri(path).contentType(json).bodyValue("{}").exchange().expectStatus().isOk();
+            client.put().uri(path).contentType(json).header("Content-Encoding","gzip").bodyValue("{}").exchange().expectStatus().isBadRequest();
+            client.post().uri(path).contentType(json).bodyValue("{}").exchange().expectStatus().isBadRequest();
+        }
     }
 
     @Test void syntheticImagesHaveOneBoundedPathAndScope() {

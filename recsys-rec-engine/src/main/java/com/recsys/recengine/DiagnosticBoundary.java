@@ -38,6 +38,8 @@ public class DiagnosticBoundary implements WebMvcConfigurer, HandlerInterceptor 
     @Override public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) {
         if (!(handler instanceof HandlerMethod method)) return true;
         Class<?> type = method.getBeanType();
+        if (DebugPreviewController.class.isAssignableFrom(type) && !isolated)
+            throw new PublicHttpException(ErrorCode.FORBIDDEN);
         boolean delivery = RecommendController.class.isAssignableFrom(type)
                 || SearchAdsController.class.isAssignableFrom(type);
         // MVC 会让 HEAD 复用 GET 处理器，但无响应正文的请求不能算作交付。

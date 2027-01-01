@@ -18,4 +18,13 @@
         FROM app_user
         WHERE user_id = #{userId}
     </select>
+    <select id="snapshot" resultType="string">
+        SELECT jsonb_build_object('userId',user_id::text,'version',interest_version::text,
+            'categories',coalesce(profile->'categories','[]'::jsonb))::text FROM app_user WHERE user_id=#{id}
+    </select>
+    <update id="replace">
+        UPDATE app_user SET profile=coalesce(profile,'{}'::jsonb)||jsonb_build_object('categories',#{categories}::jsonb),
+            updated_at=now(),interest_version=interest_version+1
+        WHERE user_id=#{id} AND interest_version=#{version}
+    </update>
 </mapper>

@@ -59,6 +59,17 @@ public class ConsoleWriteFilter implements GlobalFilter, Ordered {
                 && (request.getMethod()==HttpMethod.POST || request.getMethod()==HttpMethod.DELETE)) {
             return errors.writeError(exchange,ErrorCode.CONFLICT);
         }
+        boolean search=path.matches("/api/console/((events|audit|users)/search|catalog/import-checks)");
+        boolean command=path.matches("/api/(console/catalog/commands|user/[1-9][0-9]*/interest-commands)/[^/]+");
+        if (search || command && request.getMethod()!=HttpMethod.GET) {
+            var headers=request.getHeaders();
+            if (request.getMethod()!=(search?HttpMethod.POST:HttpMethod.PUT)
+                    || !path.equals(request.getURI().getRawPath()) || request.getURI().getRawQuery()!=null
+                    || headers.containsKey("Content-Encoding") || headers.getOrEmpty("Content-Type").size()!=1
+                    || !headers.getFirst("Content-Type").equalsIgnoreCase("application/json"))
+                return errors.writeError(exchange, ErrorCode.BAD_REQUEST);
+            return bounded(exchange,chain,4096,false,false,errors,ErrorCode.PAYLOAD_TOO_LARGE);
+        }
         boolean restrictedPut=request.getMethod()==HttpMethod.PUT &&
                 (com.recsys.common.personal.PersonalIdentity.ownsPath(path) || path.startsWith("/api/console/job-commands/")
                 || path.matches("/api/advertiser/[0-9]+/(?:finance/commands|campaign-commands|simulation-commands)/[^/]+"));

@@ -32,7 +32,7 @@ import static com.recsys.console.jobs.JobPages.*;
 @RequestMapping(value="/api/console",produces="application/json")
 public class JobConsoleController {
     private static final Set<String> FIELDS=Set.of("action","pipeline","planId","datasetId","window","runId","expectedVersion");
-    private static final Map<String,String> ACTIONS=Map.of("VALIDATE","validate","RUN","run","RESUME","resume","CANCEL","cancel");
+
     private static final ObjectMapper JSON=new ObjectMapper()
             .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION).enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     private final JobConsoleStore store;
@@ -66,8 +66,7 @@ public class JobConsoleController {
     @GetMapping("/job-access")
     public ResponseEntity<List<String>> actions() {
         String scope=authorize("view");
-        List<String> actions=commandsEnabled ? ACTIONS.entrySet().stream()
-                .filter(entry -> access.allows("pipeline",PIPELINE,entry.getValue())).map(Map.Entry::getKey).sorted().toList()
+        List<String> actions=commandsEnabled ? JobRecovery.actions(access,PIPELINE)
                 : List.of();
         store.audit(scope,access.actor(),"actions",PIPELINE);
         return ok(actions);
@@ -133,16 +132,15 @@ public class JobConsoleController {
         String actor=access.actor();
         JsonNode node=read(http);
         String action=text(node,"action");
-        input(ACTIONS.containsKey(action) && PIPELINE.equals(text(node,"pipeline")));
-        authorize(ACTIONS.get(action));
+        input(PIPELINE.equals(text(node,"pipeline")));
+        JobRecovery.authorize(access,PIPELINE,action);
         String pin=text(node,"planId"), dataset=text(node,"datasetId"),window=text(node,"window");
         instant(window);
         input(pin.matches("[0-9a-f]{64}") && dataset.matches("[0-9a-f]{64}"));
         String version=text(node,"expectedVersion");
         input(version.matches("0|[1-9][0-9]{0,17}"));
         UUID run=node.has("runId")?uuid(text(node,"runId")):null;
-        boolean existing=action.equals("CANCEL") || action.equals("RESUME");
-        input(existing==(run!=null) && existing!=version.equals("0"));
+        JobRecovery.validate(action,run!=null,Long.parseLong(version));
         var request=new Request(scope,uuid(id),actor,action,pin,run,Long.parseLong(version),
                 digest(String.join("|",action,PIPELINE,pin,dataset,window,String.valueOf(run),version)));
         return response(store.tx.execute(s -> accept(request,dataset,window)));

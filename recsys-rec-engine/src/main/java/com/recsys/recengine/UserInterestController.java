@@ -21,6 +21,8 @@ import java.util.Map;
 @RestController
 public class UserInterestController {
 
+    @org.springframework.beans.factory.annotation.Value("${recsys.business.versioned-interests:false}")
+    private boolean versioned;
     private final UserGateway userGateway;
 
     public UserInterestController(UserGateway userGateway) {
@@ -31,6 +33,7 @@ public class UserInterestController {
     @PostMapping("/api/user/{id}/interests")
     public Map<String, Object> setInterests(@PathVariable("id") long userId,
                                             @RequestBody List<String> categories) {
+        if(versioned)throw new com.recsys.platform.web.PublicHttpException(com.recsys.common.error.ErrorCode.CONFLICT);
         userGateway.updateInterests(userId, categories);
         return Map.of("userId", userId, "categories", categories, "ok", true);
     }

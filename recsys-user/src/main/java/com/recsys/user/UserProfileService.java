@@ -20,6 +20,8 @@ public class UserProfileService {
 
     private static final Logger log = LoggerFactory.getLogger(UserProfileService.class);
 
+    @org.springframework.beans.factory.annotation.Value("${recsys.business.versioned-interests:false}")
+    private boolean versioned;
     private final UserProfileMapper profiles;
     private final ObjectMapper mapper = new ObjectMapper();
 
@@ -29,6 +31,7 @@ public class UserProfileService {
 
     /** 设置(覆盖)用户偏好类目;upsert app_user,仅合并 categories 键。 */
     public void updateInterests(long userId, List<String> categories) {
+        if(versioned) throw new IllegalStateException("兴趣已切换版本管理");
         String json;
         try {
             json = mapper.writeValueAsString(categories == null ? List.of() : categories);

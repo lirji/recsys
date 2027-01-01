@@ -57,6 +57,10 @@ import java.util.stream.Collectors;
 @Service
 @EnableConfigurationProperties(RecEngineProperties.class)
 public class RecommendOrchestrator {
+    @org.springframework.beans.factory.annotation.Value("${recsys.business.delivery-guard:false}")
+    private boolean guardCatalog;
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private com.recsys.content.persistence.mapper.BusinessMapper catalog;
 
     private static final Logger log = LoggerFactory.getLogger(RecommendOrchestrator.class);
 
@@ -697,9 +701,14 @@ public class RecommendOrchestrator {
     }
 
     /** 旧路径每次交付重新生成 ID；新候选清除缓存 ID，资格由持久化交付另行签发。 */
-    private static List<RecommendItem> deliveryItems(List<RecommendItem> items, boolean legacyExposure,String scope) {
+    private List<RecommendItem> deliveryItems(List<RecommendItem> items, boolean legacyExposure,String scope) {
         if (items == null || items.isEmpty()) {
             return List.of();
+        }
+        // 缓存命中和实时搜索在签发曝光前都核对内容权威。依赖不可用不得沿用旧许可。
+        if(guardCatalog){
+            var live=new java.util.HashSet<>(catalog.allowed(items.stream().map(RecommendItem::itemId).toList()));
+            items=items.stream().filter(i->live.contains(i.itemId())).toList();
         }
         return items.stream()
                 .map(item -> item.withExposureId(!legacyExposure?null:scope==null?UUID.randomUUID().toString()

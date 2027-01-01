@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.recsys.content.persistence.mapper.BusinessMapper">
+<select id="bound" resultType="boolean">
+ SELECT EXISTS(SELECT 1 FROM business_deployment WHERE scope=#{scope})
+</select>
+<select id="rows" resultType="string">
+<choose>
+<when test="kind == 'items'">
+ SELECT jsonb_build_object('id',i.item_id::text,'title',i.title,'category',i.category,'tags',array_to_string(i.tags,','),
+ 'description',i.description,'status',CASE WHEN console_live THEN '上架' ELSE '下架' END,
+ 'vector',CASE WHEN e.embedding IS NULL THEN '缺失' ELSE '已有' END,'model',e.model,
+ 'version',console_version::text,'index','未核验')::text
+ FROM item i LEFT JOIN item_embedding e USING(item_id) ORDER BY i.item_id
+</when>
+<when test="kind == 'users'">
+ SELECT jsonb_build_object('id',u.user_id::text,'categories',coalesce(profile->'categories','[]'::jsonb),
+ 'activity',n::text,'cold',CASE WHEN n=0 THEN '是' ELSE '否' END,
+ 'version',interest_version::text,'time',updated_at AT TIME ZONE 'UTC')::text
+ FROM app_user u CROSS JOIN LATERAL (SELECT count(*) n FROM user_behavior b WHERE b.user_id=u.user_id) c ORDER BY u.user_id
+</when>
+<when test="kind == 'audit'">
+ SELECT (result || jsonb_build_object('id',command_id,'time',changed_at,'actor',actor))::text
+ FROM business_receipt WHERE scope=#{scope} ORDER BY changed_at DESC,command_id
+</when>
+<otherwise>
+ SELECT jsonb_build_object('id',ref,'facts',facts,'time',cutoff,'start',coverage_start)::text FROM business_batch
+ WHERE scope=#{scope} AND kind=#{kind} ORDER BY cutoff DESC,ref
+</otherwise>
+</choose>
+ LIMIT 5001
+</select>
+<select id="batch" resultType="string">
+ SELECT facts::text FROM business_batch WHERE scope=#{scope} AND kind=#{kind} AND ref=#{ref}
+ <if test="kind == 'IMPORT'">FOR SHARE</if>
+</select>
+<select id="recent" resultType="string">
+ SELECT result::text FROM business_receipt
+ WHERE scope=#{scope} AND actor=#{actor} AND result->>'domain'=#{domain}
+ <if test="resource != null">AND result->>'resourceId'=#{resource}</if>
+ <if test="!imports">AND result->>'pipeline' IS NULL</if>
+ ORDER BY changed_at DESC,command_id LIMIT 20
+</select>
+<select id="receipt" resultType="string">
+ SELECT jsonb_build_object('intent',intent,'result',result)::text FROM business_receipt
+ WHERE scope=#{scope} AND actor=#{actor} AND command_id=#{id}::uuid
+</select>
+<insert id="record">
+ INSERT INTO business_receipt(scope,actor,command_id,intent,result)
+ VALUES(#{scope},#{actor},#{id}::uuid,#{intent}::jsonb,#{result}::jsonb) ON CONFLICT DO NOTHING
+</insert>
+<update id="publish">
+ UPDATE item SET console_version=console_version+1,console_live=#{live}
+ WHERE item_id=#{id} AND console_version=#{version} AND console_live!=#{live}
+</update>
+<select id="allowed" resultType="long">
+ SELECT item_id FROM item WHERE console_live AND item_id IN
+ <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+</select>
+<select id="checkpoint" resultType="string">
+ SELECT to_jsonb(c)::text FROM catalog_checkpoint c WHERE scope=#{scope} AND ref=#{ref} FOR UPDATE
+</select>
+<insert id="advance">
+ INSERT INTO catalog_checkpoint VALUES(#{scope},#{ref},#{digest},#{actor},#{position},#{state})
+ ON CONFLICT(scope,ref) DO UPDATE SET position=excluded.position,state=excluded.state
+ WHERE catalog_checkpoint.state='PAUSED' AND catalog_checkpoint.owner_id=#{actor} AND catalog_checkpoint.digest=#{digest}
+</insert>
+<insert id="append">
+ INSERT INTO item(item_id,title,category,console_live,console_version)
+ VALUES(#{id},#{title},#{category},false,1) ON CONFLICT DO NOTHING
+</insert>
+<select id="exists" resultType="boolean">SELECT EXISTS(SELECT 1 FROM item WHERE item_id=#{id})</select>
+</mapper>

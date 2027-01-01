@@ -160,9 +160,11 @@ public final class CatalogRealAuthzAcceptance {
                 "trace_resource","engine/r1","incident","service:gateway","experiment","current","experience","build.1",
                 "pipeline","RELEASE_AUDIT","ad_operations","7","registry","models"));
         resources.put("console_user","7");
+        resources.put("console_business","items");
         for (var entry:resources.entrySet()) {
             String type=entry.getKey(), id=ResourceAccess.objectId("test",entry.getValue());
             var permissions=switch(type) {
+                case "console_business" -> List.of("view","manage");
                 case "console_user" -> List.of("view","diagnose","override","deliver","auction","edit_interests","report");
                 case "incident" -> List.of("view","logs","log_trace","claim","transfer","resolve");
                 case "experience" -> List.of("view","send");

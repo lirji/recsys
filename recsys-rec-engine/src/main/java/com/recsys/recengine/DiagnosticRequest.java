@@ -16,6 +16,12 @@ final class DiagnosticRequest {
     private static final ObjectMapper JSON = new ObjectMapper().enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
 
+    /** 预览不继承决策的 mode 和空正文例外。 */
+    static JsonNode preview(HttpServletRequest request) {
+        require(DiagnosticWire.PREVIEW.equals(request.getRequestURI()));
+        return read(request,null);
+    }
+
     static JsonNode read(HttpServletRequest request, String query) {
         require(Objects.equals(query, request.getQueryString())
                 && DiagnosticWire.valid(request.getMethod(), request.getRequestURI(), query,

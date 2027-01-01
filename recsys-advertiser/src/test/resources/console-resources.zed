@@ -109,3 +109,10 @@ definition console_user {
     permission edit_interests = grant_edit_interests
     permission report = grant_report
 }
+
+definition console_business {
+    relation grant_view: user
+    relation grant_manage: user
+    permission view = grant_view
+    permission manage = grant_manage
+}
