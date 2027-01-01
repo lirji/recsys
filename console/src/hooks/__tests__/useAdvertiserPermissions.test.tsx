@@ -102,3 +102,11 @@ it('对象切换及重新读取权限期间不沿用旧许可，撤销后保持�
   await waitFor(() => expect(hook.result.current.query.isPending).toBe(false));
   expect(hook.result.current.can('editAds')).toBe(false);
 });
+
+vi.mock('../../config/features', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../../config/features')>();
+  return {
+    ...original,
+    features: { ...original.features, catalogWrites: true, catalogCommands: true },
+  };
+});

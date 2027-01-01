@@ -18,14 +18,16 @@ import { useScopedIdentity } from '../../hooks/useScopedIdentity';
 import { SANDBOX_RECONCILIATION_ENABLED } from '../../config/sandboxActions';
 import type { ExposureIdentity } from '../../api/exposure';
 
-function rate(row: AdReportRow, key:'ctr'|'cvr') {
- const n=key==='ctr'?row.impressions:row.clicks;
- return Number.isSafeInteger(n)&&n>0&&Number.isFinite(row[key])?+(row[key]*100).toFixed(2):null;
+function rate(row: AdReportRow, key: 'ctr' | 'cvr') {
+  const n = key === 'ctr' ? row.impressions : row.clicks;
+  return Number.isSafeInteger(n) && n > 0 && Number.isFinite(row[key])
+    ? +(row[key] * 100).toFixed(2)
+    : null;
 }
-function rateLabel(row: AdReportRow,key:'ctr'|'cvr'){
- const n=key==='ctr'?row.impressions:row.clicks;
- const v=rate(row,key);
- return n===0?'无样本':v===null?'未知':v.toFixed(2)+'%';
+function rateLabel(row: AdReportRow, key: 'ctr' | 'cvr') {
+  const n = key === 'ctr' ? row.impressions : row.clicks;
+  const v = rate(row, key);
+  return n === 0 ? '无样本' : v === null ? '未知' : v.toFixed(2) + '%';
 }
 
 export default function AdvertiserReport() {
@@ -114,10 +116,11 @@ function LegacyAdvertiserReport({
             曝光 {r.impressions} · 点击 {r.clicks} · 转化 {r.conversions}
           </span>
           <span>
-            花费 {r.spend?.toFixed(2)} · eCPM {r.impressions===0?'无样本':r.ecpm?.toFixed(2)??'未知'}
+            花费 {r.spend?.toFixed(2)} · eCPM{' '}
+            {r.impressions === 0 ? '无样本' : (r.ecpm?.toFixed(2) ?? '未知')}
           </span>
           <span>
-            CTR {rateLabel(r,'ctr')} · CVR {rateLabel(r,'cvr')}
+            CTR {rateLabel(r, 'ctr')} · CVR {rateLabel(r, 'cvr')}
           </span>
         </div>
       ),
@@ -143,15 +146,21 @@ function LegacyAdvertiserReport({
       title: 'CTR',
       dataIndex: 'ctr',
       width: 90,
-      render: (_: number,r: AdReportRow) => rateLabel(r,'ctr'),
+      render: (_: number, r: AdReportRow) => rateLabel(r, 'ctr'),
     },
     {
       title: 'CVR',
       dataIndex: 'cvr',
       width: 90,
-      render: (_: number,r: AdReportRow) => rateLabel(r,'cvr'),
+      render: (_: number, r: AdReportRow) => rateLabel(r, 'cvr'),
     },
-    { title: 'eCPM', dataIndex: 'ecpm', width: 100, render: (v: number,r:AdReportRow) => r.impressions===0?'无样本':v?.toFixed(2)??'未知' },
+    {
+      title: 'eCPM',
+      dataIndex: 'ecpm',
+      width: 100,
+      render: (v: number, r: AdReportRow) =>
+        r.impressions === 0 ? '无样本' : (v?.toFixed(2) ?? '未知'),
+    },
   ];
 
   if (!identity || query.isPending || query.isFetching)
@@ -212,8 +221,8 @@ function LegacyAdvertiserReport({
               categories={labels}
               yName="%"
               series={[
-                { name: 'CTR%', data: rows.map((r) => rate(r,'ctr')) },
-                { name: 'CVR%', data: rows.map((r) => rate(r,'cvr')) },
+                { name: 'CTR%', data: rows.map((r) => rate(r, 'ctr')) },
+                { name: 'CVR%', data: rows.map((r) => rate(r, 'cvr')) },
               ]}
             />
           </CollapsibleCard>

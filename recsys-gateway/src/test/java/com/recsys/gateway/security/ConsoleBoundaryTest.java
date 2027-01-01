@@ -31,14 +31,14 @@ class ConsoleBoundaryTest {
         client.get().uri("/api/me/preferences").exchange().expectStatus().is4xxClientError();
     }
 
-    @Test void publicReadsAreExact() {
+    @Test void formerPublicReadsRequireAuthentication() {
         var chain=new GatewaySecurityConfig().securityWebFilterChain(ServerHttpSecurity.http(),props,
                 new EdgeCasdoorProperties(),mock(ReactiveJwtDecoder.class),new GatewaySecurityErrorHandler(errors));
         var client=WebTestClient.bindToWebHandler(x->x.getResponse().setComplete())
                 .webFilter(new WebFilterChainProxy(chain)).build();
         for(String path:List.of("alerts","diagnosis","items","items/7","user/1","report/index","report/file",
                 "system/overview","system/modules","system/health","system/metrics","system/apis","system/commands","system/ops")) {
-            client.get().uri("/api/console/"+path).exchange().expectStatus().isOk();
+            client.get().uri("/api/console/"+path).exchange().expectStatus().isUnauthorized();
             client.post().uri("/api/console/"+path).exchange().expectStatus().isUnauthorized();
         }
         for(String path:List.of("incidents","traces/id","experience/summary","system/series",
@@ -121,7 +121,7 @@ class ConsoleBoundaryTest {
                 "POST /api/advertiser/ad/4/bidword","PUT /api/advertiser/bidword/2","DELETE /api/advertiser/bidword/2")) {
             var method=HttpMethod.valueOf(spec.split(" ")[0]);
             String path=spec.split(" ")[1];
-            closed.method(method).uri(path).exchange().expectStatus().isOk();
+            closed.method(method).uri(path).exchange().expectStatus().isBadRequest();
             open.method(method).uri(path).exchange().expectStatus().isBadRequest();
             var headers=new org.springframework.http.HttpHeaders();
             headers.set(cmd,id);

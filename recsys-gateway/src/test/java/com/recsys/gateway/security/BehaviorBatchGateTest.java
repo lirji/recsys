@@ -50,7 +50,7 @@ class BehaviorBatchGateTest {
         client(true).post().uri(BATCH).exchange().expectStatus().isEqualTo(503);
     }
 
-    @Test void dedicatedRoleOnlyForExactPostWhileLegacyRetainsLogin() {
+    @Test void dedicatedRoleOnlyForExactPostWhileLegacyRequiresAdmin() {
         auth.setEdgeSecret(UUID.randomUUID().toString());
         auth.setInternalSecret(UUID.randomUUID().toString());
         var http = client(true);
@@ -63,7 +63,8 @@ class BehaviorBatchGateTest {
         }
         for (String path : List.of("/api/behavior", "/api/behavior/batch")) {
             http.post().uri(path).exchange().expectStatus().isUnauthorized();
-            http.post().uri(path).headers(h -> h.setBearerAuth("USER")).exchange().expectStatus().isOk();
+            http.post().uri(path).headers(h -> h.setBearerAuth("USER")).exchange().expectStatus().isForbidden();
+            http.post().uri(path).headers(h -> h.setBearerAuth("ADMIN")).exchange().expectStatus().isOk();
         }
     }
 

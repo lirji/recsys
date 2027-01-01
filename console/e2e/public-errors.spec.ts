@@ -96,49 +96,12 @@ test('401清会话并进入登录页，不展示服务端详情', async ({ page 
   await expect(page.locator('body')).not.toContainText(privateDetail);
 });
 
-test('实验拒绝与坏ACK不显示成功，重新读取实际状态后可继续操作', async ({ page }, testInfo) => {
+test('旧实验只读，没有写入或清除操作', async ({ page }) => {
   await isolatedAdmin(page);
-  let reads = 0;
-  let writes = 0;
-  await page.route('**/api/experiment', async (route) => {
-    reads++;
-    await route.fulfill({ json: snapshot });
-  });
-  await page.route('**/api/experiment/enabled?*', async (route) => {
-    writes++;
-    await route.fulfill({
-      json:
-        writes === 1
-          ? { ok: false, reason: privateDetail }
-          : writes === 2
-            ? {}
-            : { ok: true, value: false },
-    });
-  });
+  await page.route('**/api/experiment', (r) => r.fulfill({ json: snapshot }));
   await page.goto('/experiment');
-  const control = page.getByRole('switch').first();
-  for (let attempt = 1; attempt <= 2; attempt++) {
-    await control.click();
-    await expect(page.getByText('[EXPERIMENT_WRITE_UNCONFIRMED]', { exact: false })).toBeVisible();
-    await expect.poll(() => reads).toBe(attempt + 1);
-    await expect(page.locator('body')).not.toContainText(privateDetail);
-    await expect(page.locator('.ant-message-success')).toHaveCount(0);
-    if (attempt === 1) {
-      // 通知进入动画完成后取证，避免截到opacity尚为0的瞬间。
-      await page.waitForTimeout(300);
-      await expect(page.locator('.ant-message-error')).toBeVisible();
-      await page.screenshot({
-        path: testInfo.outputPath('experiment-write-error.png'),
-        fullPage: true,
-      });
-    }
-    // 等通知自然退出，下一次拒绝必须产生新的可见消息。
-    await expect(page.locator('.ant-message-error')).toHaveCount(0);
-  }
-  await page.screenshot({ path: testInfo.outputPath('experiment-recovered.png'), fullPage: true });
-  await control.click();
-  await expect(page.locator('.ant-message-success')).toContainText('全局实验 关闭');
-  expect(writes).toBe(3);
+  await expect(page.getByRole('switch').first()).toBeDisabled();
+  await expect(page.getByText('清除 override')).toHaveCount(0);
 });
 
 test('渲染边界安全提示，保留重试并可在修复响应后刷新恢复', async ({ page }, testInfo) => {

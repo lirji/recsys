@@ -21,7 +21,7 @@ import {
   Typography,
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
-import AdActions from '../../components/debug/AdActions';
+
 import { getSearchAds } from '../../api/ads';
 import { queryKeys } from '../../api/queryKeys';
 import { DebugError, DebugSnapshot } from '../../components/debug/DebugSnapshot';
@@ -84,14 +84,15 @@ function LegacySearchAdsConsole() {
     q !== applied.q ||
     scene !== applied.scene ||
     slots !== applied.slots;
+  const [started, start] = useState(false);
   const query = useQuery({
     ...executionOptions,
     queryKey: key(queryKeys.searchAds(applied)),
     queryFn: () => getSearchAds(applied),
-    enabled: !!applied.q.trim(),
+    enabled: started && !!applied.q.trim(),
   });
 
-  const history = useRequestHistory<AdParams, SearchAdsResponse>(20,'SearchAds:'+applied.userId);
+  const history = useRequestHistory<AdParams, SearchAdsResponse>(20, 'SearchAds:' + applied.userId);
   const fetchStart = useRef(0);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [compareOpen, setCompareOpen] = useState(false);
@@ -110,7 +111,6 @@ function LegacySearchAdsConsole() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [query.dataUpdatedAt]);
 
-  const requestId = query.data?.requestId ?? '';
   const ads = useMemo(() => query.data?.ads ?? [], [query.data]);
   const stages = useMemo(() => deriveAdStages(ads), [ads]);
   const flowing = !!query.data && !query.isFetching;
@@ -121,6 +121,7 @@ function LegacySearchAdsConsole() {
       message.warning(formatError('SEARCH_QUERY_REQUIRED'));
       return;
     }
+    start(true);
     setApplied({ userId, scene, q, slots });
   };
 
@@ -130,6 +131,7 @@ function LegacySearchAdsConsole() {
     setSlots(p.slots);
     if (p.userId !== userId) setUserId(p.userId);
     if (p.scene !== scene) setScene(p.scene);
+    start(true);
     setApplied(p);
     setDrawerOpen(false);
   };
@@ -156,15 +158,6 @@ function LegacySearchAdsConsole() {
       </div>
     );
   };
-  const actions = (r: SponsoredAd) => (
-    <AdActions
-      ad={r}
-      userId={applied.userId}
-      requestId={requestId}
-      disabled={dirty || query.isFetching || query.data?.userId !== applied.userId}
-    />
-  );
-
   const compact = Grid.useBreakpoint().md === false;
   const columns: ColumnsType<SponsoredAd> = compact
     ? [
@@ -183,7 +176,6 @@ function LegacySearchAdsConsole() {
               <strong>
                 计价单价 {fmt(r.chargedPrice)} {adPriceUnit(r.bidType)}
               </strong>
-              {actions(r)}
             </div>
           ),
         },
@@ -224,12 +216,6 @@ function LegacySearchAdsConsole() {
             </div>
           ),
           sorter: (a, b) => b.ecpm - a.ecpm,
-        },
-        {
-          title: '模拟',
-          key: 'act',
-          width: 200,
-          render: (_, r) => actions(r),
         },
       ];
 
@@ -285,11 +271,17 @@ function LegacySearchAdsConsole() {
         title={`赞助广告 (${ads.length})`}
         extra={
           query.data ? (
-            <TracePanel traceId={query.data.traceId} requestId={requestId} raw={query.data} />
+            <TracePanel
+              traceId={query.data.traceId}
+              requestId={query.data.requestId}
+              raw={query.data}
+            />
           ) : null
         }
       >
-        {query.isError ? (
+        {query.isPending && !query.isFetching ? (
+          <Typography.Text>手动检索候选。当前结果不具备回传资格。</Typography.Text>
+        ) : query.isError ? (
           <DebugError error={query.error} />
         ) : (
           <Table<SponsoredAd>

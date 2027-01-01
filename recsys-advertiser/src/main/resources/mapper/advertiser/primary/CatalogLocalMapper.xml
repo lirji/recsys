@@ -220,4 +220,15 @@
   <update id="stopShard">
     UPDATE catalog_shard_control SET stop_reason=#{error},revision=revision+1,updated_at=clock_timestamp() WHERE shard_id=#{shard}
   </update>
+  <select id="recent" resultType="com.recsys.platform.security.CommandWindow$Row" useCache="false" timeout="3">
+    SELECT command_id::text AS command_id,kind AS action,state,advertiser_id::text AS resource_id,created_at FROM catalog_command
+    WHERE shard_id=#{shard} AND source_id=#{source} AND scope_kind=#{kind} AND scope_id=#{scope} AND actor=#{actor} AND created_at &lt; #{w.asOf}
+    <if test="w.from != null">AND created_at &gt;= #{w.from}</if>
+    <if test="w.state == 'PENDING'">AND state IN ('ADMITTED','RUNNING','PAUSED')</if>
+    <if test="w.state != null and w.state != 'PENDING'">AND state=#{w.state}</if>
+    <if test="w.before != null">
+      AND (created_at &lt; #{w.before} OR (created_at=#{w.before} AND command_id &lt; CAST(#{w.after} AS uuid)))
+    </if>
+    ORDER BY created_at DESC,command_id DESC LIMIT #{w.size}
+  </select>
 </mapper>

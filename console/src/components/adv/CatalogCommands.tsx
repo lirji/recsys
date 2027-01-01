@@ -10,6 +10,7 @@ import {
   subscribeCatalogWrites,
 } from '../../api/catalogWrites';
 import type { ExposureIdentity } from '../../api/exposure';
+import RecentCommands from '../RecentCommands';
 import CursorButtons from '../CursorButtons';
 import ScopedPanel from '../ScopedPanel';
 
@@ -117,6 +118,15 @@ function CommandReader({
   };
   return (
     <div className="obs-page command-detail">
+      <RecentCommands
+        identity={identity}
+        path={
+          owner
+            ? '/api/advertiser/' + owner + '/catalog-commands'
+            : '/api/advertiser/catalog-commands'
+        }
+        select={change}
+      />
       {owner && <strong>广告主 #{owner}</strong>}
       {receipts.length > 0 && (
         <Select

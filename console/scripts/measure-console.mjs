@@ -230,6 +230,7 @@ async function measure(browser, { path, text, chart, count }, round) {
       return route.abort();
     });
     await page.goto(origin + path, { waitUntil: 'domcontentloaded' });
+    if (path === '/search-ads') await page.getByText('检索广告').click();
     let readyMs;
     if (chart) {
       readyMs = await visiblePixels(page);

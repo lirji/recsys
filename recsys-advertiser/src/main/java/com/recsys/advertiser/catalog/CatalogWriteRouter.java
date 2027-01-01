@@ -1,5 +1,6 @@
 package com.recsys.advertiser.catalog;
 
+import com.recsys.platform.security.CommandWindow;
 import com.recsys.advertiser.authz.AdvertiserAuthz;
 import com.recsys.advertiser.catalog.CatalogFragments.Request;
 import com.recsys.advertiser.persistence.mapper.primary.CatalogBusinessMapper;
@@ -90,7 +91,7 @@ public final class CatalogWriteRouter {
         if(owner==null)authz.requirePlatform("administrate");else authz.requireAdvertiser("view",owner);
         try {
             var row=commands.find(owner==null?CommandKey.root(source,command):CommandKey.advertiser(source,owner,command));
-            if(row==null || owner==null && !row.actor().equals(actor))throw new PublicHttpException(ErrorCode.NOT_FOUND);
+            if(row==null || !row.actor().equals(actor))throw new PublicHttpException(ErrorCode.NOT_FOUND);
             return row;
         } catch(org.springframework.dao.DataAccessException dependency){throw publicFailure(Failure.RESULT_UNKNOWN);}
     }
@@ -119,5 +120,14 @@ public final class CatalogWriteRouter {
             case FANOUT_NOT_AVAILABLE -> ErrorCode.CATALOG_FANOUT_NOT_AVAILABLE;
             default -> ErrorCode.CATALOG_RESULT_UNKNOWN;
         });
+    }
+
+    /** 停写后仍按当前授权查本人记录，不读取请求载荷。 */
+    public CommandWindow.Page recent(String cursorKey,Long owner,String state,java.time.Instant from,java.time.Instant to,int limit,String cursor) {
+        if(owner!=null && owner<=0)throw badInput();
+        String actor=authz.catalogActor();
+        if(owner==null)authz.requirePlatform("administrate");else authz.requireAdvertiser("view",owner);
+        var window=new CommandWindow(cursorKey,"catalog/"+source+"/"+owner,actor,state,from,to,limit,cursor);
+        return commands.recent(source,owner,actor,window);
     }
 }

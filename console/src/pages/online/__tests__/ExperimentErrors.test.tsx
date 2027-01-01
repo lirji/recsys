@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { render, screen } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { App } from 'antd';
 import { beforeEach, expect, it, vi } from 'vitest';
@@ -15,7 +15,6 @@ vi.mock('../../../components/experiment/abReport', () => ({
   variantOnlineStat: vi.fn(),
 }));
 import ExperimentConsole from '../ExperimentConsole';
-import { ClientError, formatError } from '../../../api/errors';
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -39,10 +38,7 @@ beforeEach(() => {
     overrides: {},
   });
 });
-it('逐变体写入中途失败停止后续写并刷新实际配置，不提示全部成功', async () => {
-  mocks.weight
-    .mockResolvedValueOnce({ ok: true })
-    .mockRejectedValueOnce(new ClientError('EXPERIMENT_WRITE_UNCONFIRMED'));
+it('旧快照的全部控件只读', async () => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
@@ -53,20 +49,7 @@ it('逐变体写入中途失败停止后续写并刷新实际配置，不提示�
       </QueryClientProvider>
     </App>,
   );
-  const save = await screen.findByRole('button', { name: /保\s*存/ });
-  expect(save).toBeDisabled();
-  const inputs = screen.getAllByRole('spinbutton');
-  [40, 45, 15].forEach((value, i) =>
-    fireEvent.change(inputs[i], { target: { value: String(value) } }),
-  );
-  fireEvent.click(save);
-  expect(await screen.findByText(formatError('EXPERIMENT_WRITE_UNCONFIRMED'))).toBeInTheDocument();
-  expect(mocks.weight.mock.calls).toEqual([
-    ['rank', 'v1', 40],
-    ['rank', 'v2', 45],
-  ]);
-  await waitFor(() => expect(mocks.get.mock.calls.length).toBeGreaterThanOrEqual(2));
-  expect(await screen.findByText(/未发送 v3/)).toHaveTextContent('需核对 v1、v2');
-  expect(inputs[2]).toHaveValue('15');
-  expect(screen.queryByText('已保存 rank 层权重')).not.toBeInTheDocument();
+  expect(await screen.findByLabelText('全局实验开关')).toBeDisabled();
+  for (const input of screen.getAllByRole('spinbutton')) expect(input).toBeDisabled();
+  expect(mocks.weight).not.toHaveBeenCalled();
 });

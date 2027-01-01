@@ -324,6 +324,9 @@ def switches(services):
     engine = services["rec-engine"]["environment"]
     for key in ("AD_CATALOG_ADMISSION", "AD_CATALOG_STRICT_HEADERS"):
         require(gateway.get(key) == catalog.get(key), "目录节点开关不一致 " + key)
+    if "catalog-commands" in keys:
+        require(catalog.get("AD_CATALOG_RELIABLE") == "true"
+                and catalog.get("AD_CATALOG_STRICT_HEADERS") == "true", "目录停写仍需保留可靠查询和严格头")
     if catalog.get("AD_CATALOG_ADMISSION") == "true" or "catalog-writes" in keys:
         require(
             all(
@@ -335,6 +338,8 @@ def switches(services):
         )
     versions = "RECSYS_EXPERIMENT_VERSIONS_ENABLED"
     require(gateway.get(versions) == engine.get(versions), "实验版本开关不一致")
+    if "experiment-versions" in keys:
+        require(engine.get(versions) == "true", "实验停写仍需保留版本查询")
     if engine.get(versions) == "true":
         require(engine.get("RECSYS_EXPERIMENT_VERSIONS_INSTANCE"), "缺少实验实例标识")
     if (

@@ -13,7 +13,12 @@ export async function getSearchAds(p: {
   const { data } = await http.get<SearchAdsResponse>('/api/search-ads', {
     params: { q: p.q, userId: p.userId, slots: p.slots, scene: p.scene },
   });
-  if (!Number.isSafeInteger(p.userId) || p.userId <= 0 || data?.userId !== p.userId || !Array.isArray(data.ads))
+  if (
+    !Number.isSafeInteger(p.userId) ||
+    p.userId <= 0 ||
+    data?.userId !== p.userId ||
+    !Array.isArray(data.ads)
+  )
     throw forwardObservation(data, new ClientError('CONSOLE_USER_DATA_UNAVAILABLE'));
   return forwardObservation(data, {
     ...data,
@@ -38,34 +43,7 @@ function exact(id: number | string, text?: string, zero = false) {
       throw new ClientError('CONSOLE_USER_DATA_UNAVAILABLE');
     return value;
   } catch (error) {
-    if(error instanceof ClientError && text!==undefined) throw error;
+    if (error instanceof ClientError && text !== undefined) throw error;
     return '';
   }
-}
-
-export async function postAdClick(p: {
-  requestId: string;
-  adId: number | string;
-  userId: number;
-}): Promise<void> {
-  await http.post('/api/ad/click', null, { params: p });
-}
-
-export async function postAdConversion(p: {
-  requestId: string;
-  adId: number | string;
-  userId: number;
-}): Promise<void> {
-  await http.post('/api/ad/conversion', null, { params: p });
-}
-
-export async function postAdOutcome(p: {
-  eventId: string;
-  advertiserId: number | string;
-  userId: number;
-  objective?: string;
-  value?: number;
-}): Promise<boolean> {
-  const { data } = await http.post<boolean>('/api/ad/outcome', null, { params: p });
-  return data;
 }

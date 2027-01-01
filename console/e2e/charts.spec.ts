@@ -282,6 +282,7 @@ test('竞价图无法下载时仍可检索和核对报价，原业务请求无�
   });
   await page.route('**/assets/AdBiddingChart-*.js', (route) => route.abort('failed'));
   await page.goto('/search-ads');
+  await page.getByText('检索广告').click();
   await page.getByRole('button', { name: /竞价报价/ }).click();
   await expect(page.getByText(/报价图未能加载/)).toBeVisible();
   await expect(page.getByText('样例广告', { exact: true }).first()).toBeVisible();

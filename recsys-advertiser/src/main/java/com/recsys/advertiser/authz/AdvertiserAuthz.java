@@ -334,7 +334,7 @@ public class AdvertiserAuthz {
     /** 判读带最近一次归属写入的 ZedToken:刚建的广告主立刻可被创建者读到(防量化快照漏读)。 */
     private Consistency consistency() {
         // 试点期间旧详情与新列表、写入、回查都要立即识别撤权。
-        if (strictHeaders || pagesEnabled) return Consistency.fullyConsistent();
+        if (mode == Mode.ENFORCE || strictHeaders || pagesEnabled) return Consistency.fullyConsistent();
         String token = lastWriteToken.get();
         return token != null ? Consistency.atLeastAsFresh(token) : Consistency.minimizeLatency();
     }

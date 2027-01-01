@@ -138,4 +138,15 @@
     <insert id="audit">
         INSERT INTO experiment_read_audit(scope,actor,operation,resource) VALUES(#{scope},#{actor},#{operation},#{resource})
     </insert>
+  <select id="recent" resultType="com.recsys.platform.security.CommandWindow$Row" useCache="false" timeout="3">
+    SELECT command_id::text,action,state,'current'::text AS resource_id,finished_at AS created_at FROM experiment_command
+    WHERE scope=#{scope} AND actor=#{actor} AND finished_at &lt; #{w.asOf}
+    <if test="w.from != null">AND finished_at &gt;= #{w.from}</if>
+    <if test="w.state == 'PENDING'">AND state IN ('ADMITTED','RUNNING','PAUSED')</if>
+    <if test="w.state != null and w.state != 'PENDING'">AND state=#{w.state}</if>
+    <if test="w.before != null">
+      AND (finished_at &lt; #{w.before} OR (finished_at=#{w.before} AND command_id &lt; CAST(#{w.after} AS uuid)))
+    </if>
+    ORDER BY finished_at DESC,command_id DESC LIMIT #{w.size}
+  </select>
 </mapper>

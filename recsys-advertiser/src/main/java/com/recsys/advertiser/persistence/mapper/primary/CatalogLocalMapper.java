@@ -1,6 +1,7 @@
 package com.recsys.advertiser.persistence.mapper.primary;
 
 import com.recsys.advertiser.persistence.model.GeneratedId;
+import com.recsys.platform.security.CommandWindow;
 import org.apache.ibatis.annotations.Param;
 import java.util.UUID;
 import com.recsys.advertiser.catalog.CatalogProtocol.CommandKey;
@@ -14,6 +15,9 @@ import java.util.List;
 
 /** 可靠目录只执行显式单物理分片SQL；调用者不得在一个事务混用两个shard。 */
 public interface CatalogLocalMapper {
+    /** 按当前主体和资源过滤后再分页，只读取命令摘要。 */
+    List<CommandWindow.Row> recent(@Param("shard") int shard, @Param("source") UUID source, @Param("scope") String scope, @Param("kind") String kind,
+        @Param("actor") String actor, @Param("w") CommandWindow window);
     /** 最多固定枚举组合，原记录计数由数据库按一秒语句预算读取。 */
     String statistics(@Param("shard") int shard);
     /** 稳定有界候选；不同owner失败不会永远阻塞同分片其他候选。 */

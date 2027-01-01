@@ -66,7 +66,7 @@ public class CatalogHttpPolicy implements HandlerInterceptor, WebMvcConfigurer {
         return authz.strictCatalogActor();
     }
 
-    /** 兼容旧查询与无头请求；严格模式每次写入重新检查双库，不能凭预检缓存放行。 */
+    /** 保留授权查询，拒绝旧无头写入；严格模式每次写入重新检查双库，不能凭预检缓存放行。 */
     @Override public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) {
         boolean headers = request.getHeader(COMMAND_HEADER) != null || request.getHeader(OWNER_HEADER) != null;
         if (!(handler instanceof HandlerMethod method)) return true;
@@ -78,12 +78,14 @@ public class CatalogHttpPolicy implements HandlerInterceptor, WebMvcConfigurer {
             verify();
             return true;
         }
-        if (strict && target == CatalogCommandController.class) subject();
+        // 查询也要求真实网关身份与强制归属校验，禁止 disabled/shadow 退化为全量可读。
+        if (target == CatalogCommandController.class ||
+                CONTROLLERS.contains(target) && Set.of("GET","HEAD").contains(request.getMethod()) && !headers) subject();
         if (!CONTROLLERS.contains(target) || !Set.of("PUT", "POST", "DELETE").contains(request.getMethod())) {
             if (headers) throw badRequest();
             return true;
         }
-        if (!strict && !headers) return true;
+        if (!strict && !headers) throw new PublicHttpException(ErrorCode.CATALOG_NOT_READY);
         boolean root = target == AdvertiserController.class && "POST".equals(request.getMethod());
         validateHeaders(request, root);
         // 仅接受会进入命令载荷的查询参数，防止异参因 Spring 忽略未知参数而错误重放。

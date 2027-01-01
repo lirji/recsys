@@ -118,6 +118,10 @@ public final class CatalogRealAuthzAcceptance {
             assertThat(app.call(runtime,"POST","/api/advertiser",body,"other-admin","ADMIN",create).statusCode()).isEqualTo(409);
             assertThat(app.call(runtime,"GET","/api/advertiser/catalog-commands/"+create,null,"creator","ADMIN",null).statusCode()).isEqualTo(200);
             assertThat(app.call(runtime,"GET","/api/advertiser/catalog-commands/"+create,null,"other-admin","ADMIN",null).statusCode()).isEqualTo(404);
+            var list=app.call(runtime,"GET","/api/advertiser/catalog-commands?state=PENDING",null,"creator","ADMIN",null);
+            assertThat(list.statusCode()).as(list.body()).isEqualTo(200);
+            assertThat(list.body()).contains(create.toString()).doesNotContain("原actor开户","request_bytes","creator");
+            assertThat(app.call(runtime,"GET","/api/advertiser/catalog-commands",null,"other-admin","ADMIN",null).body()).doesNotContain(create.toString());
             dropRelationships.set(false);Thread.sleep(1300);
             var resumed=app.call(runtime,"POST","/api/advertiser",body,"creator","ADMIN",create);assertThat(resumed.statusCode()).as(resumed.body()).isEqualTo(200);
             long owner=JSON.readTree(resumed.body()).get("advertiserId").longValue();assertThat(owner).isEqualTo(command.advertiserId());
@@ -128,7 +132,8 @@ public final class CatalogRealAuthzAcceptance {
             UUID delete=UUID.randomUUID();assertThat(app.call(runtime,"DELETE","/api/advertiser/ad/102",null,"owner","ADVERTISER",delete).statusCode()).isEqualTo(200);
             relations(List.of(relation("advertiser","1","owner","user","owner","DELETE")));
             assertThat(fullCheck("owner","edit","advertiser","1")).isFalse();
-            // 沿用原管理面minimizeLatency/atLeastAsFresh策略；不借本片改为资金入口的full策略或宣称即时撤权。
+            // 删除归属后首次重查也必须立即拒绝。
+            assertThat(app.call(runtime,"GET","/api/advertiser/1/catalog-commands",null,"owner","ADVERTISER",null).statusCode()).isEqualTo(403);
             var currentApp=app;until(()->currentApp.call(runtime,"DELETE","/api/advertiser/ad/102",null,"owner","ADVERTISER",delete).statusCode()==403,20);
             server.destroy();assertThat(server.waitFor(10,TimeUnit.SECONDS)).isTrue();
             assertThat(app.call(runtime,"PUT","/api/advertiser/1","{\"name\":\"依赖停机拒绝\"}","editor","ADVERTISER",UUID.randomUUID()).statusCode()).isEqualTo(503);
@@ -144,12 +149,14 @@ public final class CatalogRealAuthzAcceptance {
     }
     /** 使用部署范围前缀和真实资源格式，核对逐权限强一致读、跨主体、跨范围与撤权。 */
     private static void verifyConsoleResources() throws Exception {
-        var resources=Map.of("observation","traces","metric","recommendation-p95","report","ab-report-day.csv",
+        var resources=new java.util.LinkedHashMap<>(Map.of("observation","traces","metric","recommendation-p95","report","ab-report-day.csv",
                 "trace_resource","engine/r1","incident","service:gateway","experiment","current","experience","build.1",
-                "pipeline","RELEASE_AUDIT","ad_operations","7","registry","models");
+                "pipeline","RELEASE_AUDIT","ad_operations","7","registry","models"));
+        resources.put("console_user","7");
         for (var entry:resources.entrySet()) {
             String type=entry.getKey(), id=ResourceAccess.objectId("test",entry.getValue());
             var permissions=switch(type) {
+                case "console_user" -> List.of("view","diagnose","override","deliver","auction","edit_interests","report");
                 case "incident" -> List.of("view","logs","log_trace","claim","transfer","resolve");
                 case "experience" -> List.of("view","send");
                 case "experiment" -> List.of("view","apply","clear","rollback");

@@ -25,7 +25,7 @@ describe('navGroupForPath / showsDebugContext', () => {
   });
 
   it('在线调试台显示顶栏 userId/scene', () => {
-    expect(navGroupForPath('/search-ads')).toBe('在线链路');
+    expect(navGroupForPath('/search-ads')).toBe('广告平台');
     expect(showsDebugContext('/search-ads')).toBe(true);
     expect(showsDebugContext('/recall-lab')).toBe(true);
   });

@@ -38,6 +38,7 @@ public class ExperimentAdminController {
 
     /** 读取实际覆盖配置，供写入结果不确定时核对。 */
     @GetMapping
+    @PreAuthorize("hasRole('ADMIN') and @resourceAccess.allows('experiment','current','view')")
     public Map<String, Object> current() {
         if (versions != null) {
             try { return versions.current(false); }

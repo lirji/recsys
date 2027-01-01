@@ -91,6 +91,28 @@ test('预检冲突与 409 都保留草稿，恢复后原子提交，响应丢失
   expect(submissions.map((s) => s.expectedVersion)).toEqual(['v3', 'v4']);
   expect(new Set(submissions.map((s) => s.commandId)).size).toBe(2);
   expect(lookups).toBe(2);
+  await page.route('**/api/experiment/commands?*', (route) =>
+    route.fulfill({
+      json: {
+        items: [
+          {
+            commandId: submissions[1].commandId,
+            action: 'APPLY',
+            state: 'COMPLETED',
+            createdAt: new Date().toISOString(),
+          },
+        ],
+      },
+    }),
+  );
+  await page.reload();
+  await page.getByText('查询本人近期命令').click();
+  await page.getByText('选择原号').click();
+  await expect(page.getByLabel('历史命令号')).toHaveValue(submissions[1].commandId);
+  await check.click();
+  await expect(page.getByText(/命令已完成/)).toBeVisible();
+  expect(lookups).toBe(3);
+  expect(submissions).toHaveLength(2);
 });
 
 test('命令已完成但仍读到旧配置时只许刷新，不能再次提交原草稿', async ({ page }) => {
@@ -246,7 +268,8 @@ test('生效配置只按原文件主动读取，标注跨版本与空档，不�
 test.describe('仅有广告报表权限', () => {
   test.use({ role: 'ADVERTISER' });
   test('不显示或查询实验配置', async ({ page }) => {
-    await report(page);
+    await page.goto('/reports/ab-report');
+    await expect(page.getByText('没有访问权限')).toBeVisible();
     await expect(page.getByText('查看报表生效配置')).toHaveCount(0);
   });
 });

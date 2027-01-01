@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import RecentCommands from './RecentCommands';
 import { Link } from 'react-router-dom';
 import { Alert, Button, Input, Typography } from 'antd';
 import { validCommandId } from '../api/contract';
@@ -68,6 +69,17 @@ export default function CommandReceipt({
   };
   return (
     <div className="command-detail">
+      {resource.kind === 'experiment' && !pending && (
+        <RecentCommands
+          identity={identity}
+          path="/api/experiment/commands"
+          select={(id) => {
+            setTyped(id);
+            setResult(undefined);
+            setError('');
+          }}
+        />
+      )}
       {view && (
         <div role="status" className="action-note">
           <strong>

@@ -79,7 +79,13 @@ class ExperimentVersionPostgresTest {
         assertThat(back.version()).isNotEqualTo(v1);
         assertThat(service.version(v1)).isEqualTo(before);
         assertThat(service.version(back.version()).get("snapshot")).isEqualTo(before.get("snapshot"));
+        var page=service.recent("test",null,null,null,1,null);
+        assertThat(page.items()).hasSize(1);
+        assertThat(page.nextCursor()).isNotBlank();
+        assertThat(service.recent("test",null,null,null,1,page.nextCursor()).items().getFirst().commandId()).isEqualTo(id);
         when(access.actor()).thenReturn("b");
+        assertThat(service.recent("test",null,null,null,1,null).items()).isEmpty();
+        assertThatThrownBy(()->service.recent("test",null,null,null,1,page.nextCursor())).isInstanceOf(PublicHttpException.class);
         assertThatThrownBy(()->service.receipt(id)).isInstanceOf(PublicHttpException.class);
         assertThat(db.queryForObject("select count(*) from experiment_version",Integer.class)).isEqualTo(3);
     }
@@ -131,6 +137,7 @@ class ExperimentVersionPostgresTest {
         var c=command(UUID.randomUUID().toString(),v1,CLEAR);
         var receipt=service.submit(c);
         db.update("update experiment_head set writable=false");
+        assertThat(service.recent("test","COMPLETED",null,null,20,null).items()).hasSize(1);
         assertThat(service.submit(c)).isEqualTo(receipt);
         assertThatThrownBy(()->service.submit(command(UUID.randomUUID().toString(),receipt.version(),CLEAR)))
                 .isInstanceOf(PublicHttpException.class);
