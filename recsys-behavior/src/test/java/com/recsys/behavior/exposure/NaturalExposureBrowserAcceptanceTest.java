@@ -53,8 +53,8 @@ class NaturalExposureBrowserAcceptanceTest {
     static final ObjectMapper JSON=new ObjectMapper().findAndRegisterModules().disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
     static State state;
     @Test void serveUntilBrowserFinishesAndCheckFacts() throws Exception {
-        try(var pg=new PostgreSQLContainer<>("postgres:16-alpine")) {
-            pg.start();state=new State(pg);
+        try(var pg=new PostgreSQLContainer<>("postgres:16-alpine"); var pools=new NaturalExposureBrowserAcceptanceTest.Pools()) {
+            pg.start();state=new State(pg,pools);
             try(var context=(ServletWebServerApplicationContext)new SpringApplication(Web.class).run(
                     "--spring.config.location=optional:classpath:/natural-browser-fixture-not-present.yml",
                     "--spring.cloud.nacos.config.import-check.enabled=false","--server.address=127.0.0.1","--server.port=0",
@@ -104,10 +104,31 @@ class NaturalExposureBrowserAcceptanceTest {
         }
         @PostMapping("/fixture/finish") void finish(){state.done.countDown();}
     }
+    /** 各业务库独立复用连接，避免离屏、重试等时间断言受每条 SQL 的握手延迟影响。 */
+    static final class Pools implements AutoCloseable {
+        private final java.util.List<com.zaxxer.hikari.HikariDataSource> sources = new java.util.ArrayList<>();
+
+        javax.sql.DataSource open(PostgreSQLContainer<?> pg, String schema) {
+            var ds = new com.zaxxer.hikari.HikariDataSource();
+            sources.add(ds);
+            ds.setJdbcUrl(pg.getJdbcUrl());
+            ds.setUsername(pg.getUsername());
+            ds.setPassword(pg.getPassword());
+            ds.setSchema(schema);
+            ds.setMinimumIdle(1);
+            ds.setMaximumPoolSize(4);
+            return ds;
+        }
+
+        @Override public void close() {
+            sources.forEach(com.zaxxer.hikari.HikariDataSource::close);
+        }
+    }
+
     static class State {
         final JdbcTemplate behavior;
         final JdbcTemplate engine;
-        final DriverManagerDataSource engineDs;
+        final javax.sql.DataSource engineDs;
         final ContentGateway content;
         final NaturalQualificationToken tokens;
         final NaturalDeliveryService delivery;
@@ -115,12 +136,12 @@ class NaturalExposureBrowserAcceptanceTest {
         final RecommendOrchestrator recommender=mock(RecommendOrchestrator.class);
         final CountDownLatch done=new CountDownLatch(1);
         final byte[] key=new byte[32];
-        State(PostgreSQLContainer<?> pg) throws Exception {
+        State(PostgreSQLContainer<?> pg,NaturalExposureBrowserAcceptanceTest.Pools pools) throws Exception {
             new java.security.SecureRandom().nextBytes(key);
             var admin=new JdbcTemplate(new DriverManagerDataSource(pg.getJdbcUrl(),pg.getUsername(),pg.getPassword()));
             admin.execute("CREATE SCHEMA browser_natural_engine");admin.execute("CREATE SCHEMA browser_natural_behavior");
-            engineDs=new DriverManagerDataSource(pg.getJdbcUrl()+"&currentSchema=browser_natural_engine",pg.getUsername(),pg.getPassword());
-            var behaviorDs=new DriverManagerDataSource(pg.getJdbcUrl()+"&currentSchema=browser_natural_behavior",pg.getUsername(),pg.getPassword());
+            engineDs=pools.open(pg,"browser_natural_engine");
+            var behaviorDs=pools.open(pg,"browser_natural_behavior");
             engine=new JdbcTemplate(engineDs);behavior=new JdbcTemplate(behaviorDs);
             migrate(engineDs,DeliveryOperationRepository.MIGRATION,DeliveryOperationRepository.migrationSha256());
             migrate(engineDs,NaturalDeliveryRepository.MIGRATION,NaturalDeliveryRepository.migrationSha256());
@@ -170,7 +191,7 @@ class NaturalExposureBrowserAcceptanceTest {
         }
         byte[] mac(String text) throws Exception {var mac=Mac.getInstance("HmacSHA256");mac.init(new SecretKeySpec(key,"HmacSHA256"));return mac.doFinal(text.getBytes(StandardCharsets.UTF_8));}
         String encode(String text){return Base64.getUrlEncoder().withoutPadding().encodeToString(text.getBytes(StandardCharsets.UTF_8));}
-        void migrate(DriverManagerDataSource ds,String path,String sha) throws Exception {
+        void migrate(javax.sql.DataSource ds,String path,String sha) throws Exception {
             try(var c=ds.getConnection();var statement=c.createStatement();var in=new ClassPathResource(path).getInputStream()) {
                 statement.execute("SET recsys.migration_sha256='"+sha+"'");statement.execute(new String(in.readAllBytes(),StandardCharsets.UTF_8));
             }
