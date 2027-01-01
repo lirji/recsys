@@ -1,6 +1,7 @@
 """20 实库双进程的分桶、心跳交集、命令与历史报表复算。"""
 from collections import defaultdict
 import json
+import math
 import re
 import subprocess
 from pathlib import Path
@@ -104,6 +105,15 @@ def run_case(key, root, resources, emit):
     emit('observed',data)
 
 
+def rule_scores_match(scores):
+    """空用户和空类目回退到默认均分。探针只有物品 2 的归一化热度为 1。"""
+    affinity = 3.5 / 5.0
+    expected = sorted((0.3 * pop + 0.5 * affinity for pop in (0.0, 1.0)), reverse=True)
+    return isinstance(scores, list) and len(scores) == len(expected) and all(
+        type(score) in (float, int) and math.isclose(score, value, rel_tol=0, abs_tol=1e-12)
+        for score, value in zip(scores, expected))
+
+
 def validate(name, data):
     versions = data['versions']
     require(len(versions) == {'bootstrap':1,'overlap':1,'publish':2,'rollback':3}[name]
@@ -127,7 +137,7 @@ def validate(name, data):
         require([h['instance'] for h in hits] == MEMBERS, '成员缺失')
         for hit in hits:
             require(hit['version'] == version and hit['tags'] == tags(weight)
-                    and hit['served'] == 'rule' and hit['requested'] == 'v1' and hit['scores'] == [.3, 0]
+                    and hit['served'] == 'rule' and hit['requested'] == 'v1' and rule_scores_match(hit['scores'])
                     and any(w['version']==version and w['from_ms']<=hit['at']<w['to_ms'] for w in windows),
                     '分桶或服务证据不符')
     check_hits(data['initial'],base,60)
@@ -170,7 +180,7 @@ def verify_case(spec, rows):
             require(rows[1]['data']['gateway']['runId']==rows[0]['binding']['runId'], '接流批次不符')
         validate(case,rows[1]['data'])
         return 'PASS','VERSION_WINDOW_VERIFIED'
-    except (TypeError, KeyError, IndexError, ValueError, AttributeError):
+    except (TypeError, KeyError, IndexError, ValueError, AttributeError, OverflowError):
         return 'FAIL','VERSION_WINDOW_MISMATCH'
 
 

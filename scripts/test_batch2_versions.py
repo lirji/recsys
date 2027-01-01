@@ -4,6 +4,14 @@ import batch2_versions as v
 
 
 class VersionTests(unittest.TestCase):
+    def test_default_affinity_and_ranked_scores(self):
+        self.assertTrue(v.rule_scores_match([.65, .35]))
+        self.assertTrue(v.rule_scores_match([.65 - 1e-16, .35]))
+        for scores in ([.3, 0], [.35, .65], [.65 + 1e-9, .35], [.65, .35 - 1e-9],
+                       [.65], [.65, .35, 0], [float('nan'), .35], [.65, float('inf')]):
+            with self.subTest(scores=scores):
+                self.assertFalse(v.rule_scores_match(scores))
+
     def test_bucket_boundaries(self):
         for layer in ('rank','recall'):
             self.assertEqual({v.bucket(u,layer) for u in range(1,1001)},set(range(100)))
