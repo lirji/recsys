@@ -23,6 +23,14 @@ spring:
           uri: http://localhost:${REC_ENGINE_PORT:8081}
           predicates:
             - Path=/api/recommend/**,/api/search/**,/api/search-ads/**,/api/feed/**,/api/query/**,/api/user/**,/api/ad/**,/api/experiment/**,/api/sandbox/**,/api/debug/decisions,/api/console/readiness,/api/me/**,/api/delivery/v1/**
+        # 有号批次单独限制等待时间。超时结果未知，只允许客户端按原号重查。
+        - id: behavior-v2-batch
+          uri: http://localhost:${BEHAVIOR_PORT:8082}
+          predicates:
+            - Path=/api/behavior/v2/batch
+            - Method=POST
+          metadata:
+            response-timeout: ${BEHAVIOR_V2_RESPONSE_TIMEOUT_MS:30000}
         - id: behavior
           uri: http://localhost:${BEHAVIOR_PORT:8082}
           predicates:

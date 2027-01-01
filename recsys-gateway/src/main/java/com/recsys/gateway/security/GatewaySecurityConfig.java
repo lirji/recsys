@@ -66,7 +66,7 @@ public class GatewaySecurityConfig {
             // 本地演示关闭认证时也不能代理敏感扩展路由。
             http.authorizeExchange(ex -> ex
                     .pathMatchers(HttpMethod.GET, com.recsys.platform.security.ConsoleRoutes.publicReads()).permitAll()
-                    .pathMatchers("/api/me/**", "/api/delivery/v1/**", "/api/partners/**", "/api/debug/**", "/api/console/**", "/api/experiment/versions/**", "/api/experiment/commands/**",
+                    .pathMatchers(BehaviorBatchGate.PREFIX, "/api/me/**", "/api/delivery/v1/**", "/api/partners/**", "/api/debug/**", "/api/console/**", "/api/experiment/versions/**", "/api/experiment/commands/**",
                             "/api/advertiser/catalog-capabilities", "/api/advertiser/search", "/api/advertiser/*/ad/search",
                             "/api/advertiser/*/operation-access", "/api/advertiser/*/campaign-commands/**",
                             "/api/advertiser/*/campaigns/**", "/api/advertiser/*/groups/**", "/api/advertiser/*/finance/**",
@@ -95,6 +95,9 @@ public class GatewaySecurityConfig {
                         .pathMatchers("/api/sandbox/**").hasRole("ADMIN")
                         // 实验分流管理:仅管理员
                         .pathMatchers("/api/experiment/**").hasRole("ADMIN")
+                        // 专用批量角色不从演示登录或管理权限继承。
+                        .pathMatchers(HttpMethod.POST, BehaviorBatchGate.BATCH).hasRole("BEHAVIOR_REPORT")
+                        .pathMatchers(BehaviorBatchGate.PREFIX).denyAll()
                         // 其余(行为上报、广告点击/转化计费、写操作等)需登录
                         .anyExchange().authenticated())
                 .oauth2ResourceServer(o -> o.authenticationEntryPoint(errors).accessDeniedHandler(errors).jwt(j -> j

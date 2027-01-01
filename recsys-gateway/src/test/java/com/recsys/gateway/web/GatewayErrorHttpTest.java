@@ -57,6 +57,14 @@ class GatewayErrorHttpTest {
                 .expectBody().jsonPath("$.code").isEqualTo("UNAUTHORIZED");
     }
 
+    /** 默认关闭时先于身份挑战隐藏新协议，旧入口仍按原规则要求认证。 */
+    @Test
+    void versionedBatchIsClosedByDefaultBeforeAuthentication() {
+        client().post().uri("/api/behavior/v2/batch").exchange().expectStatus().isNotFound()
+                .expectBody().jsonPath("$.code").isEqualTo("NOT_FOUND");
+        client().post().uri("/api/behavior/batch").exchange().expectStatus().isUnauthorized();
+    }
+
     @Test
     void framework404405415AndMalformedJson400HaveSafeCodes() {
         client().get().uri("/api/auth/missing").exchange().expectStatus().isNotFound()
