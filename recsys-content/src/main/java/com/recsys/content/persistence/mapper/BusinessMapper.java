@@ -11,6 +11,12 @@ public interface BusinessMapper {
 
     List<String> rows(@Param("scope") String scope, @Param("kind") String kind);
 
+    /** 同一语句生成筛选集合摘要和当前页，避免跨查询读到不同物料版本。 */
+    String itemPage(
+            @Param("filters") java.util.Map<String, String> filters,
+            @Param("offset") int offset,
+            @Param("take") int take);
+
     String batch(
             @Param("scope") String scope, @Param("kind") String kind, @Param("ref") String ref);
 

@@ -157,7 +157,9 @@ class ShardedAdCatalogPostgresTest {
         var redis = mock(StringRedisTemplate.class); var values = mock(ValueOperations.class);
         when(redis.opsForValue()).thenReturn(values);
         when(values.get(anyString())).thenReturn("0");
-        String today = java.time.LocalDate.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd"));
+        // 与投放服务的预算自然日一致，避免 UTC 构建机在上海跨日后写入前一天的键。
+        String today = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Shanghai"))
+                .format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd"));
         when(values.get(RedisKeys.adBudget(1, today))).thenReturn("100");
         when(values.get(RedisKeys.adBudget(2, today))).thenReturn("1500");
         var props = new AdProperties(); props.getPacing().setEnabled(true);
