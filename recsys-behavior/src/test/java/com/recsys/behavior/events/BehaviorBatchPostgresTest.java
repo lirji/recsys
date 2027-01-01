@@ -179,6 +179,23 @@ class BehaviorBatchPostgresTest {
         }, ENABLED);
     }
 
+    @Test void thousandIdenticalEventsAndReplayProduceOneObligation() {
+        run(f.service(), mvc -> {
+            var item = JSON.readTree(sample("success.request")).get(0);
+            var batch = JSON.createArrayNode();
+            for (int i = 0; i < 1000; i++) batch.add(item);
+            for (int round = 0; round < 2; round++) {
+                var rows = send(mvc, PATH, batch.toString(), token, 200).at("/data/results");
+                assertEquals(1000, rows.size());
+                for (int i = 0; i < rows.size(); i++) {
+                    assertEquals(i, rows.get(i).get("index").asInt());
+                    assertEquals(round == 0 && i == 0 ? "ACCEPTED" : "DUPLICATE", rows.get(i).get("status").asText());
+                }
+                counts(1, 1);
+            }
+        }, ENABLED);
+    }
+
     @Test void sameIdConflictAndDuplicateAreDifferentFromNewRating() {
         run(f.service(), mvc -> {
             for (String name : List.of("success", "conflict")) {

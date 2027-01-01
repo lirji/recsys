@@ -16,6 +16,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -80,17 +81,24 @@ public class BehaviorBatchController {
             if (event.userId() != permission.userId() || !permission.itemIds().contains(event.itemId())) throw denied();
         }
 
+        // 仅复用本次核权后已确认的完整输入。同号异义、未确认项和下一批仍须访问权威库。
+        var confirmed = new HashSet<ControlledBehavior>();
         var results = new ArrayList<Item>(events.size());
         for (var entry : events) {
             var grant = new ControlledBehavior.Grant(scope, subject, permission.userId(), entry.event().itemId());
-            results.add(accept(results.size(), grant, entry));
+            results.add(accept(results.size(), grant, entry, confirmed));
         }
         return response(new Reply(new Data(events.size(), results)), false);
     }
 
-    private Item accept(int index, ControlledBehavior.Grant grant, ControlledBehavior entry) {
+    private Item accept(int index, ControlledBehavior.Grant grant, ControlledBehavior entry,
+                        Set<ControlledBehavior> confirmed) {
         try {
-            var result = service.recordControlled(grant, entry);
+            var result = confirmed.contains(entry) ? ControlledBehavior.Result.DUPLICATE
+                    : service.recordControlled(grant, entry);
+            if (result == ControlledBehavior.Result.ACCEPTED || result == ControlledBehavior.Result.DUPLICATE) {
+                confirmed.add(entry);
+            }
             String reason = switch (result) {
                 case ACCEPTED -> "COMMITTED";
                 case DUPLICATE -> "ALREADY_COMMITTED";
