@@ -1,3 +1,4 @@
+import { GlobalUserProvider } from './hooks/GlobalUserProvider';
 import { loginOrigin } from './auth/portalLaunch';
 import { useAuth } from './hooks/useAuth';
 import { visitExperience } from './api/experience';
@@ -79,9 +80,11 @@ export default function App() {
   return (
     <ErrorBoundary resetKey={pathname}>
       <RequireAuth>
-        <AppLayout key={epoch}>
-          <AppRoutes />
-        </AppLayout>
+        <GlobalUserProvider>
+          <AppLayout key={epoch}>
+            <AppRoutes />
+          </AppLayout>
+        </GlobalUserProvider>
       </RequireAuth>
     </ErrorBoundary>
   );

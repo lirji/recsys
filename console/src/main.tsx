@@ -8,7 +8,6 @@ import App from './App';
 import { rememberFailedModule } from './utils/lazyPage';
 import { antdTheme } from './theme/antdTheme';
 import { AuthProvider } from './hooks/AuthProvider';
-import { GlobalUserProvider } from './hooks/GlobalUserProvider';
 import 'antd/dist/reset.css';
 import './index.css';
 
@@ -26,12 +25,10 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
       <AntdApp>
         <QueryClientProvider client={queryClient}>
           <AuthProvider>
-            <GlobalUserProvider>
-              {/* URL 改变后同步撤下旧表单，避免快速输入写回上个页面并覆盖导航。 */}
-              <BrowserRouter useTransitions={false}>
-                <App />
-              </BrowserRouter>
-            </GlobalUserProvider>
+            {/* URL 改变后同步撤下旧表单，避免快速输入写回上个页面并覆盖导航。 */}
+            <BrowserRouter useTransitions={false}>
+              <App />
+            </BrowserRouter>
           </AuthProvider>
         </QueryClientProvider>
       </AntdApp>
