@@ -829,15 +829,13 @@ def natural_init(ctx,sql):
 
 def natural_observe(stage,ctx):
     """可单独复验的历史回查、撤权、35 服务层及 41 图片恢复，缺双版本时不得签发兼容结论。"""
-    from batch2_windows import digest,joint_step
+    from batch2_windows import digest,joint_step,check_joint_pg
     state=ctx.get('state',{})
     cls='com.recsys.platform.batch2.Batch2PersonalHost'
     if stage=='cleanup':
         return joint_step(stage,ctx,'natural',MODULES,cls)
-    pg=ctx.get('pg',{})
-    require(ctx.get('domain')=='natural' and ctx.get('shards')==[pg] and pg.get('PGUSER')=='writer_natural'
-            and pg.get('PGDATABASE')=='natural' and pg.get('PGHOST')=='127.0.0.1' and pg.get('PGPORT','').isdigit()
-            and set(pg)=={'PGUSER','PGDATABASE','PGHOST','PGPORT','PGPASSWORD'},'非独占自然域')
+    check_joint_pg(ctx,'natural')
+    pg=ctx['pg']
     order=[('seed','old'),('delta','old'),('replay','new'),('read','new'),('replay','return'),('read','return')]
     pos=state.get('pos',0)
     require(pos<len(order) and order[pos]==(stage,ctx['site']),'自然域阶段错序')

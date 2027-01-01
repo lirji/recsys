@@ -69,3 +69,22 @@ class JointRecovery(unittest.TestCase):
         row=dict(partition='0',earliest=0,start=2,end=4,appliedNext=4)
         with self.assertRaises(ValueError):
             win.stream_result('read',dict(domain='features'),dict(offsets=[row,dict(row,partition='1',appliedNext=3)]),{})
+
+    def test_joint_pg_port_and_source_before_compile(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp,patch.object(win,'JointHost') as host:
+            base=Path(tmp)
+            datadir=base/'old-0/tmp/db'
+            datadir.mkdir(parents=True)
+            (datadir/'postmaster.pid').write_text(f'3241\n{datadir}\n100\n58001\n')
+            pg=dict(PGUSER='writer_features',PGPASSWORD='test',PGDATABASE='features',PGHOST='127.0.0.1',PGPORT='58001')
+            ctx=dict(domain='features',site='old',root=base/'features',state={})
+            for port in ('5432','0','58002','65536','058001'):
+                bad=dict(pg,PGPORT=port)
+                ctx['state']={}
+                with self.assertRaises(ValueError):
+                    win.recovery_step('seed',dict(ctx,pg=bad,shards=[bad]))
+            host.assert_not_called()
+            win.check_joint_pg(dict(ctx,pg=pg,shards=[pg]),'features')
