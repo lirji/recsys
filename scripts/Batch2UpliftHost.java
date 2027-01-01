@@ -52,6 +52,12 @@ public final class Batch2UpliftHost extends Batch2TradeHost {
         }
     }
 
+    /** 模型、证书和样本清单使用原始字节摘要，目录事件的 512 KiB 限制仅属于目录协议。 */
+    static String sha256(byte[] bytes) {
+        try {return HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));}
+        catch(java.security.NoSuchAlgorithmException e) {throw new IllegalStateException(e);}
+    }
+
     void closeModel() {if(uplift!=null) invokeMethod(uplift,"close");}
     void load(String mode) {
         closeModel();
@@ -71,7 +77,7 @@ public final class Batch2UpliftHost extends Batch2TradeHost {
 
     void register(String id,String digest,int seconds) {
         trial=id;
-        salt=CatalogEventCodec.digest(UUID.randomUUID().toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        salt=sha256(UUID.randomUUID().toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
         long start=now();
         end=start+seconds*1000L;
         jdbc.update("""
@@ -195,12 +201,12 @@ public final class Batch2UpliftHost extends Batch2TradeHost {
         var rank=(RankRouter)getField(pipe,"rankRouter");
         when(targeting.filter(anyLong(),anyList())).thenAnswer(call->call.getArgument(1));
         when(rank.rank(anyLong(),anyList(),anyString())).thenReturn(List.of(new RankedItem(42,.3,Map.of("pCVR",.5))));
-        sha=CatalogEventCodec.digest(Files.readAllBytes(model.resolve("model_uplift.onnx")));
+        sha=sha256(Files.readAllBytes(model.resolve("model_uplift.onnx")));
         load("valid");
         if(!sha.equals(uplift.modelSha())) throw new IllegalStateException("模型不符");
         var input=dir.getParent().resolve("potential.json");
         var cohort=JSON.readValue(input.toFile(),Person[].class);
-        String inputs=CatalogEventCodec.digest(Files.readAllBytes(input));
+        String inputs=sha256(Files.readAllBytes(input));
         if(key.equals("23/scoring")) {
             emit("ready","sha",sha,"input",inputs);
             score();
@@ -270,7 +276,7 @@ public final class Batch2UpliftHost extends Batch2TradeHost {
                 var cert=store.getCertificate(id);
                 trust.setCertificateEntry(id,cert);
                 if(id.equals("serving")) continue;
-                String fp=CatalogEventCodec.digest(cert.getEncoded());
+                String fp=sha256(cert.getEncoded());
                 String p=prefix+"partners.clients["+(stores.size()-2)+"].";
                 env.put(p+"source",id.equals("source")?"independent":"another");
                 env.put(p+"organization",id.equals("source")?"lab":"another");
@@ -311,7 +317,7 @@ public final class Batch2UpliftHost extends Batch2TradeHost {
         void submit(Person p,Map<String,Object> u,List<Integer> codes) throws Exception {
             boolean positive=(boolean)u.get("treatment")?p.ad():p.noAd();
             long first=(Long)u.get("firstMs"),mature=(Long)u.get("matureMs");
-            String evidence=CatalogEventCodec.digest(JSON.writeValueAsBytes(p));
+            String evidence=sha256(JSON.writeValueAsBytes(p));
             var row=new PilotConversions.Outcome(trial,p.subject(),"PURCHASE",positive,positive?first+1:null,mature,evidence);
             var id=UUID.randomUUID();
             if(codes.isEmpty()) {
