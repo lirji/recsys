@@ -33,18 +33,23 @@ for _ in {1..180}; do
   kill -0 "$lab"
   sleep 1
 done
-export RECSYS_GATEWAY="http://127.0.0.1:$(cat "$E/port")"
+[[ -s "$E/port" ]] || { echo "隔离宿主未就绪" >&2; exit 1; }
+port=$(cat "$E/port")
+[[ "$port" =~ ^[1-9][0-9]{3,4}$ ]] && ((port <= 65535)) || exit 1
+export RECSYS_GATEWAY="http://127.0.0.1:$port"
 export VITE_CONSOLE_FEATURES=business,business-writes,business-preview,operations,operation-writes VITE_AUTH_MODE=legacy
 export UI_PORT
 UI_PORT=$(python3 -c "import socket; s=socket.socket(); s.bind(('127.0.0.1',0)); print(s.getsockname()[1])")
 cd console
 node_modules/.bin/vite --host 127.0.0.1 --port "$UI_PORT" --strictPort >"$E/vite.log" 2>&1 &
 vite=$!
+ready=false
 for _ in {1..60}; do
-  if curl --noproxy '*' -fsS "http://127.0.0.1:$UI_PORT/api/console/access" 2>/dev/null | grep -q '"scope":"lab"'; then break; fi
+  if curl --noproxy '*' -fsS "http://127.0.0.1:$UI_PORT/api/console/access" 2>/dev/null | grep -q '"scope":"lab"'; then ready=true; break; fi
   kill -0 "$vite"
   sleep 1
 done
+[[ "$ready" == true ]] || { echo "未确认隔离身份" >&2; exit 1; }
 kill -0 "$vite"
 node ../scripts/console-business/operations.cjs
 node ../scripts/console-business/operation-contract.cjs
