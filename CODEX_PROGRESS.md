@@ -1,3 +1,9 @@
+# 独立任务 · 2027-01-01 控制台 A 阶段
+
+基线 `8c07dcc2`，分支 `feat/console-phase-a`，实现与测试至 `03aa1791`。A1–A5 本地隔离验收通过，权限矩阵、恢复规则、分段验证、跳过项与回退见 [CONSOLE_A.md](docs/plans/recsys-upgrade/CONSOLE_A.md)。B 未启动。目标部署未改动。下方历史任务保持原状。
+
+---
+
 # 当前任务：ER-S16B 广告主状态与跨owner批次（本地DONE / PASS）
 
 唯一实施状态：`docs/design/enterprise-reliability/IMPLEMENTATION_SLICES.md`。请求7fe6f115；任务分支`feat/er-s16b-catalog-fanout`，基线A实现6fe79594和设计5c0f2901保留。恢复入口`.dev/codex-flow-reliability/round-7fe6f115/{checkpoint.json,delivery.json,handoff.json,TEST_RESULT.json}`；先核对实际Git、精确CI和运行任务，不重复未知副作用。
