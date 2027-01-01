@@ -1,0 +1,11 @@
+[
+  {
+    "userId": 72001018,
+    "itemId": 73000001,
+    "action": "RATING",
+    "value": 0.5,
+    "scene": "parallel-batch",
+    "ts": 1798718400000,
+    "clientEventId": "e1"
+  }
+]

@@ -1,0 +1,19 @@
+{
+  "data": {
+    "total": 2,
+    "results": [
+      {
+        "index": 0,
+        "clientEventId": "e1",
+        "status": "ACCEPTED",
+        "reasonCode": "COMMITTED"
+      },
+      {
+        "index": 1,
+        "clientEventId": "e2",
+        "status": "UNKNOWN",
+        "reasonCode": "RETRY_SAME_ID"
+      }
+    ]
+  }
+}

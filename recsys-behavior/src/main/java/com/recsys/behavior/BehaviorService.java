@@ -115,9 +115,14 @@ public class BehaviorService {
         this.meterRegistry = meterRegistry;
     }
 
+    /** 新入口不允许退回无幂等保证的写入模式。 */
+    boolean controlledAvailable() {
+        return !personalOnly && reliableCapture != null;
+    }
+
     /** 受控写只允许可靠捕获，授权由受信调用方提供；未知提交结果须原号重查。 */
     public Result recordControlled(ControlledBehavior.Grant grant, ControlledBehavior request) {
-        if (personalOnly || reliableCapture == null) return Result.REJECTED;
+        if (!controlledAvailable()) return Result.REJECTED;
         var receipt = reliableCapture.acceptControlled(grant, request);
         if (receipt.inserted() != null) {
             rememberClick(receipt.inserted());
