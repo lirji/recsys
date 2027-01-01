@@ -247,7 +247,7 @@ public final class Batch2SearchHost {
 
     /** 对英文全文和纯语义施加与主流水线一致的许可、标题和显式年份约束。 */
     List<Long> filtered(String q,List<Long> candidates,TitleDictionary index) {
-        var allowed=person.eligible(candidates);
+        var allowed=new HashSet<>(person.eligible(candidates));
         if(!allowed.isEmpty() && SearchRelevanceScorer.requiresYear(q)) {
             var phrases=index.candidates(q,"zh",false,400).matches().stream().map(SearchPipeline::phrase).toList();
             var eligible=new HashSet<Long>();
