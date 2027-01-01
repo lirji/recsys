@@ -23,12 +23,15 @@ import static org.junit.jupiter.api.Assertions.*;
 @Testcontainers
 class SyncBehaviorLogPostgresTest {
     @Container static final PostgreSQLContainer<?> PG = new PostgreSQLContainer<>("postgres:16-alpine");
-    JdbcTemplate target, source, admin;
+    @Container static final PostgreSQLContainer<?> REMOTE = new PostgreSQLContainer<>("postgres:16-alpine");
+    JdbcTemplate target, source, admin, sourceAdmin;
     SyncBehaviorLogJob job;
 
     @BeforeEach void prepare() throws Exception {
         admin = new JdbcTemplate(new DriverManagerDataSource(PG.getJdbcUrl(), PG.getUsername(), PG.getPassword()));
-        admin.execute("DROP SCHEMA IF EXISTS target_store CASCADE; DROP SCHEMA IF EXISTS source_store CASCADE; CREATE SCHEMA target_store; CREATE SCHEMA source_store");
+        admin.execute("DROP SCHEMA IF EXISTS target_store CASCADE; CREATE SCHEMA target_store");
+        sourceAdmin = new JdbcTemplate(new DriverManagerDataSource(REMOTE.getJdbcUrl(), REMOTE.getUsername(), REMOTE.getPassword()));
+        sourceAdmin.execute("DROP SCHEMA IF EXISTS source_store CASCADE; CREATE SCHEMA source_store");
         target = jdbc("target_store"); source = jdbc("source_store");
         for (var db : new JdbcTemplate[]{target, source}) {
             db.execute("""
@@ -62,6 +65,44 @@ class SyncBehaviorLogPostgresTest {
         };
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void nextEpochReconcilesLateCommitAndIgnoresRollbackHole(boolean remote) throws Exception {
+        JdbcTemplate origin = remote ? source : target;
+        var args = new DefaultApplicationArguments(remote ? new String[]{"--source-db=isolated"} : new String[0]);
+        // synthetic_parallel_v1/user_behavior.csv 首两行，保留来源字段和事件时间。
+        origin.execute("CREATE SEQUENCE behavior_ids; ALTER TABLE user_behavior ALTER id SET DEFAULT nextval('behavior_ids')");
+        try (var low = origin.getDataSource().getConnection(); var first = low.createStatement()) {
+            low.setAutoCommit(false);
+            first.execute("""
+                    INSERT INTO user_behavior VALUES(DEFAULT,72000129,73001000,'IMPRESSION',1,'parallel-feed',
+                        'recall:base;rank:v1;rerank:mmr','2026-12-18 12:02:09',1,'px-129-0')""");
+            origin.execute("""
+                    INSERT INTO user_behavior VALUES(DEFAULT,72000129,73000097,'IMPRESSION',1,'parallel-feed',
+                        'recall:base;rank:v1;rerank:mmr','2026-12-18 13:02:09',2,'px-129-1')""");
+            job.run(args);
+            assertEquals(java.util.List.of(2L), ids());
+            low.commit();
+            job.run(args);
+            assertEquals(java.util.List.of(1L, 2L), ids());
+            first.execute("INSERT INTO user_behavior DEFAULT VALUES");
+            origin.execute("INSERT INTO user_behavior DEFAULT VALUES");
+            low.rollback();
+        }
+        job.run(args);
+        job.run(args);
+        assertEquals(java.util.List.of(1L, 2L, 4L), ids());
+        assertEquals(origin.queryForList("SELECT * FROM user_behavior ORDER BY id"),
+                target.queryForList("SELECT * FROM behavior_log ORDER BY id"));
+        String summary = "SELECT action,count(*),count(*) FILTER(WHERE exposure_id IS NULL) unattributed,min(ts),max(ts) FROM ";
+        assertEquals(origin.queryForList(summary + "user_behavior GROUP BY action ORDER BY action"),
+                target.queryForList(summary + "behavior_log GROUP BY action ORDER BY action"));
+    }
+
+    private java.util.List<Long> ids() {
+        return target.queryForList("SELECT id FROM behavior_log ORDER BY id", Long.class);
+    }
+
     @Test void sameDatabaseIncrementalWatermarkAndFullReloadKeepOriginalMeaning() {
         target.execute("INSERT INTO user_behavior VALUES(1,NULL,NULL,'CLICK',NULL,NULL,NULL,'2024-01-01 00:00:00.123456',NULL,NULL),(3,3,30,'RATING',4,'s','b',NULL,0,'exposure')");
         job.run(new DefaultApplicationArguments());
@@ -85,7 +126,7 @@ class SyncBehaviorLogPostgresTest {
         assertEquals(1002, count());
         assertEquals(0, target.queryForObject("SELECT count(*) FROM user_behavior", Integer.class));
         assertEquals(1002, target.queryForObject("SELECT count(*) FROM behavior_log WHERE user_id IS NULL AND item_id IS NULL AND value IS NULL AND position IS NULL AND exposure_id IS NULL AND ts='2024-01-01 00:00:00.123456'", Integer.class));
-        assertEquals(0, admin.queryForObject("SELECT count(*) FROM pg_stat_activity WHERE application_name='sync-source_store'", Integer.class));
+        assertEquals(0, sourceAdmin.queryForObject("SELECT count(*) FROM pg_stat_activity WHERE application_name='sync-source_store'", Integer.class));
     }
 
     @Test void crossDatabaseSecondBatchFailureKeepsOnlyCommittedFirstBatch() {
@@ -95,7 +136,7 @@ class SyncBehaviorLogPostgresTest {
         assertThrows(DataIntegrityViolationException.class, () -> job.run(new DefaultApplicationArguments("--source-db=isolated")));
         assertEquals(1000, count());
         assertEquals(0, target.queryForObject("SELECT count(*) FROM behavior_log WHERE id IN(1001,1002)", Integer.class));
-        assertEquals(0, admin.queryForObject("SELECT count(*) FROM pg_stat_activity WHERE application_name='sync-source_store'", Integer.class));
+        assertEquals(0, sourceAdmin.queryForObject("SELECT count(*) FROM pg_stat_activity WHERE application_name='sync-source_store'", Integer.class));
     }
 
     @Test void outerTransactionCanRollBackFullReloadAndCopiedRows() {
@@ -142,9 +183,10 @@ class SyncBehaviorLogPostgresTest {
     }
 
     private JdbcTemplate jdbc(String schema) {
-        String url = PG.getJdbcUrl() + (PG.getJdbcUrl().contains("?") ? "&" : "?")
+        var pg = schema.equals("source_store") ? REMOTE : PG;
+        String url = pg.getJdbcUrl() + (pg.getJdbcUrl().contains("?") ? "&" : "?")
                 + "currentSchema=" + schema + "&ApplicationName=sync-" + schema;
-        return new JdbcTemplate(new DriverManagerDataSource(url, PG.getUsername(), PG.getPassword()));
+        return new JdbcTemplate(new DriverManagerDataSource(url, pg.getUsername(), pg.getPassword()));
     }
 
     private int count() {
