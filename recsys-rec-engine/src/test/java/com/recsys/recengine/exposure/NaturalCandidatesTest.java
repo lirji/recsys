@@ -29,6 +29,8 @@ class NaturalCandidatesTest {
     ExperimentService experiments=mock(ExperimentService.class);
     RerankRouter reranks=mock(RerankRouter.class);
     RecommendOrchestrator orchestrator;
+    ColdStartDetector cold = mock(ColdStartDetector.class);
+    SimpleMeterRegistry metrics = new SimpleMeterRegistry();
     final RecEngineProperties settings = new RecEngineProperties();
     ContentGateway content=mock(ContentGateway.class);
     SeenItemsFilter seen=mock(SeenItemsFilter.class);
@@ -37,8 +39,8 @@ class NaturalCandidatesTest {
     @BeforeEach void setup() {
         var trace=mock(TraceIds.class);when(trace.current()).thenReturn("trace");
         orchestrator=new RecommendOrchestrator(recall,ranks,pre,shadow,content,cache,settings,
-                experiments,reranks,exposures,mock(ColdStartDetector.class),seen,mock(QueryUnderstandingService.class),
-                mock(PersonalizationScorer.class),mock(RecScoreCalibrator.class),mock(FtrlScorer.class),mock(BanditScorer.class),mock(DynamicTuningService.class),trace,new SimpleMeterRegistry());
+                experiments,reranks,exposures,cold,seen,mock(QueryUnderstandingService.class),
+                mock(PersonalizationScorer.class),mock(RecScoreCalibrator.class),mock(FtrlScorer.class),mock(BanditScorer.class),mock(DynamicTuningService.class),trace,metrics);
     }
     /** 真实推荐忽略旧页；下一次请求重读，独立沙箱仍可使用自己的候选缓存。 */
     @Test void liveVectorIsRequestScopedAndDoesNotEnterSandbox() {
@@ -167,6 +169,57 @@ class NaturalCandidatesTest {
             verify(exposures).logWithEvidence(1,"feed","rank:"+arm,response.items(),null,chosen);
         }
         verifyNoInteractions(cache);
+    }
+
+    /** 同一编排实例内核对排序入口、成功决策和交付。替身只验证编排，模型执行另由 RankEvidenceTest 取证。 */
+    @Test void ordinaryWindowCountsFailuresAndExcludesDiagnosticsAndCache() {
+        var window = mock(ServingWindow.class);
+        org.springframework.test.util.ReflectionTestUtils.invokeMethod(orchestrator, "observe", window);
+        var ids = List.of(1L);
+        var ranked = List.of(new RankedItem(1, .5, Map.of()));
+        var items = List.of(new RecommendItem(1, .5, List.of("HOT"), "reason"));
+        var hit = new RankRouter.Decision(ranked, "onnx", "onnx", "ok", "a".repeat(64));
+        var fallback = new RankRouter.Decision(ranked, "onnx", "rule", "not_ready", "b3");
+        when(experiments.assign(1, "feed")).thenAnswer(invocation -> {
+            var assignment = new ExperimentDecision();
+            assignment.put("rank", "onnx", Map.of("strategy", "onnx"));
+            return assignment;
+        });
+        when(pre.preRank(anyLong(), anyList(), anyMap(), anyString())).thenReturn(ids);
+        when(reranks.rerank(anyString(), anyList(), any())).thenReturn(items);
+        when(cold.isCold(1)).thenReturn(false, true, false);
+        var pool = List.of(new RecallItem(1, 1, RecallChannel.HOT));
+        when(recall.recall(any())).thenReturn(pool).thenReturn(pool).thenReturn(List.of()).thenReturn(pool);
+        when(ranks.rankWithEvidence(1, ids, "feed", "onnx")).thenReturn(hit).thenReturn(fallback)
+                .thenThrow(new IllegalStateException("rank failed"));
+
+        var warm = orchestrator.recommend(request);
+        var exploratory = orchestrator.recommend(request);
+        verify(exposures).log(1, "feed", "cold;rank:onnx", exploratory.items());
+        verify(recall).recall(argThat(ctx -> ctx.enabledChannels().contains(RecallChannel.COLD)));
+        assertTrue(orchestrator.recommend(request).items().isEmpty()); // 召回为空
+        assertTrue(orchestrator.recommend(request).items().isEmpty()); // 兼容旧接口，排序失败返回空页
+        when(cache.get(any(RecCache.Scope.class))).thenReturn(new RecCache.CacheEntry(items, "rank:onnx"));
+        var cached = orchestrator.recommend(request);
+        assertEquals(3, warm.items().size() + exploratory.items().size() + cached.items().size());
+        assertNotEquals(warm.items().getFirst().exposureId(), cached.items().getFirst().exposureId());
+        assertEquals(5, metrics.get("recsys.recommend.duration").timers().stream()
+                .mapToLong(io.micrometer.core.instrument.Timer::count).sum());
+        for (String outcome : List.of("empty", "error", "cache")) {
+            assertEquals(1, metrics.get("recsys.recommend.duration").tag("outcome", outcome).timer().count());
+        }
+        // 只有 2 次决策完成，实际采用率为 1/3。解释与覆盖仍执行排序，但不得混进普通样本。
+        when(ranks.rank(1, ids, "feed", "onnx")).thenReturn(ranked);
+        when(ranks.rank(1, ids, "feed", "v1")).thenReturn(ranked);
+        assertEquals(1, orchestrator.recommend(request, true).items().size());
+        assertEquals(1, orchestrator.recommend(request, false, StrategyOverride.of("v1", null, null)).items().size());
+        verify(ranks).rank(1, ids, "feed", "onnx");
+        verify(ranks).rank(1, ids, "feed", "v1");
+        verify(ranks, times(3)).rankWithEvidence(1, ids, "feed", "onnx");
+        verify(window).rank(hit);
+        verify(window).rank(fallback);
+        verify(window, times(2)).rank(any());
+        verify(cache, times(5)).get(any(RecCache.Scope.class));
     }
 
     @Test void explainAndOverridesBypassBothDirections() {

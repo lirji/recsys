@@ -104,6 +104,42 @@ class RankReadinessTest(unittest.TestCase):
             self.assertEqual(2, code)
             self.assertNotIn("SECRET-MARKER", text)
 
+    def test_window_excludes_history_and_exposure_and_rejects_resets(self):
+        start = 'process_start_time_seconds 1.7E9\n'
+        history = 'recsys_rank_total{requested="onnx",served="rule",reason="not_ready"} 7\n'
+        model = 'recsys_rank_total{requested="onnx",served="onnx",reason="ok"} '
+        pages = 'recsys_recommend_duration_seconds_count{rank="onnx",outcome="ok",cold="false"} '
+        cache = 'recsys_recommend_duration_seconds_count{rank="na",outcome="cache",cold="false"} 3\n'
+        first = start + history + model + '5\n' + pages + '12'
+        last = start + history + model + '7\n' + cache + pages + '14\nrecsys_exposure_total{rank="onnx"} 500'
+        rows = audit.window_rows(first, last)
+        self.assertIn(('通过', '同窗 ONNX 已完成决策 2，实际服务 2，回退或异常 0'), rows)
+        self.assertIn(('线索', '同窗编排请求 5，排序完成 2，缓存直接返回 3，编排异常 0'), rows)
+        self.assertEqual('未核实', audit.window_rows(first, first)[0][0])
+        for invalid in (last.replace(start, ''), last.replace(start, start * 2), last.replace('1.7E9','1.8E9'),
+                        last.replace(history,''), last.replace(history, history.replace('7','6'))):
+            with self.assertRaises(ValueError):
+                audit.window_rows(first, invalid)
+        # 排序抛错时可能没有 recsys_rank_total，不能从累计成功数推导采用率。
+        error = 'recsys_recommend_duration_seconds_count{rank="onnx",outcome="error",cold="false"} 1'
+        self.assertEqual("未核实", audit.window_rows(first, last + '\n' + error)[0][0])
+        self.assertEqual("未核实", audit.window_rows(first, last.replace(pages + '14', pages + '15'))[0][0])
+
+    def test_window_pins_container_and_rejects_same_name_replacement(self):
+        engine = {"Id": "before", "Image": "build", "State": {"StartedAt": "t1"}}
+        first = "process_start_time_seconds 1000\n"
+        last = (first + 'recsys_rank_total{requested="onnx",served="rule",reason="empty"} 2\n'
+                'recsys_recommend_duration_seconds_count{rank="onnx",outcome="ok",cold="true"} 2')
+        with patch.object(audit.time, "sleep"), patch.object(audit, "inspect_service") as inspect, \
+                patch.object(audit, "docker", side_effect=[first, last] * 3) as read:
+            inspect.return_value = engine
+            self.assertEqual("缺口", audit.sample_engine(engine, 1)[0][0])
+            for change in ({"Id": "after"}, {"State": {"StartedAt": "t2"}}):
+                inspect.return_value = {**engine, **change}
+                with self.assertRaises(ValueError):
+                    audit.sample_engine(engine, 1)
+            self.assertTrue(all(call.args[:2] == ("exec", "before") for call in read.call_args_list))
+
     def test_lists_gaps_even_when_inputs_missing(self):
         self.engine = {"RECSYS_INTERNAL_SECRET": "SECRET-MARKER"}
         self.active = None
