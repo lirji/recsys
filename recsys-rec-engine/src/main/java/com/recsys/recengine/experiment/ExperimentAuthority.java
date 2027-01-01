@@ -38,6 +38,10 @@ public class ExperimentAuthority {
     });
     record Loaded(String version,long revision,VersionPayload payload) {}
     private volatile Loaded active;
+    @Value("${recsys.experiment.versions.guards:false}")
+    boolean guards;
+    @Value("${recsys.rank.strategy:v1}")
+    private String defaultRank="v1";
     private RankAdmission admission;
     private ServingWindow servingWindow;
 
@@ -80,7 +84,7 @@ public class ExperimentAuthority {
 
     void initialize(VersionPayload data) {
         // 首次初始化没有上一批实例证明，只能从不依赖该模型的安全基线开始。
-        if(admission!=null && admission.required(data)) throw new PublicHttpException(ErrorCode.CONFLICT);
+        if(data.distributes() || data.usesOnnx(defaultRank) || admission!=null && admission.required(data)) throw new PublicHttpException(ErrorCode.CONFLICT);
         write.executeWithoutResult(tx->{
             var first=append(data,null,null);
             affected(store.init(first));
@@ -95,6 +99,8 @@ public class ExperimentAuthority {
         var observed=admission==null ? null : admission.inspect(scope);
         if(active==null || head.revision()>active.revision()) {
             var candidate=restore(head);
+            if (admission==null && candidate.usesOnnx(defaultRank))
+                throw new PublicHttpException(ErrorCode.SERVICE_UNAVAILABLE);
             if(admission!=null && admission.required(candidate) && (observed.state()!=RankAdmission.State.READY
                     || !observed.proof().equals(store.rankProof(scope,head.version())))) {
                 throw new PublicHttpException(ErrorCode.SERVICE_UNAVAILABLE);
@@ -141,8 +147,16 @@ public class ExperimentAuthority {
             var h=head(false);
             var snapshot=restore(h).snapshot;
             if(!history) return snapshot;
-            return Map.of("version",h.version(),"snapshot",snapshot,"versions",store.history(scope),
-                    "allowedActions",h.writable()?actions:List.of());
+            var resultMap = new LinkedHashMap<String,Object>();
+            resultMap.put("version",h.version());
+            resultMap.put("snapshot",snapshot);
+            resultMap.put("versions",store.history(scope));
+            resultMap.put("allowedActions",h.writable()?actions:List.of());
+            if (guards) {
+                var proof=store.guard(scope,h.version(),false);
+                if (proof!=null) resultMap.put("guard",VersionPayload.parse(proof));
+            }
+            return resultMap;
         });
         affected(store.audit(scope,access.actor(),history?"versions":"legacy","current"));
         return result;
@@ -220,10 +234,13 @@ public class ExperimentAuthority {
                 if(c.target()!=null && store.history(scope).stream().noneMatch(m->m.version().equals(c.target())))
                     throw new PublicHttpException(ErrorCode.NOT_FOUND);
                 var data=c.target()==null?restore(current).change(c):restore(store.version(scope,c.target()));
-                boolean gated=admission!=null && admission.required(data);
-                var proof=gated ? admission.current() : null;
+                boolean gated=data.usesOnnx(defaultRank) || admission!=null && admission.required(data);
+                // 风控证明和模型准入分别核验，缺服务时不能把要求降为可选。
+                boolean blocked = data.unverifiedRank(defaultRank)
+                        || data.distributes() && !approved(current.version(),data);
+                var proof=gated && admission!=null ? admission.current() : null;
                 // 版本头已锁定。按当前部署成员核对同一旧版本上的探针，回退还须与原冻结模型匹配。
-                if(gated && (proof==null || !store.ready(scope,current.version(),proof)
+                if(blocked || gated && (proof==null || !store.ready(scope,current.version(),proof)
                         || c.target()!=null && !proof.equals(store.rankProof(scope,c.target())))) {
                     receipt=new Receipt(c.commandId(),"REJECTED",current.version());
                 } else {
@@ -238,6 +255,15 @@ public class ExperimentAuthority {
         });
         if(result.state().equals("REJECTED")) throw new PublicHttpException(ErrorCode.CONFLICT);
         return result;
+    }
+
+    private boolean approved(String baseline, VersionPayload candidate) {
+        if (!guards) return false;
+        var raw=store.guard(scope,baseline,true);
+        if (raw==null) return false;
+        var proof=VersionPayload.parse(raw);
+        return proof.path("passed").asBoolean() &&
+                VersionPayload.digest(candidate.frozen()).equals(proof.path("target").textValue());
     }
 
     private Version append(VersionPayload data,Entry head,VersionPayload.Intent command) {

@@ -27,5 +27,11 @@ class QueryPreviewTest {
         assertEquals(preview, service.parse("Space", 1));
         verify(vectors).getIfAvailable();
         verify(chat).getIfAvailable();
+        service.evidenceEnabled=true;
+        assertNull(service.preview("Space").evidence());
+        var evidence=service.parse("Space",1).evidence();
+        assertEquals("missing",evidence.vectorState());
+        assertNull(evidence.vectorMicros());
+        assertEquals(java.util.List.of("normalized"),evidence.sources());
     }
 }

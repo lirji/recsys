@@ -59,8 +59,8 @@ public class ConsoleWriteFilter implements GlobalFilter, Ordered {
                 && (request.getMethod()==HttpMethod.POST || request.getMethod()==HttpMethod.DELETE)) {
             return errors.writeError(exchange,ErrorCode.CONFLICT);
         }
-        boolean search=path.matches("/api/console/((events|audit|users)/search|catalog/import-checks)");
-        boolean command=path.matches("/api/(console/catalog/commands|user/[1-9][0-9]*/interest-commands)/[^/]+");
+        boolean search=path.matches("/api/console/((events|audit|users)/search|catalog/import-checks|operations/(strategies|search-rules)/preview)");
+        boolean command=path.matches("/api/(console/catalog/commands|console/operations/(strategies|search-rules)/commands|user/[1-9][0-9]*/interest-commands)/[^/]+");
         if (search || command && request.getMethod()!=HttpMethod.GET) {
             var headers=request.getHeaders();
             if (request.getMethod()!=(search?HttpMethod.POST:HttpMethod.PUT)

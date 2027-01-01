@@ -18,7 +18,16 @@ public record RecommendExplain(
         List<Stage> stages,
         List<ChannelRecall> channelRecall,
         List<ChannelContribution> channelContribution,
-        Map<Long, ScoreBreakdown> scores) {
+        Map<Long, ScoreBreakdown> scores, Execution execution) {
+
+    public RecommendExplain(List<Stage> stages, List<ChannelRecall> raw, List<ChannelContribution> contributions,
+                            Map<Long, ScoreBreakdown> scores) {
+        this(stages,raw,contributions,scores,null);
+    }
+
+    /** 仅来自本次实际打分；分桶在调试覆盖前截取。 */
+    public record Execution(String version,String assigned,String effective,String requested,String served,
+                            String reason,String artifact,String rerank,List<String> terms) {}
 
     /** 单个漏斗阶段的进/出候选数。 */
     public record Stage(String name, int in, int out) {
