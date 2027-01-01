@@ -3,6 +3,59 @@ import batch2_personal as p
 
 
 class Personal(unittest.TestCase):
+    def test_fails_before_launch_on_missing_or_foreign_database(self):
+        from unittest.mock import patch
+        lab=object.__new__(p.Personal)
+        lab.pg=dict(PGHOST='127.0.0.1',PGPORT='60200',PGDATABASE='postgres')
+        lab.ports={'db':60200}
+        env=dict(PG_HOST='127.0.0.1',PG_PORT='60200',PG_DB='postgres',PG_USER='engine',PG_PASSWORD='isolated',
+                 DERIVED_PG_DB='postgres',AD_PG_DB='postgres',USER_PG_DB='postgres',CONTENT_PG_DB='postgres',
+                 BEHAVIOR_PG_DB='events',PG_JDBC_URL='jdbc:postgresql://127.0.0.1:60200/rx15_ds0',
+                 PG_DS1_JDBC_URL='jdbc:postgresql://127.0.0.1:60200/rx15_ds1')
+        with patch.object(p.live.Lab,'launch') as child:
+            for name in ('a','user','content','behavior'):
+                for changes in ({'PG_JDBC_URL':''},{'PG_DS1_JDBC_URL':'jdbc:postgresql://127.0.0.1:5432/recsys'},
+                                {'PG_PORT':'5432'},{'PG_HOST':'localhost'},{'PG_DB':'recsys'},
+                                {'SPRING_DATASOURCE_URL':'jdbc:postgresql://127.0.0.1:5432/recsys'},
+                                {'PG_JDBC_URL':env['PG_DS1_JDBC_URL']},{'BEHAVIOR_PG_DB':'postgres'}):
+                    with self.assertRaises(ValueError):
+                        lab.launch(name,['java'],dict(env,**changes))
+            child.assert_not_called()
+        p.check_databases(env,60200)
+        for port in (5432,0,65536):
+            with self.assertRaises(ValueError):
+                p.private_databases(port)
+
+    def test_shard_install_and_pid_recheck_offline(self):
+        from unittest.mock import Mock,patch
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as root, patch.object(p.live.Lab,'launch') as child, \
+                patch.object(p.live.Lab,'sql') as admin,patch.object(p.subprocess,'run') as command:
+            lab=object.__new__(p.Personal)
+            lab.work=Path(root)
+            lab.ports={'db':60200}
+            lab.pg=dict(PGHOST='127.0.0.1',PGPORT='60200',PGDATABASE='postgres')
+            lab.common_db=dict(PG_PASSWORD='private')
+            folder=lab.work/'pg'
+            folder.mkdir()
+            lab.nodes={'db':Mock(pid=4321)}
+            lab.nodes['db'].poll.return_value=None
+            pid=folder/'postmaster.pid'
+            pid.write_text(f'4321\n{folder}\n100\n60200\n')
+            command.side_effect=lambda *a,**kw:Mock(stdout=kw['env']['PGDATABASE']+'|60200')
+            lab.private_shards()
+            self.assertEqual([c.args[0] for c in admin.call_args_list],['CREATE DATABASE rx15_ds0','CREATE DATABASE rx15_ds1'])
+            for call in command.call_args_list:
+                self.assertNotIn('\\connect',call.kwargs['input'])
+                self.assertEqual(call.kwargs['env']['PGPORT'],'60200')
+            lab.launch('a',['java'],lab.common_db)
+            self.assertEqual(1,child.call_count)
+            pid.write_text(f'4231\n{folder}\n100\n60200\n')
+            with self.assertRaises(ValueError):
+                lab.launch('a',['java'],lab.common_db)
+            self.assertEqual(1,child.call_count)
+
     def test_broker_limits_match_seen(self):
         from unittest.mock import Mock, patch
         with patch.object(p.identity, 'run') as run, patch.object(p.identity, 'wait'):
