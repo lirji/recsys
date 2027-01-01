@@ -43,6 +43,7 @@ async function login(input) {
   assert.deepEqual([claims.aud].flat(),[client]);
   step='preferences';
   const status=(await prefs).status();
+  step='preferences-'+status;
   if(role==='bound'){
     assert.equal(status,200);
     access=token;
@@ -80,15 +81,22 @@ async function delivery() {
   entry=view.items[0];
   const card=page.getByRole('article').first();
   await card.waitFor();
-  // 先隐藏标签，再回到前台观察连续可见。额外可见卡片保留在观察清单。
-  tab=await page.context().newPage();
-  await tab.goto(app+'/login');
-  await tab.bringToFront();
-  const hidden=await page.evaluate(()=>document.hidden || !document.hasFocus());
-  await page.waitForTimeout(1100);
+  // 无头浏览器切标签仍可保持焦点。缩小实际视口并回到页首，使目标卡完整移出可见区。
+  const ratio=()=>card.evaluate(node=>{
+    const r=node.getBoundingClientRect();
+    const width=Math.max(0,Math.min(innerWidth,r.right)-Math.max(0,r.left));
+    const height=Math.max(0,Math.min(innerHeight,r.bottom)-Math.max(0,r.top));
+    return Math.floor(width*height*10000/(r.width*r.height));
+  });
+  await page.setViewportSize({width:1024,height:160});
+  await page.evaluate(()=>window.scrollTo({top:0,behavior:'instant'}));
+  const hiddenStart=await ratio();
+  await page.waitForTimeout(view.minDurationMs+100);
+  const hiddenEnd=await ratio();
+  const hidden=hiddenStart===0 && hiddenEnd===0;
   const premature=replies.length;
-  await page.bringToFront();
-  await card.scrollIntoViewIfNeeded();
+  await card.evaluate(el=>el.scrollIntoView({block:'end',behavior:'instant'}));
+  const shown=await ratio();
   step='visible';
   const qualify=kind=>page.waitForResponse(r=>r.url().startsWith(app+'/api/me/receipts/')&&r.request().method()==='PUT'
     &&r.request().postDataJSON().kind===kind&&r.request().postDataJSON().exposureId===entry.exposureId,{timeout:15000});
@@ -98,7 +106,7 @@ async function delivery() {
   const clicked=qualify('CLICK');
   await card.getByRole('button',{name:'查看详情'}).click();
   click=await clicked;
-  return {view,hidden,premature,visible:accepted,evidence:visible.request().postDataJSON(),click:await click.json(),
+  return {view,hidden,hiddenStart,hiddenEnd,shown,premature,visible:accepted,evidence:visible.request().postDataJSON(),click:await click.json(),
     requests:replies.map(r=>({id:r.url().split('/').pop(),exposure:r.request().postDataJSON().exposureId,
       kind:r.request().postDataJSON().kind,status:r.status()}))};
 }
@@ -110,6 +118,8 @@ async function action(msg) {
   if(msg.kind==='lookup')return request(click.url(),null,msg.other);
   if(msg.kind==='session')return request('/api/me/sessions/'+randomUUID(),{action:'OPEN'});
   if(msg.kind==='receipt'){
+    tab=await page.context().newPage();
+    await tab.goto(app+'/login');
     const body=click.request().postDataJSON();
     const url=click.url();
     // 响应阶段才丢包，代理收到响应代表服务已完成提交。绝不替换业务正文。

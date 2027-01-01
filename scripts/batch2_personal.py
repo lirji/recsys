@@ -219,7 +219,9 @@ class Personal(live.Lab):
 
     def app(self, name, env, gateway=False):
         if name == 'a':
-            env.update(RECSYS_EXPERIMENT_VERSIONS_ENABLED='true', RECSYS_EXPERIMENT_VERSIONS_COMMANDS='false',
+            # 本人偏好 RPC 在用户服务核对引擎主体。默认 recsys 只适用于非本人兼容路径。
+            env.update(RECSYS_SECURITY_SERVICENAME='recsys-rec-engine',
+                       RECSYS_EXPERIMENT_VERSIONS_ENABLED='true', RECSYS_EXPERIMENT_VERSIONS_COMMANDS='false',
                        RANK_REHEARSAL='false', RECSYS_PERSONAL_ADMISSION='true', SEEN_SOURCE='replica',
                        USER_SERVING_MODE='grpc', CONTENT_SERVING_MODE='grpc', SEEN_LIVE_TOPIC=TOPIC,
                        SEEN_LIVE_GROUP=self.group, RECSYS_BEHAVIOR_SEEN_RECOVERY_ENABLED='true',
@@ -346,7 +348,8 @@ def verify_flow(data):
     view = ui['view']
     require(view['measurable'] and view['policyVersion']=='natural-text-v1' and view['minRatioBps']==5000
             and view['minDurationMs']==1000 and view['expiresAt']-view['issuedAt']==300000, '签发策略漂移')
-    require(ui['hidden'] and not ui['premature'] and ui['evidence']['durationMs'] >= 1000, '无前台资格')
+    require(ui['hidden'] and ui['hiddenStart']==ui['hiddenEnd']==0 and view['minRatioBps']<=ui['shown']<=10000
+            and not ui['premature'] and ui['evidence']['durationMs'] >= 1000, '无前台资格')
     fact = data['fact']
     delivery = {r['exposure_id']:r for r in fact['delivery']}
     require(len(delivery)==len(fact['delivery']) and len(view['items'])>1, '缺交付或重复曝光')
@@ -568,6 +571,9 @@ def collect(mode, lab, proc, emit):
     page=send('page')
     require(page['status']==200,'翻页失败')
     data=dict(target=target,ui=ui,version=version,fact=fact,later=page['value'],grpc=rpc_evidence(lab))
+    if mode=='visible-click':
+        from batch2_experiment import capture_personal
+        data['lineage']=capture_personal(lab,data)
     (lab.out/'flow-joins.json').write_text(json.dumps(data))
     verify_flow(data)
     if mode=='recover-receipt':
