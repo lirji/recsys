@@ -330,3 +330,20 @@ def stream_result(stage, ctx, raw, expected):
     if stage == 'delta':
         result['commits'] = raw['commits']
     return result
+
+
+def recovery_step(stage,ctx):
+    """13 双分区切点以后保留新事件，分别复核两次恢复的窗口和绝对过期时间。"""
+    raw = joint_step(stage,ctx,'features',['recsys-streaming','recsys-recall'],
+                     'com.recsys.streaming.reliable.Batch2WindowsHost')
+    if stage == 'cleanup':
+        return {}
+    if stage == 'seed':
+        ctx['state']['base'] = raw['base']
+    end = ctx['state']['base']+(1000 if stage == 'seed' else 2000)
+    hot = {'1':2.0} if stage == 'seed' else {'1':2.0,'2':2.0}
+    tags = {'cat':'2'} if stage == 'seed' else {'cat':'2','other':'2'}
+    result = stream_result(stage,ctx,raw,dict(end=end,hot=hot,tags=tags,expires=[end+86400000]*3))
+    if 'refs' in result:
+        result['refs']['flinkCheckpoint'] = raw['checkpoint']
+    return result
