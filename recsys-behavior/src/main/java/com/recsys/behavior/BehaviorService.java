@@ -1,6 +1,8 @@
 package com.recsys.behavior;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.recsys.behavior.events.ControlledBehavior;
+import com.recsys.behavior.events.ControlledBehavior.Result;
 import com.recsys.common.constant.ActionType;
 import com.recsys.common.constant.RedisKeys;
 import com.recsys.common.dto.BehaviorEvent;
@@ -111,6 +113,17 @@ public class BehaviorService {
         this.kafkaProvider = kafkaProvider;
         this.redis = redis;
         this.meterRegistry = meterRegistry;
+    }
+
+    /** 受控写只允许可靠捕获，授权由受信调用方提供；未知提交结果须原号重查。 */
+    public Result recordControlled(ControlledBehavior.Grant grant, ControlledBehavior request) {
+        if (personalOnly || reliableCapture == null) return Result.REJECTED;
+        var receipt = reliableCapture.acceptControlled(grant, request);
+        if (receipt.inserted() != null) {
+            rememberClick(receipt.inserted());
+            recordClickMetric(receipt.inserted());
+        }
+        return receipt.result();
     }
 
     /** 接收一条行为事件:点击类行为使用服务端接收时间，并用服务端曝光归因后落地。 */
