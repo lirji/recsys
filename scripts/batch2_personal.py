@@ -369,6 +369,44 @@ def lineage(periods, run):
     return result
 
 
+# 仅导出专属库中的合成业务行；登录库、客户端配置、令牌和网关状态不进入联合恢复。
+NATURAL_TABLES = ('preferences_v1.preference_head','personal_delivery_v1.policy',
+                  'personal_delivery_v1.content_grant','personal_delivery_v1.delivery',
+                  'personal_delivery_v1.delivery_snapshot')
+BEHAVIOR_TABLES = ('user_behavior','behavior_event_source','behavior_event_outbox',
+                   'personal_receipt_v1.exposure','personal_receipt_v1.command',
+                   'personal_receipt_v1.fact','personal_receipt_v1.outbox')
+
+
+def assert_recovery_rows(value):
+    if isinstance(value,dict):
+        for field,child in value.items():
+            require(not any(k in field.lower() for k in ('token','secret','password','cookie','authorization','private_key')),
+                    '禁止输出身份凭据')
+            assert_recovery_rows(child)
+    elif isinstance(value,list):
+        for row in value:
+            assert_recovery_rows(row)
+    elif isinstance(value,str):
+        require('bearer ' not in value.lower() and '-----BEGIN ' not in value,'禁止输出身份凭据')
+
+
+def recovery_source(lab,info):
+    tables={}
+    for table in NATURAL_TABLES+BEHAVIOR_TABLES:
+        query='SELECT * FROM '+table
+        if table=='personal_delivery_v1.content_grant':
+            query+=' WHERE item_id IN (SELECT item_id FROM personal_delivery_v1.delivery_snapshot)'
+        tables[table]=records(query,lab.sql if table in NATURAL_TABLES else lab.behavior)
+        require(tables[table],'缺少联合恢复事实 '+table)
+    require(all(r['traffic']=='ISOLATED' for r in tables['personal_receipt_v1.exposure']) and
+            all(r['scope']=='local48' and r['subject']==info['subject'] and r['source']==info['source']
+                for r in tables['personal_delivery_v1.delivery']),'混入异源交付')
+    assert_recovery_rows(tables)
+    return json.dumps(dict(runId=lab.run_id,flowSha256=info['flowSha256'],tables=tables),
+                      sort_keys=True,allow_nan=False,separators=(',',':')).encode()
+
+
 def export_feed(lab, data):
     raw=(lab.out/'flow-joins.json').read_bytes()
     item=data['ui']['view']
@@ -381,7 +419,9 @@ def export_feed(lab, data):
     info=dict(subject=delivery['subject'],source=delivery['source'],size=delivery['size'],contextRef=operation,
               deliveryId=delivery['delivery_id'],issuedMs=delivery['issued_ms'],expiresMs=delivery['expires_ms'],
               runId=lab.run_id,orderedItemIds=[int(r['itemId']) for r in item['items']],flowSha256=sha256(raw).hexdigest())
-    for name,content in [('flow-joins',raw),('feed',json.dumps(info).encode())]:
+    source=recovery_source(lab,info)
+    info['naturalSha256']=sha256(source).hexdigest()
+    for name,content in [('flow-joins',raw),('natural',source),('feed',json.dumps(info).encode())]:
         with (batch/(name+'.json')).open('xb') as stream:
             stream.write(content)
 

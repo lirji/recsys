@@ -48,5 +48,12 @@ class Personal(unittest.TestCase):
                 p.lineage([variant], 'run')
 
 
+    def test_source_export_denies_auth_data(self):
+        with self.assertRaises(ValueError):
+            p.assert_recovery_rows({'token':'credential'})
+        with self.assertRaises(ValueError):
+            p.assert_recovery_rows({'data':[{'Authorization':'Bearer ignored'}]})
+
+
 if __name__=='__main__':
     unittest.main()
