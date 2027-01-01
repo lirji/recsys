@@ -2,6 +2,8 @@
 import argparse
 from collections import Counter, defaultdict
 import json
+import re
+import unicodedata
 from math import ceil, log2
 from pathlib import Path
 from random import Random
@@ -14,6 +16,75 @@ METRICS = ('ndcg10', 'mrr10', 'recall10')
 def check(valid):
     if not valid:
         raise ValueError('评测分母、版本、标注或结果不完整')
+
+
+def normalized(text):
+    check(isinstance(text, str))
+    key = ''.join(unicodedata.normalize('NFKC', text).casefold().split())
+    check(key)
+    return key
+
+
+def audit_splits(**partitions):
+    """在启封前对受控意图清单做交集检查。aliases 含译名、拼音和近似变体，itemIds 用统一目录编号。
+    历史 79 条沿用 family/truth，允许原有重复变体，不能把旧答案带入另一分区。
+    """
+    owners, counts = {}, {}
+    for split, rows in partitions.items():
+        families, queries = set(), set()
+        for row in rows:
+            family = normalized(row.get('familyId', row.get('family')))
+            query = normalized(row['query'])
+            if query in queries and split != 'regression':
+                raise ValueError('分区内重复查询')
+            queries.add(query)
+            families.add(family)
+            keys = {('family', family)}
+            aliases = row.get('aliases', [])
+            ids = row.get('itemIds', row.get('truth', []))
+            check(isinstance(aliases, list) and isinstance(ids, list))
+            for word in [query, *aliases]:
+                # 错年空结果仍属于原片，不能用年份拆分训练和留出。
+                keys.add(('query', re.sub(r'(?<=.)\([0-9]{4}\)$', '', normalized(word))))
+            targets = [i for i, grade in row.get('grades', {}).items() if grade >= 2]
+            for item in [*ids, *targets]:
+                check(type(item) in (int, str))
+                keys.add(('item', normalized(str(item))))
+            for key in keys:
+                previous = owners.setdefault(key, (split, family))
+                if previous[0] != split:
+                    raise ValueError('跨分区词族泄漏')
+                if previous[1] != family and split != 'regression':
+                    raise ValueError('同族被拆分')
+        check(queries)
+        counts[split] = dict(families=len(families), uniqueQueries=len(queries))
+    return counts
+
+
+def blind_pool(queries, rows, rng):
+    """只输出待标注对，调用方保管随机种子和版本，双人独立标注，冲突交第三人。"""
+    expected, seen, pairs = {}, set(), set()
+    for query in queries:
+        key = query['queryId']
+        targets = query['itemIds']
+        check(key and key not in expected and isinstance(targets, list)
+              and all(isinstance(i, str) and i for i in targets))
+        expected[key] = query
+        pairs.update((key, item) for item in targets)
+    check(expected and len({q['snapshot'] for q in expected.values()}) == 1)
+    audit_splits(pool=expected.values())
+    for row in rows:
+        key, arm, items = row['queryId'], row['arm'], row['items']
+        check(key in expected and row['snapshot'] == expected[key]['snapshot']
+              and arm in ARMS and (key, arm) not in seen and row['status'] == 'ok'
+              and isinstance(items, list) and all(isinstance(i, str) and i for i in items)
+              and len(set(items)) == len(items))
+        seen.add((key, arm))
+        pairs.update((key, item) for item in items[:20])
+    check(len(seen) == len(expected) * len(ARMS))
+    pool = [dict(queryId=q, itemId=i) for q, i in sorted(pairs)]
+    rng.shuffle(pool)
+    return pool
 
 
 def score(grades, items):
@@ -55,6 +126,8 @@ def evaluate(queries, rows):
               for g in grades.values()) and q['positive'] == (max(grades.values()) >= 2))
         expected[key] = q
     check(expected and len({q['snapshot'] for q in expected.values()}) == 1)
+    if any('query' in q for q in expected.values()):
+        audit_splits(evaluation=expected.values())
     for r in rows:
         key, arm, items = r['queryId'], r['arm'], r['items']
         check(key in expected and arm in ARMS and (key, arm) not in data)
@@ -74,6 +147,7 @@ def evaluate(queries, rows):
         returned = [(r, s) for r, s in group if r['status'] in ('ok', 'fallback')]
         summary = dict(status=Counter(r['status'] for r, _ in group),
                        empty=sum(not r['items'] for r, _ in returned),
+                       positiveEmpty=sum(not r['items'] for r, s in returned if s is not None),
                        falseHit=sum(bool(r['items']) for r, s in returned if s is None),
                        p95Us=times[ceil(len(times)*.95)-1], p99Us=times[ceil(len(times)*.99)-1])
         for label in ('all', 'ok'):
@@ -88,7 +162,7 @@ def evaluate(queries, rows):
                 a, x = data[key, before]
                 b, y = data[key, after]
                 if q['positive'] and (label == 'all' or a['status'] == b['status'] == 'ok'):
-                    subset.append((q['familyId'], x, y))
+                    subset.append((normalized(q['familyId']), x, y))
             result['comparisons'][after+'-'+before+'-'+label] = {
                 m: paired([(f, y[i]-x[i]) for f, x, y in subset]) for i, m in enumerate(METRICS)}
     return result
@@ -98,6 +172,13 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('queries', type=Path)
     parser.add_argument('arms', type=Path)
+    parser.add_argument('--history', type=Path,
+                        help='启封前的隔离清单 JSON，键为 regression/train/tune，值为各分区的意图列表')
     args = parser.parse_args()
-    print(json.dumps(evaluate(*(map(json.loads, p.read_text().splitlines()) for p in (args.queries, args.arms))),
+    queries = [json.loads(line) for line in args.queries.read_text().splitlines()]
+    if args.history:
+        history = json.loads(args.history.read_text())
+        check(set(history) == {'regression', 'train', 'tune'})
+        audit_splits(**history, evaluation=queries)
+    print(json.dumps(evaluate(queries, map(json.loads, args.arms.read_text().splitlines())),
                      allow_nan=False, sort_keys=True))
