@@ -56,6 +56,11 @@ final class FrozenFeedback {
     }
 
     static FrozenFeedback read(ApplicationArguments args,String authorized,boolean placebo) {
+        return read(args, authorized, placebo, receipt -> true);
+    }
+
+    /** 有独立请求账本时，先核对观察窗内回执的签发归属，再归因点击。 */
+    static FrozenFeedback read(ApplicationArguments args,String authorized,boolean placebo,java.util.function.Predicate<Visible> bound) {
         String location = JobArguments.text(args, "observations", "");
         String pin = JobArguments.text(args, "observations-sha256", "");
         require(pin.matches("[a-f0-9]{64}"));
@@ -70,7 +75,7 @@ final class FrozenFeedback {
                     && s.visible != null && s.actions != null && s.order != null && s.contexts != null);
             require("SANDBOX".equals(s.plan.source())
                     || "VERIFIED_VISIBLE".equals(s.plan.source()) && pin.equals(authorized));
-            return new FrozenFeedback(s, pin, placebo);
+            return new FrozenFeedback(s, pin, placebo, bound);
         } catch (IOException | IllegalArgumentException | NullPointerException invalid) {
             // 外部输入异常可能包含片段，不把原始字节或主体信息带入运行日志。
             throw new PublicErrorException(ErrorCode.JOB_INPUT_INVALID);
@@ -81,7 +86,7 @@ final class FrozenFeedback {
     String policy() { return snapshot.policy; }
     long issued(String exposure) { return receipts.get(exposure).issued(); }
 
-    private FrozenFeedback(Snapshot s, String digest,boolean placebo) {
+    private FrozenFeedback(Snapshot s, String digest,boolean placebo,java.util.function.Predicate<Visible> bound) {
         snapshot = s;
         hash = digest;
         var p = s.plan;
@@ -95,7 +100,14 @@ final class FrozenFeedback {
             Visible prior = receipts.putIfAbsent(v.fact.id(), v);
             if (prior != null) { require(prior.equals(v)); duplicates++; }
         }
-        List<Exposure> qualified = receipts.values().stream().filter(Visible::qualified).map(Visible::fact).toList();
+        var qualified = new ArrayList<Exposure>();
+        int unqualified = 0, unbound = 0;
+        for (var receipt : receipts.values()) {
+            var fact = receipt.fact();
+            if (!receipt.qualified) unqualified++;
+            else if (fact.accepted() && fact.at() >= p.start() && fact.at() < p.end() && !bound.test(receipt)) unbound++;
+            else qualified.add(fact);
+        }
         var events = new HashMap<String, Action>();
         var clicks = new ArrayList<Click>();
         int other = 0, repeated = 0, invalidClicks = 0;
@@ -115,11 +127,12 @@ final class FrozenFeedback {
         var m = result.metrics();
         long visible = result.eligible().values().stream().filter(e -> e.at() >= p.start()).count();
         long hits = result.clicked().stream().filter(id -> result.eligible().get(id).at() >= p.start()).count();
-        mature = p.holesClosed() && p.watermark() >= p.end() + p.horizon() && visible == p.sourceAccepted();
+        mature = unbound == 0 && p.holesClosed() && p.watermark() >= p.end() + p.horizon() && visible == p.sourceAccepted();
         m.put("basis", p.source().equals("SANDBOX") ? "SANDBOX_VISIBLE" : "VERIFIED_VISIBLE");
         m.put("policy_version", s.policy);
         m.put("receipt_replays", duplicates);
-        m.put("unqualified", receipts.size() - qualified.size());
+        m.put("unqualified", unqualified);
+        if (unbound > 0) m.put("unbound_receipts", unbound);
         m.put("action_replays", repeated);
         m.put("excluded_actions", other);
         if(invalidClicks>0) m.put("foreign_clicks",invalidClicks);
