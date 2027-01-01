@@ -7,6 +7,8 @@ import com.recsys.common.behavior.LegacyBehaviorAccepted;
 import com.recsys.common.behavior.LegacyBehaviorAccepted.Origin;
 import com.recsys.platform.behavior.LegacyBehaviorCodec;
 import com.recsys.common.dto.BehaviorEvent;
+import com.recsys.common.constant.ActionType;
+import com.recsys.behavior.events.ControlledBehavior.Result;
 import com.recsys.behavior.persistence.mapper.primary.BehaviorMapper;
 import com.recsys.behavior.persistence.model.BehaviorWrite;
 import java.sql.Timestamp;
@@ -25,6 +27,7 @@ import java.util.function.Supplier;
 /** behavior 自有发送状态；每个操作独立短事务，绝不持锁等待 Kafka。 */
 public class BehaviorEventRepository {
     public static final String MIGRATION = "db/behavior-events/V001__behavior_event_delivery.sql";
+    public static final String RECEIPT_MIGRATION = "db/behavior-events/V003__client_receipt.sql";
     public static final int MAX_ATTEMPTS = 20;
     public static final int LEASE_SECONDS = 30;
     public static final int EXHAUST_LIMIT = 10;
@@ -47,6 +50,7 @@ public class BehaviorEventRepository {
     }
 
     private final BehaviorEventMapper mapper;
+    private volatile String receiptHash;
     private final TransactionTemplate transactions;
     private final BehaviorMapper behavior;
     private final LegacyBehaviorCodec codec;
@@ -99,35 +103,92 @@ public class BehaviorEventRepository {
 
     /** 迁移工具及校验共用实际打包脚本摘要。 */
     public static String migrationSha256() {
-        try (var in = new ClassPathResource(MIGRATION).getInputStream()) {
+        return migrationSha256(MIGRATION);
+    }
+
+    private static String migrationSha256(String resource) {
+        try (var in = new ClassPathResource(resource).getInputStream()) {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(in.readAllBytes()));
         } catch (java.io.IOException | java.security.NoSuchAlgorithmException ex) {
             throw new IllegalStateException("行为事件迁移不可读", ex);
         }
     }
 
-    /** 归因在调用前完成；每条请求独立提交，外层batch事务不能合并本事务。 */
+    /** 旧入口仍逐条独立提交，不依赖受理表。 */
     public Acceptance accept(BehaviorEvent event) {
         Objects.requireNonNull(event);
+        return transaction(() -> captureBehavior(event).acceptance());
+    }
+
+    private record Captured(Acceptance acceptance, long id) {}
+
+    /** 仅首次提交携带已归因的行为供服务层更新临时提示，其他状态不暴露原内容。 */
+    public record Receipt(Result result, BehaviorEvent inserted) {}
+
+    /** 同一短事务串行判重、写源和发件、封存回执，任意一步失败全部回滚。 */
+    public Receipt acceptControlled(ControlledBehavior.Grant grant, ControlledBehavior request) {
+        if (request == null || !request.allowed(grant)) return new Receipt(Result.REJECTED, null);
+        ClientKey key = new ClientKey(grant.scope(), grant.producer(), request.clientEventId());
+        String digest = request.digest();
+        // 旧入口不读新资源，按需在事务外计算一次打包摘要；并发首次计算结果相同。
+        if (receiptHash == null) receiptHash = migrationSha256(RECEIPT_MIGRATION);
         return transaction(() -> {
-            Long id = behavior.insertReturning(new BehaviorWrite(event.userId(),event.itemId(),
-                    event.action()==null ? null : event.action().name(),event.value(),event.scene(),event.bucket(),
-                    event.exposureId(),new Timestamp(event.ts())));
-            if (id!=null) {
-                capture(id, Origin.BEHAVIOR_POST, "ONLINE_ACCEPT", event.ts());
-                return Acceptance.INSERTED;
+            // 只为新入口检查本次迁移，未升级或摘要漂移不得影响原有捕获及排空。
+            if (!mapper.migrationHashes(3).equals(java.util.List.of(receiptHash))) {
+                throw new IllegalStateException("受控行为迁移缺失或摘要漂移");
             }
-            // 下一条语句使用新快照，不能在INSERT的CTE里读取并发赢家。
-            Click original = mapper.lockClick(event.exposureId());
-            if (original==null) throw new IllegalStateException("行为冲突源行已不可确认");
-            if (!Objects.equals(original.userId(),event.userId()) || !Objects.equals(original.itemId(),event.itemId())) {
-                return Acceptance.COLLISION;
+            mapper.lockClientEvent(key);
+            // 等待并发赢家后以新快照重读，恢复时不依赖尚在保留期的曝光数据。
+            String intent = mapper.intent(key);
+            if (intent != null) {
+                return new Receipt(intent.equals(digest) ? Result.DUPLICATE : Result.CONFLICT, null);
             }
-            if (mapper.existing(original.behaviorId())==null) {
-                capture(original.behaviorId(),Origin.LEGACY_ROW,"CLICK_DUPLICATE_REPAIR",null);
+            var raw = request.event();
+            String bucket = null;
+            if (raw.exposureId() != null) {
+                bucket = mapper.verifiedBucket(raw);
+                if (bucket == null) return new Receipt(Result.REJECTED, null);
+                if (bucket.isBlank()) bucket = null;
             }
-            return Acceptance.DUPLICATE;
+            long ts = raw.action() == ActionType.RATING && raw.ts() > 0 ? raw.ts() : System.currentTimeMillis();
+            var event = new BehaviorEvent(raw.userId(), raw.itemId(), raw.action(), raw.value(),
+                    raw.scene(), bucket, ts, raw.exposureId());
+            Captured captured = captureBehavior(event);
+            if (captured.acceptance() == Acceptance.COLLISION) return new Receipt(Result.REJECTED, null);
+            boolean inserted = captured.acceptance() == Acceptance.INSERTED;
+            Result result = inserted ? Result.ACCEPTED : Result.DUPLICATE;
+            // 旧点击可复用已有的发送中或已发布义务，但不能把隔离行当作有效发送义务。
+            Existing existing = mapper.existing(captured.id());
+            if (existing == null || State.DEAD.code().equals(existing.status())
+                    || (inserted && !State.READY.code().equals(existing.status()))) {
+                throw new IllegalStateException("受控行为缺少可发送的可靠事件");
+            }
+            if (mapper.saveReceipt(key, digest, captured.id(), result.code()) != 1) {
+                throw new IllegalStateException("行为首次受理结果未保存");
+            }
+            return new Receipt(result, inserted ? event : null);
         });
+    }
+
+    /** 调用方持有唯一事务边界；不得在这里另开事务导致源行早于回执提交。 */
+    private Captured captureBehavior(BehaviorEvent event) {
+        Long id = behavior.insertReturning(new BehaviorWrite(event.userId(),event.itemId(),
+                event.action()==null ? null : event.action().name(),event.value(),event.scene(),event.bucket(),
+                event.exposureId(),new Timestamp(event.ts())));
+        if (id!=null) {
+            capture(id, Origin.BEHAVIOR_POST, "ONLINE_ACCEPT", event.ts());
+            return new Captured(Acceptance.INSERTED, id);
+        }
+        // 下一条语句使用新快照，不能在INSERT的CTE里读取并发赢家。
+        Click original = mapper.lockClick(event.exposureId());
+        if (original==null) throw new IllegalStateException("行为冲突源行已不可确认");
+        if (!Objects.equals(original.userId(),event.userId()) || !Objects.equals(original.itemId(),event.itemId())) {
+            return new Captured(Acceptance.COLLISION, 0);
+        }
+        if (mapper.existing(original.behaviorId())==null) {
+            capture(original.behaviorId(),Origin.LEGACY_ROW,"CLICK_DUPLICATE_REPAIR",null);
+        }
+        return new Captured(Acceptance.DUPLICATE, original.behaviorId());
     }
 
     /** 在已经持有资格锁的同源事务内创建唯一点击及原有 LIVE 事件，不使用旧入口的独立事务。 */

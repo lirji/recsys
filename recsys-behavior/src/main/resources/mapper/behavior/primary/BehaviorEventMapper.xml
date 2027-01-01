@@ -29,6 +29,26 @@
     <resultMap id="existing" type="com.recsys.behavior.persistence.mapper.primary.BehaviorEventMapper$Existing">
         <constructor><idArg column="event_id" javaType="string"/><arg column="status" javaType="string"/></constructor>
     </resultMap>
+    <!-- 哈希碰撞只导致短暂串行，真正的判重始终使用完整主键。 -->
+    <select id="lockClientEvent" resultType="string" useCache="false" flushCache="true">
+        SELECT pg_advisory_xact_lock(hashtextextended(
+            jsonb_build_array(#{scope},#{producer},#{clientEventId})::text, 0))::text
+    </select>
+    <select id="intent" resultType="string" useCache="false">
+        SELECT intent_sha256 FROM behavior_client_receipt
+        WHERE scope=#{scope} AND producer=#{producer} AND client_event_id=#{clientEventId}
+    </select>
+    <insert id="saveReceipt">
+        INSERT INTO behavior_client_receipt(scope,producer,client_event_id,intent_sha256,source_id,behavior_id,first_result)
+        SELECT #{key.scope},#{key.producer},#{key.clientEventId},#{digest},source_id,#{id},#{result}
+        FROM behavior_event_source WHERE singleton
+    </insert>
+    <select id="verifiedBucket" resultType="string" useCache="false">
+        SELECT COALESCE(bucket,'') FROM user_behavior
+        WHERE exposure_id=#{exposureId} AND action='IMPRESSION'
+        AND user_id=#{userId} AND item_id=#{itemId}
+        ORDER BY id DESC LIMIT 1 FOR SHARE
+    </select>
     <select id="verifySourceSchema" resultType="boolean">SELECT behavior_verify_source_schema()</select>
     <select id="sourceId" resultType="java.util.UUID" useCache="false">SELECT source_id FROM behavior_event_source WHERE singleton</select>
     <select id="lockClick" resultMap="click" useCache="false" flushCache="true">

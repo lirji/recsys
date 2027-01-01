@@ -7,6 +7,15 @@ import java.util.UUID;
 
 /** 行为事件发送状态唯一 SQL 边界，绑定 behavior primary 连接。 */
 public interface BehaviorEventMapper {
+    record ClientKey(String scope, String producer, String clientEventId) {}
+    /** 事务级锁只串行化同号请求，随后以完整主键确认原意图。 */
+    void lockClientEvent(ClientKey key);
+    String intent(ClientKey key);
+    /** 核验权威曝光归属，未命中与合法空桶分开。 */
+    String verifiedBucket(com.recsys.common.dto.BehaviorEvent event);
+    /** 绑定既有不可变发件快照，回执只能新增。 */
+    int saveReceipt(@Param("key") ClientKey key, @Param("digest") String digest,
+                    @Param("id") long id, @Param("result") String result);
     record Pending(String eventId, String eventType, int schemaVersion, String destination,
                    String key, String payload, String payloadSha256, long fence, int attempts) { }
     record Locked(String status, long fence, int attempts, String error) { }
