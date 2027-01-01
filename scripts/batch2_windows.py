@@ -131,11 +131,21 @@ def compile_host(root, resources, modules, host, owner):
     execute(['mvn', '-B', '-o', '-Dmaven.repo.local='+resources['m2'], '-pl', ','.join(modules), '-am',
              '-DskipTests', 'test-compile', 'dependency:build-classpath', '-DincludeScope=test',
              '-Dmdep.outputFile=target/'+owner+'.txt', '-Drecsys.owner='+owner], root/'compile.log', 420, env)
+    # 行为模块的 test-support 是同次 process-classes 打出的引擎主类和资源。
+    # 联合宿主已直接加载引擎 classes，保留两份会让 classpath* 重复注册 Mapper。
+    support = PROJECT/'recsys-rec-engine/target/test-support'
     cp = [str(root)]
     for name in modules:
         base = PROJECT/name/'target'
-        cp += [str(base/'test-classes'), str(base/'classes'), (base/(owner+'.txt')).read_text().strip()]
-    path = os.pathsep.join(cp)
+        cp += [str(base/'test-classes'), str(base/'classes')]
+        for entry in (base/(owner+'.txt')).read_text().strip().split(os.pathsep):
+            artifact = Path(entry)
+            if ('recsys-rec-engine' in modules and artifact.parent == support
+                    and artifact.match('recsys-rec-engine-*-test-support.jar')):
+                continue
+            if entry:
+                cp.append(entry)
+    path = os.pathsep.join(dict.fromkeys(cp))
     execute(['javac', '-J-XX:ActiveProcessorCount=2', '-J-Drecsys.owner='+owner, '-proc:none', '-cp', path, '-d', str(root),
              str(PROJECT/'scripts'/(host+'.java'))], root/'javac.log', 60, env)
     return env, ['java', '-Xmx1024m', '-XX:ActiveProcessorCount=2', '-Drecsys.owner='+owner,
