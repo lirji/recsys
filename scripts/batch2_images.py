@@ -143,8 +143,15 @@ def delete_case(root,env,command,emit,pg_id,redis_id):
             # 用数据库时钟和被动查询观察定时清理，不主动调用清理方法或缩短保留期。
             end=time.monotonic()+650
             expired=purged=None
+            reconnect_until=time.monotonic()+20
+            connected=False
             while time.monotonic()<end:
                 state=second('state',expiring)
+                if state['state']=='RECONNECTING':
+                    check(not connected and time.monotonic()<reconnect_until)
+                    time.sleep(1)
+                    continue
+                connected=True
                 if state['state']=='EXPIRED' and not expired:
                     expired=state
                 if state['state']=='ABSENT':

@@ -164,8 +164,13 @@ public final class Batch2ImageHost {
         response.put("pid",ProcessHandle.current().pid());
         response.put("atMs",System.currentTimeMillis());
         if("state".equals(op)) {
-            response.putAll(state(id));
-            response.put("dbMs",now());
+            // 解除拒连后，连接池可能仍在重连。仅报告只读观察暂不可用，不重试业务操作。
+            try {
+                response.putAll(state(id));
+                response.put("dbMs",now());
+            } catch (org.springframework.jdbc.CannotGetJdbcConnectionException reconnecting) {
+                response.put("state","RECONNECTING");
+            }
             return response;
         }
         if(Set.of("limits","quota").contains(op)) {
