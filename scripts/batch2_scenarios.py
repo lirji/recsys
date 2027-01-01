@@ -1,5 +1,6 @@
 """专项执行与离线核验。仅运行当前提交内显式登记的函数，外部计划没有命令执行权。"""
 from collections import Counter
+from pathlib import Path
 import fcntl
 import hashlib
 import json
@@ -14,6 +15,18 @@ import batch2_identity as identity
 REGISTRY = 'scripts/batch2_drivers.json'
 SOURCES = [REGISTRY, 'scripts/batch2_scenarios.py', 'scripts/batch2_identity.py',
            'scripts/test-authorized-flow.py', 'scripts/check_local_authz.py']
+# 只从当前代码装配固定适配器，计划中的名称不参与模块加载。
+ADAPTERS = {}
+# 驱动入口之外实际参与试验的测试宿主也必须可从原提交定位。
+ENGINE_TEST = 'recsys-rec-engine/src/test/java/com/recsys/recengine/'
+EXTRA_SOURCES = {
+    'batch2_identity': ['scripts/Batch2IdentityHost.java', 'scripts/test_batch2_identity.cjs'],
+    'batch2_recall': ['scripts/check_local_recall.py', ENGINE_TEST+'RecallCohortIT.java',
+                      ENGINE_TEST+'LocalIndexesIT.java'],
+    'batch2_versions': [ENGINE_TEST+'experiment/ExperimentWindowIT.java'],
+    'batch2_experiment': ['recsys-offline/src/test/java/com/recsys/offline/ExperimentLineageIT.java'],
+}
+SAMPLE_PIN = '18f36df0fe0644a4fe31b5bce3c80a0a5a826607081e2e778dd4ffb765f6bec5'
 STATES = ('PASS', 'FAIL', 'BLOCKED', 'NOT_RUN', 'MEASURED')
 
 
@@ -35,11 +48,27 @@ def frozen(b, selection, *, archived=False, previous=None):
     selected = selection['scenarios']
     for item, entries in manifest.items():
         require(item in catalog and entries.keys() <= set(catalog[item]), '驱动目录异常')
+    # 旧身份准备计划沿用当时的输入列表。新增场景的程序和隔离数据都须绑定。
+    names = sorted({spec['driver'] for entries in manifest.values() for spec in entries.values()}
+                   - {'identity-v1'})
+    for name in names:
+        require(name in ADAPTERS, '未登记的适配器')
+        filename = 'scripts/' + name + '.py'
+        for path in [filename, *EXTRA_SOURCES.get(name, [])]:
+            source[path] = contents(path)
+        module = ADAPTERS[name]
+        if not archived:
+            expected = {i + '/' + c: spec for i, entries in manifest.items()
+                        for c, spec in entries.items() if spec['driver'] == name}
+            require(expected == {key: dict(spec, driver=name) for key, spec in module.SCENARIOS.items()},
+                    '实现和登记场景不一致')
     jobs = {}
     for item, names in selected.items():
         require(item in catalog and names and set(names) <= set(catalog[item]), '场景选择无效')
         for name in names:
             jobs[item+'/'+name] = manifest.get(item, {}).get(name)
+    if any(x and x['driver'] in ADAPTERS for x in jobs.values()):
+        selection = dict(selection, sample=dict(usage='SYNTHETIC_ONLY', sha256=SAMPLE_PIN))
     if previous is not None:
         require(set(previous) == {'runId', 'summary'} and previous['runId'] != selection['runId']
                 and str(uuid.UUID(previous['runId'])) == previous['runId']
@@ -48,7 +77,34 @@ def frozen(b, selection, *, archived=False, previous=None):
         dict(file=p, sha256=hashlib.sha256(body.encode()).hexdigest()) for p, body in source.items()])
 
 
+def private_input(variable):
+    directory = Path(os.getenv(variable, ''))
+    require(directory.is_absolute() and directory.resolve() == directory and directory.is_dir()
+            and directory.stat().st_uid == os.getuid(), '需要专用本地目录 ' + variable)
+    return directory
+
+
 def preflight(b, plan):
+    if 'sample' in plan:
+        try:
+            data = private_input('BATCH2_DATA_ROOT')
+            cache = private_input('BATCH2_MAVEN_REPO')
+            require(not cache.is_relative_to(data) and not data.is_relative_to(cache), '样本和缓存重叠')
+            require(b.digest(data/'labs/manifest.json') == plan['sample']['sha256'], '未冻结的样本')
+            b.command('python3','-B','test-data/parallel-labs/pack.py',str(data))
+            require(not os.environ.get('DOCKER_CONFIG'), '拒绝环境覆盖')
+            resources = dict(runId=plan['runId'], scope=plan['scope'], revision=plan['revision'],
+                             data=str(data), m2=str(cache), sample=plan['sample'], docker=b.local_docker())
+            if '04' in plan['items']:
+                interpreter = Path(os.environ.get('BATCH2_RANK_PYTHON', ''))
+                require(interpreter.is_absolute() and interpreter.is_file() and os.access(interpreter,os.X_OK),
+                        '缺少召回参考解释器')
+                resources['rankPython'] = str(interpreter)
+            if '14' in plan['items']:
+                resources.update(identity.inputs(b.command))
+            return resources
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return dict(blocked='SCENARIO_INPUTS_MISSING')
     if not any(spec and spec['driver'] == 'identity-v1' for spec in plan['jobs'].values()):
         return dict(blocked='NO_DRIVER')
     try:
@@ -89,6 +145,16 @@ def events(path, expected):
 
 
 def live(b, resources, rows):
+    if 'sample' in resources:
+        binding = rows[0]['binding']
+        key = binding['item']+'/'+binding['case']
+        module = next((m for m in ADAPTERS.values() if key in m.SCENARIOS), None)
+        require(resources['docker'] == b.local_docker(), 'Docker 身份漂移')
+        if module is None:
+            return []
+        pending = module.remaining_case(resources, rows) if hasattr(module, 'remaining_case') else []
+        require(isinstance(pending, list) and resources['docker'] == b.local_docker(), '资源复核失败')
+        return pending
     owners = [r['data']['owner'] for r in rows if r['stage'] == 'intent']
     volumes = [v for r in rows if r['stage'] == 'issuer' for v in r['data']['volumes']]
     if not owners:
@@ -100,7 +166,7 @@ def live(b, resources, rows):
 
 
 def prerequisite(spec, resources, statuses):
-    if not spec or spec['driver'] not in DRIVERS:
+    if not spec or (spec['driver'] not in DRIVERS and spec['driver'] not in ADAPTERS):
         return 'NO_DRIVER'
     if any(statuses.get(k) != 'PASS' for k in spec['requires']):
         return 'MISSING_DEPENDENCY'
@@ -114,7 +180,8 @@ VERIFIERS = {}
 
 def observed(spec, rows):
     """业务适配器复算原始事件。故障类须同时证明生效、停用及同目标恢复。"""
-    validator = VERIFIERS.get(spec['driver'])
+    module = ADAPTERS.get(spec['driver'])
+    validator = module.verify_case if module else VERIFIERS.get(spec['driver'])
     require(validator is not None, '无业务复核器')
     phases = ['ready', 'observed']
     if spec['fault']:
@@ -141,6 +208,9 @@ def derive(b, directory, plan, key, bound, resources, statuses):
     require(rows[-1]['elapsedNs'] <= plan['limits']['seconds'] * 10**9, '运行超过时限')
     spec = plan['jobs'][key]
     required = prerequisite(spec, resources, statuses)
+    if names[-2] == 'failed':
+        require(not required and spec['driver'] in ADAPTERS, '缺少执行前置')
+        return dict(bound, status='FAIL', reason='DRIVER_ERROR', eventsSha256=b.digest(log), exitCode=1)
     if names[-2] != 'blocked':
         require(not required, '未满足前置')
         status, reason = observed(spec, rows[1:-1])
@@ -149,6 +219,8 @@ def derive(b, directory, plan, key, bound, resources, statuses):
     reason = rows[-2]['data']['reason']
     if required:
         require(reason == required and len(rows) == 3, '前置不符')
+    elif spec['driver'] in ADAPTERS:
+        require(len(rows) == 3 and re.fullmatch('[A-Z][A-Z0-9_]{1,95}', reason), '只能在执行前声明条件缺失')
     elif reason == 'ACCESS_MATRIX_REQUIRED':
         require(names[1:-2] == ['intent','issuer','intent','issuer'], '双组织准备证据缺失')
         pair = [rows[2]['data'], rows[4]['data']]
@@ -204,11 +276,19 @@ def execute(b, root, plan, resources):
             if reason:
                 emit('blocked', dict(reason=reason))
             else:
+                require(resources == preflight(b, plan), '执行前输入漂移')
+                module = ADAPTERS.get(spec['driver'])
                 try:
-                    require(resources == preflight(b, plan), '执行前输入漂移')
-                    DRIVERS[spec['driver']](b.command, resources, emit)
-                except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
-                    emit('blocked', dict(reason='PROVISION_FAILED'))
+                    if module:
+                        module.run_case(key, directory, dict(resources), emit)
+                        require(resources == preflight(b, plan), '执行后输入漂移')
+                    else:
+                        DRIVERS[spec['driver']](b.command, resources, emit)
+                except (OSError, ValueError, RuntimeError, AssertionError, subprocess.SubprocessError) as exc:
+                    if module:
+                        emit('failed', dict(error=type(exc).__name__))
+                    else:
+                        emit('blocked', dict(reason='PROVISION_FAILED'))
             pending = live(b, resources, events(log, bound))
             require(not pending, '存在未回收资源，请 inspect --live')
             emit('closed', dict(pending=pending))
@@ -220,6 +300,8 @@ def execute(b, root, plan, resources):
 
 def summarize(b, root, plan):
     resources = b.read(root/'resources.json')
+    if 'sample' in plan and 'blocked' not in resources:
+        require(all(resources[k] == plan[k] for k in ('scope','revision','runId','sample')), '输入身份漂移')
     catalog = b.cases_at(plan['revision'])
     status = {i+'/'+c: 'NOT_RUN' for i, cases in catalog.items() for c in cases}
     attempts = {}
@@ -236,7 +318,8 @@ def summarize(b, root, plan):
 
 
 def dispatch(b, args, root, plan):
-    require(plan['runId'] == root.name and args.case in ('component', plan['selection']), '选择或目录错误')
+    require(plan['runId'] == root.name and args.case in ('component', plan['selection'])
+            and (not args.item or sorted(args.item) == plan['items']), '选择或目录错误')
     creating = args.action in ('check','run')
     require(re.fullmatch('[a-f0-9]{40}', plan['revision']), '提交无效')
     if creating:
