@@ -161,5 +161,32 @@ class SuggestionTest(unittest.TestCase):
             self.assertEqual('FAIL',self.verify('race',dict(ready,**change),*other))
 
 
+class AblationTest(unittest.TestCase):
+    def test_rotations_and_fallback(self):
+        labels = [dict(queryId=str(i),familyId=str(i),group='test',itemIds=['9'],exact=True)
+                  for i in range(5)]
+        records = []
+        for i,q in enumerate(labels):
+            for arm in ARMS[i:]+ARMS[:i]:
+                r = dict(queryId=q['queryId'],arm=arm,items=['9'],cold=i==0,status='ok',us=300)
+                if arm in ('english','semantic'):
+                    r.update(routes=[arm])
+                else:
+                    semantic = arm!='lexical'
+                    pair = arm=='rerank'
+                    path = 'search-v1+lex'+('+sem' if semantic else '')+('+pair' if pair else '')
+                    r.update(routes=['OK','OK' if semantic else 'OFF','OK' if pair else 'OFF'],
+                             wanted=path,served=path,model=pair,ranks=[[1,int(semantic)]])
+                records.append(r)
+        self.assertEqual(5,search.compare_report(labels,records,'normal')['coverage']['rerank']['model'])
+        for change in (dict(model=False),dict(ranks=[[1,102]]),dict(status='fallback'),dict(cold=False)):
+            bad = deepcopy(records)
+            bad[4].update(change)
+            with self.assertRaises(ValueError):
+                search.compare_report(labels,bad,'normal')
+        with self.assertRaises(ValueError):
+            search.compare_report(labels,records[1:]+records[:1],'normal')
+
+
 if __name__ == '__main__':
     unittest.main()
