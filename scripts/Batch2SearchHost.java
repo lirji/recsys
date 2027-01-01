@@ -59,7 +59,9 @@ public final class Batch2SearchHost {
     final String dataset="d".repeat(64);
     final TitleDictionary dictionary;
 
-    Batch2SearchHost(Path directory) throws Exception {
+    Batch2SearchHost(Path directory) throws Exception { this(directory,true); }
+
+    Batch2SearchHost(Path directory,boolean seed) throws Exception {
         root=directory;
         String port=System.getenv("PGPORT");
         if(!port.matches("[0-9]{1,5}")) throw new IllegalArgumentException();
@@ -69,15 +71,17 @@ public final class Batch2SearchHost {
         var source=new DriverManagerDataSource(url,user,password);
         db=new JdbcTemplate(source);
         sessions=new SqlSessionTemplate(SpringSqlSessions.create(source,"classpath*:mapper/content/primary/**/*.xml"));
-        db.execute("""
-            CREATE TABLE item(item_id bigint PRIMARY KEY,title text NOT NULL,category text NOT NULL);
-            COMMENT ON TABLE item IS '隔离合成目录';
-            COMMENT ON COLUMN item.item_id IS '测试物品编号';
-            COMMENT ON COLUMN item.title IS '目录标题';
-            COMMENT ON COLUMN item.category IS '目录分类';
-            """);
-        for(var script:List.of("V001__aliases.sql","V002__title_dictionary.sql"))
-            db.execute(new ClassPathResource("db/search/"+script).getContentAsString(StandardCharsets.UTF_8));
+        if(seed) {
+            db.execute("""
+                CREATE TABLE item(item_id bigint PRIMARY KEY,title text NOT NULL,category text NOT NULL);
+                COMMENT ON TABLE item IS '隔离合成目录';
+                COMMENT ON COLUMN item.item_id IS '测试物品编号';
+                COMMENT ON COLUMN item.title IS '目录标题';
+                COMMENT ON COLUMN item.category IS '目录分类';
+                """);
+            for(var script:List.of("V001__aliases.sql","V002__title_dictionary.sql"))
+                db.execute(new ClassPathResource("db/search/"+script).getContentAsString(StandardCharsets.UTF_8));
+        }
         inputs=JSON.readValue(root.resolve("inputs.json").toFile(),new com.fasterxml.jackson.core.type.TypeReference<>(){});
         dictionary=new TitleDictionary(sessions,CatalogTable.OWNED,new TitleDictionary.Key("test","g1"),dataset);
     }

@@ -540,6 +540,10 @@ def build(directory, m2, label, source='Batch2SearchHost'):
     env = {k: v for k, v in os.environ.items() if k in ('HOME', 'TMPDIR', 'PATH', 'USER', 'LANG', 'JAVA_HOME')}
     env['MAVEN_OPTS'] = '-XX:ActiveProcessorCount=2 -Xmx1g'
     modules = ['recsys-rec-engine', 'recsys-offline']
+    sources = [PROJECT/'scripts/Batch2SearchHost.java']
+    if source=='Batch2ImageHost':
+        modules.append('recsys-gateway')
+        sources.append(PROJECT/'scripts/Batch2ImageHost.java')
     with (directory/'build.log').open('w') as out:
         subprocess.run(['mvn', '-o', '-B', '-Dmaven.repo.local='+str(m2), '-Dsearch.owner='+label,
                         '-pl', ','.join(modules), '-am', 'test-compile', 'dependency:build-classpath',
@@ -552,7 +556,7 @@ def build(directory, m2, label, source='Batch2SearchHost'):
                        (target/'search-deps.txt').read_text().strip()])
         deps = os.pathsep.join(cp)
         subprocess.run(['javac', '-J-Dsearch.owner='+label, '-proc:none', '-cp', deps, '-d', directory,
-                        PROJECT/'scripts'/(source+'.java')], stdout=out, stderr=subprocess.STDOUT,
+                        *sources], stdout=out, stderr=subprocess.STDOUT,
                        cwd=PROJECT, env=env, timeout=60, check=True)
     return env, ['java', '-XX:ActiveProcessorCount=2', '-Xmx2g', '-Dsearch.owner='+label,
                  '-cp', deps, 'com.recsys.recengine.personal.'+source]
