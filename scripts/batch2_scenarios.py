@@ -351,6 +351,19 @@ def ordered(plan):
     return [item+'/'+name for item in plan['items'] for name in plan['scenarios'][item]]
 
 
+def failure_location(exc):
+    # 只保留代码位置。异常文本、命令行和局部变量可能包含身份材料。
+    frame = exc.__traceback__
+    locations = []
+    while frame:
+        code = frame.tb_frame.f_code
+        file = Path(code.co_filename)
+        if file.parent == Path(__file__).parent and re.fullmatch(r'[a-z0-9_]+[.]py', file.name):
+            locations.append(dict(file=file.name, function=code.co_name, line=frame.tb_lineno))
+        frame = frame.tb_next
+    return dict(error=type(exc).__name__, locations=locations[-8:])
+
+
 def execute(b, root, plan, resources):
     root.mkdir(mode=0o700)
     b.write(root/'plan.json', plan)
@@ -388,7 +401,7 @@ def execute(b, root, plan, resources):
                         DRIVERS[spec['driver']](b.command, resources, emit)
                 except (OSError, ValueError, RuntimeError, AssertionError, subprocess.SubprocessError) as exc:
                     if module:
-                        emit('failed', dict(error=type(exc).__name__))
+                        emit('failed', failure_location(exc))
                     else:
                         emit('blocked', dict(reason='PROVISION_FAILED'))
             pending = live(b, resources, events(log, bound))

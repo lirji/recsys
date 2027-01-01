@@ -66,6 +66,16 @@ class ScenariosTest(unittest.TestCase):
         s.bind_personal_source(b, data, resources)
         self.assertEqual(pin, resources['personalSource'])
 
+    def test_failure_diagnostics_do_not_include_credentials(self):
+        try:
+            s.require(False, 'private-login-material')
+        except ValueError as err:
+            evidence = s.failure_location(err)
+        self.assertEqual('ValueError', evidence['error'])
+        self.assertEqual('require', evidence['locations'][-1]['function'])
+        self.assertNotIn('private-login-material', json.dumps(evidence))
+        self.assertNotIn(str(Path.home()), json.dumps(evidence))
+
     def test_capacity_requires_verified_functional_checks(self):
         spec = dict(driver='check_isolated_feed_load', requires=['08/cold'])
         result = dict(status='MEASURED', reason='FUNCTIONAL_CHECKS_PASS')
