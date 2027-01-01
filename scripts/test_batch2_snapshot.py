@@ -2,6 +2,8 @@
 
 from copy import deepcopy
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest import TestCase, main
 from unittest.mock import Mock, patch
 
@@ -80,6 +82,51 @@ class SnapshotTest(TestCase):
         for bad in [{'observed': {}}, {'recovered': {'atMs': 1, 'code': 200}}, {'name': 'midnight'}]:
             with self.assertRaises(ValueError):
                 snapshot.validate_faults('catalog', [dict(event, **bad)])
+
+    @patch.object(recovery, 'hooks', return_value=dict.fromkeys(snapshot.MODULES))
+    def test_no_artifacts_blocks_before_any_site(self, _):
+        events = []
+        with TemporaryDirectory() as folder, patch.object(recovery, 'capture') as capture:
+            recovery.run_case('13/inventory', Path(folder), dict(data=folder, versions=self.seed['refs']),
+                              lambda k, d: events.append((k, d)))
+            capture.assert_not_called()
+        self.assertEqual(events, [('blocked', {'reason': 'RECOVERY_VERSION_EVIDENCE_MISSING'})])
+
+    def test_pinned_artifacts_and_two_distinct_sources(self):
+        # 仅用临时字节验证摘要和调度拒绝路径，不产生可交接的版本材料。
+        with TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            base = root / 'isolated' / 'recovery-versions'
+            base.mkdir(parents=True)
+            versions = {}
+            for key in recovery.ARTIFACTS:
+                (base / key).write_text(key)
+                versions[key] = snapshot.file_hash(base / key)
+            manifest = base / 'manifest.json'
+            manifest.write_bytes(snapshot.canonical(versions))
+            provider = SimpleNamespace(RECOVERY_VERSION_SHA256=snapshot.file_hash(manifest))
+
+            def reason():
+                return recovery.precheck(root, provider)[0]
+
+            self.assertEqual(reason(), 'RECOVERY_VERSION_EVIDENCE_MISSING')
+            provider.recovery_version_inputs = lambda _: versions
+            self.assertEqual(reason(), 'NATURAL_SOURCE_BINDINGS_MISSING')
+            (root / 'isolated' / 'natural-inputs.json').write_text('{}')
+            provider.frozen_natural = lambda _: [{'runId': 'same'}]
+            self.assertEqual(reason(), 'NATURAL_SOURCE_BINDINGS_INVALID')
+            provider.frozen_natural = lambda ctx: [{'runId': ctx['mode']}]
+            self.assertEqual(recovery.precheck(root, provider), (None, versions))
+            record = {'inventory': {'natural': {'seed': self.seed}}}
+            with self.assertRaises(ValueError):
+                recovery.match_versions(record, versions)
+            with self.assertRaises(ValueError):
+                recovery.check_versions(dict(versions, oldClient=versions['newClient']))
+            (base / 'oldClient').write_text('changed')
+            self.assertEqual(reason(), 'RECOVERY_VERSION_EVIDENCE_INVALID')
+            (base / 'oldClient').write_text('oldClient')
+            manifest.write_bytes(manifest.read_bytes() + b' ')
+            self.assertEqual(reason(), 'RECOVERY_VERSION_EVIDENCE_INVALID')
 
     @patch.object(recovery, 'hooks', return_value={})
     def test_missing_source_blocks_without_private_cluster(self, _):
