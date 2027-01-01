@@ -32,8 +32,11 @@ test('真实 PKCE 登录、归因、原号重试和撤权', async ({ page }) => 
     (r) => r.url() === issuer + '/.well-known/openid-configuration',
     { timeout: 20000 },
   );
-  await page.getByRole('button', { name: '使用统一身份登录' }).click();
-  const metadata = await accepted(await discovery, 'discovery');
+  // 跳转到身份服务后浏览器可回收原页面的响应体，收到发现文档时立即读取并核验。
+  const [metadata] = await Promise.all([
+    discovery.then((r) => accepted(r, 'discovery')),
+    page.getByRole('button', { name: '使用统一身份登录' }).click(),
+  ]);
   expect(metadata.issuer).toBe(issuer);
   await page.waitForURL((url) => url.origin === issuer, { waitUntil: 'commit', timeout: 20000 });
   const url = new URL(page.url());
