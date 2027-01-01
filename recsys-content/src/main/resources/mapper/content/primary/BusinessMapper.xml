@@ -4,15 +4,36 @@
 <select id="bound" resultType="boolean">
  SELECT EXISTS(SELECT 1 FROM business_deployment WHERE scope=#{scope})
 </select>
-<select id="rows" resultType="string">
-<choose>
-<when test="kind == 'items'">
- SELECT jsonb_build_object('id',i.item_id::text,'title',i.title,'category',i.category,'tags',array_to_string(i.tags,','),
+<select id="itemPage" resultType="string">
+ WITH catalog AS (
+ SELECT i.item_id, jsonb_build_object('id',i.item_id::text,'title',i.title,'category',i.category,'tags',array_to_string(i.tags,','),
  'description',i.description,'status',CASE WHEN console_live THEN '上架' ELSE '下架' END,
  'vector',CASE WHEN e.embedding IS NULL THEN '缺失' ELSE '已有' END,'model',e.model,
- 'version',console_version::text,'index','未核验')::text
- FROM item i LEFT JOIN item_embedding e USING(item_id) ORDER BY i.item_id
-</when>
+ 'version',console_version::text,'index','未核验') AS doc
+ FROM item i LEFT JOIN item_embedding e USING(item_id)
+ ), filtered AS MATERIALIZED (
+ SELECT item_id, doc FROM catalog
+ <where>
+ <foreach collection="filters" index="field" item="value">
+ <choose>
+ <when test="field == 'title' or field == 'tags'">
+ AND strpos(lower(coalesce(doc ->> CAST(#{field} AS text),'')),lower(#{value})) > 0
+ </when>
+ <otherwise>
+ AND coalesce(doc ->> CAST(#{field} AS text),'') = #{value}
+ </otherwise>
+ </choose>
+ </foreach>
+ </where>
+ )
+ SELECT jsonb_build_object(
+ 'snapshot',encode(sha256(coalesce(string_agg(sha256(convert_to(doc::text,'UTF8')), ''::bytea ORDER BY item_id),''::bytea)),'hex'),
+ 'items',coalesce((SELECT jsonb_agg(page.doc ORDER BY page.item_id) FROM
+ (SELECT item_id,doc FROM filtered ORDER BY item_id LIMIT #{take} OFFSET #{offset}) page),'[]'::jsonb)
+ )::text FROM filtered
+</select>
+<select id="rows" resultType="string">
+<choose>
 <when test="kind == 'users'">
  SELECT jsonb_build_object('id',u.user_id::text,'categories',coalesce(profile->'categories','[]'::jsonb),
  'activity',n::text,'cold',CASE WHEN n=0 THEN '是' ELSE '否' END,

@@ -21,7 +21,7 @@
 - 仅支持已验证的单组织同库模式。使用 PostgreSQL 主库已有 item、item_embedding、app_user、user_behavior。增量迁移为 `recsys-console/src/main/resources/db/business/V001__business.sql`。在独立环境由迁移账号为 business_deployment 写入唯一 scope，必须与 recsys.integration.scope 一致。应用账号只读此绑定与 business_batch。投影账号只追加已核对的独立快照。不得更新同一引用下的事实，不得把两组织的主库合并。旧协议继续遵守 A 的独立部署要求。
 - 浏览器的 VITE_CONSOLE_FEATURES 构建键为 business、business-writes、business-preview，默认关闭。使用既有 Dockerfile 与 Compose 参数。后端开关见下表，浏览器开关不能代替服务授权。未执行部署或共享数据库迁移。
 - 网关和服务均要求 ADMIN。沿用 ResourceAccess.objectId(scope,id)。console_business 的 events、audit、users、items 分别授予 view，内容写另需 items 的 manage。事件和画像逐用户核 console_user/view，兴趣写另验 edit_interests，预览另验 diagnose。导入按 pipeline/CATALOG_IMPORT 的 view、validate、run、resume、cancel 分授。独占测试关系定义在 recsys-advertiser/src/test/resources/console-resources.zed。
-- 浏览器查询用不透明游标。单页默认 20，POST 最高 100，按时间和稳定编号或编号排序。进程内最多保存 1024 个游标，换进程、权限变化或数据变化需回首批。为小型隔离样本限制每域 5000 行，越界拒绝给出截断统计。大数据和多副本需先验证投影分区、授权批量化、共享游标和容量。
+- 浏览器查询用不透明游标。单页默认 20，POST 最高 100，按时间和稳定编号或编号排序。进程内最多保存 1024 个游标，换进程、权限变化或数据变化需回首批。物料列表由 PostgreSQL 按编号分页，每次查询都计算筛选结果的完整摘要，仅返回当前页和一条后续探测记录。其他域仍限制每域 5000 行，越界拒绝给出截断统计。大数据和多副本需先验证投影分区、授权批量化、共享游标和容量。
 - 以有权限的只读接口和角色化菜单承载下钻。A 的调试用户上下文仍限安全整数，超出范围的用户号只显示文本。故障后不得按猜测生成新号重试。
 
 |服务|配置与停止顺序|

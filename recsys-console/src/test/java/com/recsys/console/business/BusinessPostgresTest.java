@@ -89,6 +89,25 @@ class BusinessPostgresTest {
     }
 
     @Test
+    void catalogBeyondSampleWindow() {
+        tx.executeWithoutResult(status -> {
+            status.setRollbackOnly();
+            var jdbc = new org.springframework.jdbc.core.JdbcTemplate(source);
+            jdbc.update("INSERT INTO item(item_id,title,category) SELECT i,'Film%_'||i,'bulk' FROM generate_series(10001,16000) i");
+            assertEquals(20, query.page("items", Map.of(), null, 20).items().size());
+            var filters = Map.of("title", "film%_", "category", "bulk");
+            var first = query.page("items", filters, null, 20);
+            assertEquals(20, first.items().size());
+            assertEquals("10021", query.page("items", filters, first.nextCursor(), 20)
+                    .items().getFirst().get("id").asText());
+            assertEquals(1, query.page("items", Map.of("id", "16000"), null, 20).items().size());
+            assertThrows(PublicHttpException.class, () -> query.page("items", Map.of(), first.nextCursor(), 20));
+            jdbc.update("UPDATE item SET title='changed' WHERE item_id=16000");
+            assertThrows(PublicHttpException.class, () -> query.page("items", filters, first.nextCursor(), 20));
+        });
+    }
+
+    @Test
     void frozen() {
         var p = query.page("events", Map.of("scene", "home"), null, 20);
         assertEquals(20, p.items().size());

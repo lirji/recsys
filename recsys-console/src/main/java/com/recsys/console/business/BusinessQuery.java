@@ -112,6 +112,27 @@ public class BusinessQuery {
         return safe;
     }
 
+    /** 物料在数据库内分页。游标绑定授权主体、筛选条件和完整结果摘要，变更后要求重新查询。 */
+    private Page itemPage(Map<String, String> filter, String cursor, int limit) {
+        String prefix = digest(new ObjectMapper().valueToTree(List.of(
+                access.scope(), access.actor(), "items", new TreeMap<>(filter), limit)).toString()) + ":";
+        String saved = cursor == null ? null : cursors.get(cursor);
+        check(cursor == null || (saved != null && saved.startsWith(prefix)));
+        int offset = saved == null ? 0 : Integer.parseInt(saved.substring(saved.lastIndexOf(':') + 1));
+        var result = parse(db.itemPage(filter, offset, limit + 1));
+        String binding = prefix + result.get("snapshot").asText() + ":";
+        check(saved == null || saved.startsWith(binding));
+        var items = new ArrayList<JsonNode>();
+        result.get("items").forEach(items::add);
+        String next = null;
+        if (items.size() > limit) {
+            items.removeLast();
+            next = UUID.randomUUID().toString();
+            cursors.put(next, binding + (offset + limit));
+        }
+        return new Page(items, next, "", "单组织权威库", "items", "", "");
+    }
+
     /** 每个冻结事件批次都是完整快照。客户传入的批次只能在获权范围中选择。 */
     Page page(String kind, Map<String, String> filter, String cursor, int limit) {
         input(
@@ -121,6 +142,7 @@ public class BusinessQuery {
                         && limit <= 5000);
         access.require("console_business", kind, "view");
         if (!db.bound(access.scope())) throw new PublicHttpException(ErrorCode.FORBIDDEN);
+        if (kind.equals("items")) return itemPage(filter, cursor, limit);
         String scope = access.scope(), actor = access.actor(), batch = "", asOf = "", startAt = "";
         String coverage = "单组织权威库";
         List<JsonNode> data = new ArrayList<>();
