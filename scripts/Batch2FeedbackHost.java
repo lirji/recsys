@@ -417,6 +417,58 @@ public class Batch2FeedbackHost extends VersionedSeenKafkaRedisTest {
         }
     }
 
+    /** 真实提交和回滚都从权威表复读；两条引用中只撤最后一条才推进反馈代。 */
+    static List<Object> revisions() throws Exception {
+        var ds=new DriverManagerDataSource(PG.getJdbcUrl(),PG.getUsername(),PG.getPassword());
+        var repo=prepare(ds);
+        var db=new JdbcTemplate(ds);
+        var rows=new ArrayList<>();
+        Runnable read=()->rows.add(db.queryForMap("""
+                SELECT COALESCE((SELECT generation FROM feedback_v1.revision WHERE user_id=910007),0) AS generation,
+                       COALESCE((SELECT refs FROM feedback_v1.member WHERE user_id=910007 AND item_id=1),0) AS refs,
+                       (SELECT count(*) FROM user_behavior WHERE user_id=910007 AND item_id=1) AS facts
+                """));
+        db.execute("ALTER TABLE behavior_event_outbox ADD CONSTRAINT reject_event CHECK(false) NOT VALID");
+        var click=new BehaviorEvent(910007L,1L,ActionType.CLICK,1,"feed",null,System.currentTimeMillis(),UUID.randomUUID().toString());
+        assertThrows(org.springframework.dao.DataIntegrityViolationException.class,()->repo.accept(click));
+        read.run();
+        db.execute("ALTER TABLE behavior_event_outbox DROP CONSTRAINT reject_event");
+        try(var pool=java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()){
+            var go=new java.util.concurrent.CountDownLatch(1);
+            var jobs=List.of(1,2).stream().map(k->pool.submit(()->{go.await();return repo.accept(click);})).toList();
+            go.countDown();
+            assertEquals(Set.of(BehaviorEventRepository.Acceptance.INSERTED,BehaviorEventRepository.Acceptance.DUPLICATE),
+                    Set.of(jobs.getFirst().get(20,TimeUnit.SECONDS),jobs.getLast().get(20,TimeUnit.SECONDS)));
+        }
+        read.run();
+        db.update("INSERT INTO user_behavior(user_id,item_id,action) VALUES(910007,1,'LIKE')");
+        read.run();
+        assertEquals(1,db.update("DELETE FROM user_behavior WHERE user_id=910007 AND action='LIKE'"));
+        read.run();
+        assertEquals(1,db.update("DELETE FROM user_behavior WHERE user_id=910007 AND action='CLICK'"));
+        read.run();
+        return rows;
+    }
+
+    /** 复用既有两个工作进程的写入屏障，使用另一个独占副本避免先前用户和键污染。 */
+    static Map<String,Object> afterReview() throws Exception {
+        var result=new TreeMap<String,Object>();
+        var folder=Files.createDirectory(root.resolve("after"));
+        try(var redis=new GenericContainer<>("redis:7-alpine").withExposedPorts(6379).withLabel("recsys.owner",OWNER)){
+            redis.start();
+            var race=CandidateMultiInstanceIT.class.getDeclaredMethod("race",Path.class,GenericContainer.class,
+                    CandidateMultiInstanceIT.Projection.class);
+            race.setAccessible(true);
+            race.invoke(null,folder,redis,null);
+            for(String name:List.of("A","B")){
+                result.put(name,Files.readAllLines(folder.resolve(name+".ids")));
+                result.put(name+"Calls",Integer.parseInt(Files.readString(folder.resolve(name+".calls"))));
+            }
+            result.put("turns",LongStream.range(0,40).filter(i->Files.exists(folder.resolve("turn"+i))).count());
+        }
+        return result;
+    }
+
     static void joint() throws Exception {
         try(KAFKA;REDIS){
             for(var c:List.of(KAFKA,REDIS)){c.withLabel("recsys.owner",OWNER);c.start();}
@@ -447,6 +499,8 @@ public class Batch2FeedbackHost extends VersionedSeenKafkaRedisTest {
                     }
                     report.put("attempts",host.f.jdbc.queryForList("SELECT partition_id,record_offset,status,digest FROM seen_record ORDER BY record_offset"));
                     report.put("next",host.committed(LIVE,0));
+                    report.put("after",afterReview());
+                    report.put("revisions",revisions());
                 } else report.put(args[1].split(":")[1],host.measure(args[1].split(":")[1],args[1].split(":")[0]));
                 JSON.writeValue(root.resolve("observed.json").toFile(),report);
             } finally {closeClient();}

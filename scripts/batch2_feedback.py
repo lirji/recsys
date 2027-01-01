@@ -80,6 +80,13 @@ def validate(mode, evidence):
         require([r['record_offset'] for r in rows]==list(range(5))
                 and all(r['partition_id']==0 for r in rows)
                 and [r['status'] for r in rows]==['APPLIED']*3+['NO_EFFECT','APPLIED'],'反馈重放不符')
+        after=evidence.get('after')
+        require(after and after['turns']==40 and len(after['A'])==len(after['B'])==84
+                and 1<=after['ACalls']<=2 and 1<=after['BCalls']<=2,'缺最终复核后迟写证据')
+        ids+=after['A']+after['B']
+        require(all(ids) and len(set(ids))==432,'复核前后曝光串用')
+        require(evidence['revisions']==[dict(generation=g,refs=m,facts=m)
+                for g,m in ((0,0),(1,1),(1,2),(1,1),(2,0))],'回滚、双击或反向删除升代错误')
         return dict(exposures=len(ids),applied=4)
     require(set(evidence)=={'db','replica'},'缺少来源')
     issued=set()

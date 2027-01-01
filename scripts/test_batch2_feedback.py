@@ -36,3 +36,11 @@ class Feedback(unittest.TestCase):
         self.assertTrue(f.boundary('middle',2998,1498))
         self.assertTrue(f.boundary('edge',2998,42))
         self.assertTrue(f.boundary('expired',2998,-2))
+
+    def test_late_fill_missing_after_review(self):
+        evidence=dict(A=list(map(str,range(132))),B=list(map(str,range(132,264))),
+                      ACalls=2,BCalls=2,next=5,attempts=[
+                          dict(record_offset=n,partition_id=0,status='NO_EFFECT' if n==3 else 'APPLIED')
+                          for n in range(5)])
+        with self.assertRaises(ValueError):
+            f.validate('late-fill',evidence)
