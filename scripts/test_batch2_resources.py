@@ -53,5 +53,45 @@ class ContainersTest(unittest.TestCase):
             resources.observe(self.log,'local',self.local,{})
 
 
+
+class ResourceContractTest(unittest.TestCase):
+    def setUp(self):
+        self.plan = dict(scope='b2-run')
+        self.created = [
+            dict(kind='postgres', name='source', systemId='101', database='lab', schema='public'),
+            dict(kind='redis', name='cache', instance='rx', prefix='b2-run:1'),
+            dict(kind='kafka', name='events', clusterId='one', topic='events', topicId='id', partitions=2),
+            dict(kind='flink', name='projector', jobId='job', checkpoint='cp1'),
+            dict(kind='process', name='engine', pid=28, started='then', commandSha256='f'*64, port=9080),
+            dict(kind='container', name='pg', id='a'*64, docker='local', label='b2-run',
+                 imageDigest='c'*64, network='nw', volumes=['v']),
+            dict(kind='network', name='net', id='nw', docker='local', label='b2-run'),
+            dict(kind='volume', name='data', id='v', docker='local', label='b2-run')]
+        for row in self.created:
+            row.update(self.plan)
+
+    def test_identity_and_cleanup(self):
+        rows = self.created
+        resources.reconcile(self.plan, rows, rows[::-1])
+        resources.reconcile(self.plan, rows, [dict(r, status='absent') for r in rows], closing=True)
+        with self.assertRaises(ValueError):
+            resources.reconcile(self.plan, rows, rows, closing=True)
+        for partial in ([], rows[:-1], rows + rows[:1]):
+            with self.assertRaises(ValueError):
+                resources.reconcile(self.plan, partial, partial)
+        for i, row in enumerate(rows):
+            for field in row:
+                with self.subTest(field=field), self.assertRaises(ValueError):
+                    observed = list(rows)
+                    observed[i] = {**row, field: 'wrong'}
+                    resources.reconcile(self.plan, rows, observed)
+
+    def test_missing_start_line_and_orphan_volume(self):
+        before = dict(container=['prior'], network=[], volume=[])
+        after = dict(container=['prior', 'unknown'], network=[], volume=['left'])
+        self.assertEqual(dict(container=['unknown'], network=[], volume=['left']),
+                         resources.remaining(before, after))
+
+
 if __name__ == '__main__':
     unittest.main()
