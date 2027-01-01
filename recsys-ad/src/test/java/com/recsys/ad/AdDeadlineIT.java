@@ -97,10 +97,12 @@ class AdDeadlineIT {
         }
     }
 
-    @Test void noPermitOrNoTimeNeverOpensThePool() throws Exception {
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings={"addb","derived"})
+    void noPermitOrNoTimeNeverOpensThePool(String domain) throws Exception {
         try(var source=new com.zaxxer.hikari.HikariDataSource()) {
             source.setJdbcUrl("jdbc:postgresql://127.0.0.1:1/unused");
-            try(var reader=new AdReadPool(source,"addb",1,100,new io.micrometer.core.instrument.simple.SimpleMeterRegistry())) {
+            try(var reader=new AdReadPool(source,domain,1,100,new io.micrometer.core.instrument.simple.SimpleMeterRegistry())) {
                 var mapper=com.recsys.ad.persistence.mapper.addb.PreparationMapper.class;
                 assertThrows(CompletionException.class,()->AdDeadline.remaining(MILLISECONDS.toNanos(200))
                         .call(()->reader.read(mapper,m->m.now())));
