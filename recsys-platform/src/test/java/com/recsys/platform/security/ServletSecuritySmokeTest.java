@@ -1,5 +1,6 @@
 package com.recsys.platform.security;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.recsys.platform.web.GlobalExceptionHandler;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
@@ -10,6 +11,7 @@ import org.springframework.boot.SpringBootConfiguration;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -21,6 +23,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 import java.time.Instant;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -47,6 +50,21 @@ class ServletSecuritySmokeTest {
 
     private String header(String subject, String roles) {
         return InternalToken.mint(subject, roles, "test", 300, Instant.now().getEpochSecond(), SECRET);
+    }
+
+    @Test
+    void nonWebReport_keepsAuthProperties_withoutServletSecurity() {
+        // 报表与 Web 服务共享依赖，但没有 MVC 上下文。保留鉴权配置供平台组件注入。
+        new ApplicationContextRunner()
+                .withBean(ObjectMapper.class)
+                .withUserConfiguration(InternalSecurityConfig.class)
+                .withPropertyValues("recsys.security.enabled=true", "recsys.security.permit-paths=/api/open/**")
+                .run(context -> {
+                    assertThat(context).hasNotFailed().hasSingleBean(AuthProperties.class)
+                            .doesNotHaveBean("springSecurityFilterChain")
+                            .doesNotHaveBean("recsysSecurityFilterChain");
+                    assertThat(context.getBean(AuthProperties.class).isEnabled()).isTrue();
+                });
     }
 
     @Test
