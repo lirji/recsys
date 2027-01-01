@@ -9,9 +9,28 @@ from batch2_observation import (
     compare,
     identifier,
     monitor_network,
+    sample_pages,
     verify_incident,
     verify_tree,
 )
+
+
+class PagesTest(unittest.TestCase):
+    def test_empty_page_still_fails_without_retry(self):
+        lab = Mock()
+        lab.pages.side_effect = ValueError(dict(items=[], traceId='a' * 32, userId=7))
+        with self.assertRaises(ValueError):
+            sample_pages(lab, 'release', True)
+        lab.pages.assert_called_once_with('test', 'release', [('a', 7), ('b', 10)])
+        lab.log.assert_called_once_with('page-rejected', items=0, explain=False,
+                                        traceLength=32, duplicate=False)
+
+    @patch('ops1_capture.window')
+    def test_full_window_is_unmodified(self, window):
+        lab = Mock()
+        sample_pages(lab, 'release', False)
+        window.assert_called_once_with(lab, 'release')
+        lab.pages.assert_not_called()
 
 
 class NetworkTest(unittest.TestCase):

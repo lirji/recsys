@@ -397,7 +397,11 @@ def attach(lab, instrumented):
         return 'Started ContentServiceApplication' in lab.logs('content')
 
     wait(check_content, 'content')
-    lab.common_db.update(CONTENT_SERVING_MODE='grpc', CONTENT_GRPC='static://127.0.0.1:' + str(grpc))
+    # 两组均只预热发布索引，避免首次索引装载占用召回预算，不发请求或制造曝光。
+    lab.common_db.update(
+        CONTENT_SERVING_MODE='grpc', CONTENT_GRPC='static://127.0.0.1:' + str(grpc),
+        RECSYS_RECALL_BUNDLE_WARMUP='true',
+    )
 
 
 def install(lab):
@@ -492,8 +496,28 @@ def check_processes(events, names):
     )
 
 
+def sample_pages(lab, version, quick):
+    """保留原始失败与全部断言，仅补齐运行器丢弃的脱敏页面诊断。"""
+    from ops1_capture import window
+
+    try:
+        if quick:
+            lab.ids, lab.traces = set(), set()
+            lab.pages('test', version, [('a', 7), ('b', 10)])
+        else:
+            window(lab, version)
+    except ValueError as error:
+        page = error.args[0] if error.args else None
+        if isinstance(page, dict) and isinstance(page.get('items'), list):
+            trace = page.get('traceId')
+            lab.log('page-rejected', items=len(page['items']), explain=bool(page.get('explain')),
+                    traceLength=len(trace) if isinstance(trace, str) else 0,
+                    duplicate=isinstance(trace, str) and trace in lab.traces)
+        raise
+
+
 def collect(root, resources, instrumented=True, quick=False):
-    from ops1_capture import WindowLab, window
+    from ops1_capture import WindowLab
     from ops1_window import export
 
     root.mkdir(mode=0o700)
@@ -508,11 +532,7 @@ def collect(root, resources, instrumented=True, quick=False):
         tempo, prom, containers = pair(app, lab, instrumented)
         version = lab.command(lab.initial)
         publish(lab, version)
-        if quick:
-            lab.ids, lab.traces = set(), set()
-            lab.pages('test', version, [('a', 7), ('b', 10)])
-        else:
-            window(lab, version)
+        sample_pages(lab, version, quick)
         time.sleep(10)
         target = lab.out / 'events.jsonl'
         events = [json.loads(line) for line in target.read_text().splitlines()]

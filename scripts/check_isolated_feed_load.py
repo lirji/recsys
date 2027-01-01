@@ -189,11 +189,16 @@ def build(root, env):
     check(execute(root, 'package', args, env) == 0, 'load build failed')
 
 
+def probe_classpath(target):
+    """dependency:build-classpath 只列依赖，测试宿主还需要同轮编译的引擎主类。"""
+    return os.pathsep.join([str(target / 'classes'), (target / 'load-deps.txt').read_text().strip()])
+
+
 def cold(root, resources, env):
     from check_rank_rehearsal import Lab
 
     target = ROOT / 'recsys-rec-engine/target'
-    deps = os.pathsep.join([str(root), str(target / 'classes'), (target / 'load-deps.txt').read_text().strip()])
+    deps = os.pathsep.join([str(root), probe_classpath(target)])
     check(
         execute(
             root,
@@ -661,7 +666,7 @@ def pressure(root, resources, env):
     with ExitStack() as stack:
         lab = Lab(Path(resources['release']), resources['pin'], Path(resources['bge']), root / 'stress', stack)
         lab.prepare()
-        deps = (ROOT / 'recsys-rec-engine/target/load-deps.txt').read_text().strip()
+        deps = probe_classpath(ROOT / 'recsys-rec-engine/target')
         check(
             execute(
                 root,

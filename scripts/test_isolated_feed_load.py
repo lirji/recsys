@@ -1,4 +1,7 @@
 import unittest
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import check_isolated_feed_load as load
 from check_isolated_feed_load import summarize
@@ -19,6 +22,13 @@ class WindowTest(unittest.TestCase):
             }
             for i in range(600)
         ]
+
+    def test_probe_loads_engine_classes_before_dependencies(self):
+        with TemporaryDirectory() as folder:
+            target = Path(folder)
+            (target / 'load-deps.txt').write_text('dependency.jar\n')
+            self.assertEqual(load.probe_classpath(target).split(os.pathsep),
+                             [str(target / 'classes'), 'dependency.jar'])
 
     def test_fixed_window_and_nearest_rank(self):
         result = summarize(self.rows)
