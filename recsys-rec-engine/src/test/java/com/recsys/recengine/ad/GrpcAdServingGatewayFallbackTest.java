@@ -60,11 +60,19 @@ class GrpcAdServingGatewayFallbackTest {
     }
 
     /** 请求独立计数，验证并发超时既不重发，也不把相同的搜索词合并成一次。 */
-    @Test
-    void concurrentDeadlinesNeverReplay() throws Exception {
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void concurrentDeadlinesOrOldServerNeverReplay(boolean oldServer) throws Exception {
         var attempts = new ConcurrentHashMap<Long, Integer>();
-        var service = new AdServingServiceGrpc.AdServingServiceImplBase() {
+        var legacyCalls = new java.util.concurrent.atomic.AtomicInteger();
+        class LegacyServer extends AdServingServiceGrpc.AdServingServiceImplBase {
             @Override public void searchAds(SearchAdsRequest request, StreamObserver<AdsReply> observer) {
+                legacyCalls.incrementAndGet();
+                observer.onError(Status.UNAVAILABLE.asRuntimeException());
+            }
+        }
+        var service = oldServer ? new LegacyServer() : new LegacyServer() {
+            @Override public void searchCandidates(SearchAdsRequest request, StreamObserver<AdsReply> observer) {
                 attempts.merge(request.getUserId(), 1, Integer::sum);
                 observer.onError(Status.DEADLINE_EXCEEDED.asRuntimeException());
             }
@@ -91,9 +99,10 @@ class GrpcAdServingGatewayFallbackTest {
                         for (var reply : replies) {
                             var result = reply.get(30, TimeUnit.SECONDS);
                             assertTrue(result.ads().isEmpty());
-                            assertEquals(1, attempts.get(result.userId()));
+                            if (!oldServer) assertEquals(1, attempts.get(result.userId()));
                         }
-                        assertEquals(6, attempts.size());
+                        assertEquals(oldServer ? 0 : 6, attempts.size());
+                        assertEquals(0, legacyCalls.get());
                     });
         } finally {
             channel.shutdownNow().awaitTermination(5, TimeUnit.SECONDS);

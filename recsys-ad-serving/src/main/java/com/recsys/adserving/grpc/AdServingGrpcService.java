@@ -40,9 +40,19 @@ public class AdServingGrpcService extends AdServingServiceGrpc.AdServingServiceI
         this.statsRepo = statsRepo;
     }
 
-    /** 保留管线既有降级；RPC构造/调用失败使用原UNKNOWN和固定目录提示。 */
+    /** 旧客户端仍可读取同样的广告响应，不再因请求本身生成曝光。 */
     @Override
     public void searchAds(SearchAdsRequest req, StreamObserver<AdsReply> obs) {
+        candidates(req, obs);
+    }
+
+    /** 独立方法名使新版引擎可安全拒绝仍会扣费的旧服务。 */
+    @Override
+    public void searchCandidates(SearchAdsRequest req, StreamObserver<AdsReply> obs) {
+        candidates(req, obs);
+    }
+
+    private void candidates(SearchAdsRequest req, StreamObserver<AdsReply> obs) {
         GrpcErrors.respondWithUnknownOnFailure(obs, ErrorCode.RPC_AD_QUERY_FAILED, () -> {
             StructuredQuery sq = AdProtoMapper.fromProto(req.getQuery());
             // query为空时只构造最小结构，不在supplier重复执行query理解。

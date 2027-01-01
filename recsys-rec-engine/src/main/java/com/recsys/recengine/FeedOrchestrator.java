@@ -29,7 +29,7 @@ import java.util.stream.Collectors;
  *
  * <p>流程:query 驱动取自然结果(复用 {@link RecommendOrchestrator})→ 取竞得广告
  * (复用 {@link SearchAdsOrchestrator})→ {@link FrequencyCapService} 频控过滤 →
- * {@link AdMixer} 按位次/密度混排 → 对真正展示的广告记频次 → 返回带"赞助"标记的信息流。
+ * {@link AdMixer} 按位次/密度混排 → 对最终返回位记兼容频次 → 返回带"赞助"标记的信息流。
  *
  * <p>广告仅在 query 驱动(搜索)时叠加;无 query / Ad Load 关闭 → 纯自然流。每步优雅降级:
  * 广告链路异常不影响自然结果(SearchAdsOrchestrator 内部已 fail-soft 返回空广告)。
@@ -83,7 +83,7 @@ public class FeedOrchestrator {
                 recommendOrchestrator.recommend(new RecommendRequest(userId, size, sc, query));
         int target = size > 0 ? size : organic.items().size();
 
-        // 3. 汇合广告结果(loadAds 内部已 fail-soft;已提交的旧扣费请求不可超时遗弃)
+        // 3. 汇合广告结果(loadAds 内部已 fail-soft;自然请求失败时迟到候选不会产生投放事实)
         AdResult adResult = AdResult.EMPTY;
         try {
             adResult = adFuture.join();
@@ -94,9 +94,9 @@ public class FeedOrchestrator {
         List<SponsoredAd> ads = adResult.ads();
 
         // 4. 混排
-        List<FeedEntry> entries = adMixer.mix(organic.items(), ads, Math.max(target, organic.items().size()));
+        List<FeedEntry> entries = adMixer.mix(organic.items(), ads, target);
 
-        // 5. 对真正展示的广告记频次(只记进入信息流的)
+        // 5. 只有最终返回位更新旧频控。无可见回执，不产生有效曝光或计费资格。
         Set<Long> shownAdIds = entries.stream().filter(FeedEntry::ad)
                 .map(FeedEntry::adId).collect(Collectors.toSet());
         if (!shownAdIds.isEmpty()) {
@@ -112,6 +112,8 @@ public class FeedOrchestrator {
             frequencyCap.record(userId, shown);
         }
 
+        searchAdsOrchestrator.observe("feed", requestId,
+                entries.stream().filter(FeedEntry::ad).map(FeedEntry::position).toList());
         log.debug("混排信息流 user={} q=[{}] 自然={} 广告={} 展示广告={}",
                 userId, query, organic.items().size(), ads.size(), shownAdIds.size());
         return new BlendedFeedResponse(userId, query, requestId, entries, organic.traceId());
@@ -121,7 +123,7 @@ public class FeedOrchestrator {
     private AdResult loadAds(long userId, String query, String scene) {
         try {
             SearchAdsResponse adsResp =
-                    searchAdsOrchestrator.searchAds(userId, query, adProps.getAdLoad().getMaxAds(), scene);
+                    searchAdsOrchestrator.candidates(userId, query, adProps.getAdLoad().getMaxAds(), scene);
             List<SponsoredAd> filtered = frequencyCap.filter(userId, adsResp.ads());   // 频控过滤
             return new AdResult(adsResp.requestId(), filtered);
         } catch (Exception e) {

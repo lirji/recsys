@@ -18,7 +18,7 @@ import static org.mockito.Mockito.*;
 /** 普通广告RPC的失败保持原UNKNOWN，不能借错误文案改造新增重试或成功ACK。 */
 class AdServingGrpcErrorContractTest {
     @ParameterizedTest
-    @ValueSource(strings = {"search", "click", "conversion", "outcome", "report"})
+    @ValueSource(strings = {"search", "candidates", "click", "conversion", "outcome", "report"})
     void failureNeverAcknowledgesSuccessAndKeepsExistingStatus(String operation) throws Exception {
         var pipeline = mock(AdPipeline.class);
         var reports = mock(AdReportStatsRepository.class);
@@ -35,6 +35,7 @@ class AdServingGrpcErrorContractTest {
                 var stub = AdServingServiceGrpc.newBlockingStub(channel).withDeadlineAfter(5, TimeUnit.SECONDS);
                 var observed = assertThrows(StatusRuntimeException.class, () -> {
                     switch (operation) {
+                        case "candidates" -> stub.searchCandidates(SearchAdsRequest.getDefaultInstance());
                         case "search" -> stub.searchAds(SearchAdsRequest.getDefaultInstance());
                         case "click" -> stub.recordClick(ClickRequest.getDefaultInstance());
                         case "conversion" -> stub.recordConversion(ConversionRequest.getDefaultInstance());
@@ -45,7 +46,7 @@ class AdServingGrpcErrorContractTest {
                 });
                 assertEquals(Status.Code.UNKNOWN, observed.getStatus().getCode());
                 var code = switch (operation) {
-                    case "search" -> ErrorCode.RPC_AD_QUERY_FAILED;
+                    case "search", "candidates" -> ErrorCode.RPC_AD_QUERY_FAILED;
                     case "report" -> ErrorCode.RPC_AD_REPORT_QUERY_FAILED;
                     default -> ErrorCode.RPC_AD_WRITE_RESULT_UNKNOWN;
                 };
