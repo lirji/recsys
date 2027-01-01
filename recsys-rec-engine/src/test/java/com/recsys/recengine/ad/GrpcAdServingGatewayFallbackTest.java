@@ -3,7 +3,28 @@ package com.recsys.recengine.ad;
 import com.recsys.common.ad.SearchAdsResponse;
 import com.recsys.common.error.ErrorCode;
 import com.recsys.common.error.PublicErrorException;
+import com.recsys.common.query.StructuredQuery;
+import com.recsys.proto.ad.v1.AdServingServiceGrpc;
+import com.recsys.proto.ad.v1.AdsReply;
+import com.recsys.proto.ad.v1.SearchAdsRequest;
+import io.github.resilience4j.springboot3.circuitbreaker.autoconfigure.CircuitBreakerAutoConfiguration;
+import io.github.resilience4j.springboot3.retry.autoconfigure.RetryAutoConfiguration;
+import io.grpc.ManagedChannelBuilder;
+import io.grpc.Status;
+import io.grpc.netty.shaded.io.grpc.netty.NettyServerBuilder;
+import io.grpc.stub.StreamObserver;
 import org.junit.jupiter.api.Test;
+import org.springframework.boot.autoconfigure.AutoConfigurations;
+import org.springframework.boot.autoconfigure.aop.AopAutoConfiguration;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.test.util.ReflectionTestUtils;
+
+import java.net.InetSocketAddress;
+import java.util.ArrayList;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -36,5 +57,47 @@ class GrpcAdServingGatewayFallbackTest {
                 gateway.recordConversionFallback("req-1", 100L, 42L, new RuntimeException("down"))).errorCode());
         assertEquals(ErrorCode.AD_WRITE_RESULT_UNKNOWN, assertThrows(PublicErrorException.class, () ->
                 gateway.recordOutcomeFallback("event", 1, 42, "purchase", 1, null, new RuntimeException("down"))).errorCode());
+    }
+
+    /** 请求独立计数，验证并发超时既不重发，也不把相同的搜索词合并成一次。 */
+    @Test
+    void concurrentDeadlinesNeverReplay() throws Exception {
+        var attempts = new ConcurrentHashMap<Long, Integer>();
+        var service = new AdServingServiceGrpc.AdServingServiceImplBase() {
+            @Override public void searchAds(SearchAdsRequest request, StreamObserver<AdsReply> observer) {
+                attempts.merge(request.getUserId(), 1, Integer::sum);
+                observer.onError(Status.DEADLINE_EXCEEDED.asRuntimeException());
+            }
+        };
+        var server = NettyServerBuilder.forAddress(new InetSocketAddress("127.0.0.1", 0)).addService(service).build().start();
+        var channel = ManagedChannelBuilder.forAddress("127.0.0.1", server.getPort()).usePlaintext().build();
+        try (var pool = Executors.newFixedThreadPool(6)) {
+            ReflectionTestUtils.setField(gateway, "stub", AdServingServiceGrpc.newBlockingStub(channel)
+                    .withDeadlineAfter(30, TimeUnit.SECONDS));
+            new ApplicationContextRunner().withConfiguration(AutoConfigurations.of(AopAutoConfiguration.class,
+                    CircuitBreakerAutoConfiguration.class, RetryAutoConfiguration.class))
+                    .withBean(GrpcAdServingGateway.class, () -> gateway)
+                    .withPropertyValues("recsys.ad.serving.mode=grpc", "spring.aop.proxy-target-class=true",
+                            "resilience4j.retry.instances.ad-serving-grpc.max-attempts=2",
+                            "resilience4j.retry.instances.ad-serving-grpc.retry-exception-predicate=com.recsys.proto.grpc.GrpcRetryablePredicate")
+                    .run(context -> {
+                        var client = context.getBean(GrpcAdServingGateway.class);
+                        var query = new StructuredQuery("q", "q", null, null, null, null);
+                        var replies = new ArrayList<Future<SearchAdsResponse>>();
+                        for (long user = 1; user <= 6; user++) {
+                            long id = user;
+                            replies.add(pool.submit(() -> client.searchAds(id, query, 1, "search", "default", .1)));
+                        }
+                        for (var reply : replies) {
+                            var result = reply.get(30, TimeUnit.SECONDS);
+                            assertTrue(result.ads().isEmpty());
+                            assertEquals(1, attempts.get(result.userId()));
+                        }
+                        assertEquals(6, attempts.size());
+                    });
+        } finally {
+            channel.shutdownNow().awaitTermination(5, TimeUnit.SECONDS);
+            server.shutdownNow().awaitTermination(5, TimeUnit.SECONDS);
+        }
     }
 }
