@@ -207,6 +207,8 @@ export interface CreativeUpsert {
 }
 
 export interface AdView {
+  reviewVersion?: string;
+  history?: { version: string; at: string; decision: string; reason: string | null }[];
   adId: string;
   advertiserId: string;
   itemId: string;

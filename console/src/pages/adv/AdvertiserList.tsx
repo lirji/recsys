@@ -3,21 +3,9 @@ import { useCatalogList } from '../../components/adv/useCatalogList';
 import { showApiError } from '../../api/errors';
 import { useAdvertiserPermissions } from '../../hooks/useAdvertiserPermissions';
 import PermissionNotice from '../../components/adv/PermissionNotice';
-import { useRef, useState } from 'react';
+import { lazy, Suspense, useRef, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import {
-  App,
-  Button,
-  Card,
-  Form,
-  Input,
-  InputNumber,
-  Modal,
-  Progress,
-  Select,
-  Space,
-  Table,
-} from 'antd';
+import { App, Button, Card, Form, Input, Modal, Progress, Select, Space, Table } from 'antd';
 import { Link } from 'react-router-dom';
 import { createAdvertiser, listAdvertisers } from '../../api/advertiser';
 import { queryKeys } from '../../api/queryKeys';
@@ -27,6 +15,9 @@ import { StatusTag } from '../../components/adv/statusTags';
 import PageHeader from '../../components/PageHeader';
 import { ACCENTS } from '../../theme/tokens';
 import { formatBudgetEstimate } from '../../utils/adPricing';
+
+// 仅调试栏和开户弹窗需要数字控件，避免登录及只读列表加载其依赖。
+const InputNumber = lazy(() => import('antd/es/input-number'));
 
 export default function AdvertiserList() {
   const { message } = App.useApp();
@@ -202,39 +193,41 @@ export default function AdvertiserList() {
           onCancel={() => !createMut.isPending && setOpen(false)}
           destroyOnHidden
         >
-          <Form
-            form={form}
-            layout="vertical"
-            disabled={createMut.isPending || !access.can('createAdvertiser')}
-            initialValues={{ status: 'active', dailyBudget: 1000 }}
-          >
-            <Form.Item
-              name="name"
-              label="名称"
-              rules={[{ required: true, whitespace: true, max: 200, message: '必填' }]}
+          <Suspense fallback={null}>
+            <Form
+              form={form}
+              layout="vertical"
+              disabled={createMut.isPending || !access.can('createAdvertiser')}
+              initialValues={{ status: 'active', dailyBudget: 1000 }}
             >
-              <Input placeholder="广告主名称" />
-            </Form.Item>
-            <Form.Item
-              name="dailyBudget"
-              label="日预算"
-              rules={[{ type: 'number', required: true, min: 0, message: '请输入非负日预算' }]}
-            >
-              <InputNumber min={0} style={{ width: '100%' }} />
-            </Form.Item>
-            <Form.Item
-              name="status"
-              label="状态"
-              rules={[{ required: true, message: '请选择启用或暂停' }]}
-            >
-              <Select
-                options={[
-                  { value: 'active', label: '启用' },
-                  { value: 'paused', label: '暂停' },
-                ]}
-              />
-            </Form.Item>
-          </Form>
+              <Form.Item
+                name="name"
+                label="名称"
+                rules={[{ required: true, whitespace: true, max: 200, message: '必填' }]}
+              >
+                <Input placeholder="广告主名称" />
+              </Form.Item>
+              <Form.Item
+                name="dailyBudget"
+                label="日预算"
+                rules={[{ type: 'number', required: true, min: 0, message: '请输入非负日预算' }]}
+              >
+                <InputNumber min={0} style={{ width: '100%' }} />
+              </Form.Item>
+              <Form.Item
+                name="status"
+                label="状态"
+                rules={[{ required: true, message: '请选择启用或暂停' }]}
+              >
+                <Select
+                  options={[
+                    { value: 'active', label: '启用' },
+                    { value: 'paused', label: '暂停' },
+                  ]}
+                />
+              </Form.Item>
+            </Form>
+          </Suspense>
         </Modal>
       </Card>
     </Space>

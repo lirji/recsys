@@ -146,6 +146,16 @@ export const NAV_DESTINATIONS: NavDestination[] = [
     roles: ['ADMIN'],
   },
   // —— 广告平台 ——
+  ...(features.adReviews
+    ? [
+        {
+          path: '/ad-reviews',
+          label: '广告审核',
+          group: '广告平台',
+          roles: ['ADMIN', 'ADVERTISER'],
+        } satisfies NavDestination,
+      ]
+    : []),
   {
     path: '/advertiser',
     label: '广告主 / 广告',

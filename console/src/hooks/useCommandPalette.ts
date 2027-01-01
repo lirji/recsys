@@ -13,7 +13,7 @@ export function openCommandPalette(): void {
  * - ⌘K / Ctrl+K 切换开合(阻止浏览器默认,如 Chrome 聚焦地址栏);
  * - Esc 关闭(Modal 自身也处理,这里作兜底);
  * - 监听 openCommandPalette() 派发的事件,供顶栏按钮打开。
- * 只在 CommandPalette 内实例化一次。
+ * 只在 AppLayout 内实例化一次。
  */
 export function useCommandPalette() {
   const [open, setOpen] = useState(false);

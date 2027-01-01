@@ -477,3 +477,41 @@ body {
 @media (max-width: 767px) {
   .business-timeline a { min-height: var(--control-touch); display: inline-flex; align-items: center; }
 }
+
+.ad-work {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--gap-group);
+  overflow-wrap: anywhere;
+}
+.ad-controls, .ad-review-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: var(--gap-control);
+}
+.ad-controls label {
+  display: grid;
+  min-width: 0;
+  gap: var(--gap-hint);
+}
+.ad-review-row {
+  justify-content: space-between;
+  align-items: center;
+}
+.ad-review-row > div {
+  display: grid;
+  gap: var(--gap-hint);
+  min-width: 0;
+}
+.ad-review-row .ant-tag {
+  width: fit-content;
+}
+@media (max-width: 767px) {
+  .ad-controls label {
+    width: 100%;
+  }
+  .ad-controls input, .ad-controls button, .ad-review-row a {
+    min-height: var(--control-touch);
+  }
+}

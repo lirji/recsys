@@ -41,6 +41,8 @@ export function consoleFeatures(keys = '', build = '', rate = '') {
     financeWrites: has('pilot-finance') && has('pilot-finance-writes'),
     catalogCommands: has('catalog-commands'),
     catalogWrites: has('catalog-commands') && has('catalog-writes'),
+    adReviews: has('ad-reviews'),
+    dailyReports: has('daily-reports') && has('pilot-finance'),
     catalogPages: has('catalog-pages'),
     experimentHistory: has('experiment-history'),
     experimentVersions: has('experiment-versions'),

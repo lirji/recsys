@@ -6,7 +6,7 @@ import { NAV_DESTINATIONS } from '../api/nav';
 import { canAccess } from '../api/access';
 import { useAuth } from '../hooks/useAuth';
 import { useGlobalUser } from '../hooks/useGlobalUser';
-import { useCommandPalette } from '../hooks/useCommandPalette';
+import type { useCommandPalette } from '../hooks/useCommandPalette';
 import { BRAND, rgba } from '../theme/tokens';
 
 const LISTBOX_ID = 'cmdk-listbox';
@@ -19,8 +19,11 @@ interface PaletteItem {
   keywords?: string;
 }
 
-export default function CommandPalette() {
-  const { open, setOpen } = useCommandPalette();
+export default function CommandPalette({
+  review,
+  open,
+  setOpen,
+}: { review: boolean } & ReturnType<typeof useCommandPalette>) {
   const { user } = useAuth();
   const { userId } = useGlobalUser();
   const navigate = useNavigate();
@@ -30,7 +33,9 @@ export default function CommandPalette() {
   const listRef = useRef<HTMLDivElement>(null);
   const destinations = useMemo<PaletteItem[]>(() => {
     const roles = user?.roles ?? [];
-    const nav = NAV_DESTINATIONS.filter((d) => canAccess(d, roles));
+    const nav = NAV_DESTINATIONS.filter(
+      (d) => canAccess(d, roles) && (d.path !== '/ad-reviews' || review),
+    );
     const extras: PaletteItem[] = roles.includes('ADMIN')
       ? [
           {
@@ -58,7 +63,7 @@ export default function CommandPalette() {
       });
     }
     return [...nav, ...extras];
-  }, [user?.roles, userId]);
+  }, [user?.roles, userId, review]);
 
   const results = useMemo(() => {
     const q = query.trim().toLowerCase();

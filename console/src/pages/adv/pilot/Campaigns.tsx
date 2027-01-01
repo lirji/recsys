@@ -266,7 +266,13 @@ export default function Campaigns({ s, open }: Props) {
           </>
         }
       >
-        <Facts rows={r.rows} />
+        <Facts
+          rows={
+            k === 'GROUP' && !r.daily && parent
+              ? { ...r.rows, 日预算: '继承计划 · ' + parent.daily + ' CNY' }
+              : r.rows
+          }
+        />
         {writable && r.actions.length > 0 && (
           <div className="catalog-links">
             {r.actions.map((a) => (

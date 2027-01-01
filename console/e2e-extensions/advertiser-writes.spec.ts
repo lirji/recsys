@@ -1,3 +1,4 @@
+import { screens } from './fixture';
 import { expect, test, type Page } from '@playwright/test';
 
 // 所有请求在浏览器边界隔离；写操作只修改本测试闭包，不触达共享广告账户。
@@ -45,6 +46,23 @@ async function fixture(page: Page) {
     if (route.request().method() !== 'GET') return route.abort();
     if (path.endsWith('/catalog-capabilities'))
       return route.fulfill({ json: { reliable: true, strictHeaders: true, admission: true } });
+    if (path.endsWith('/review-queue'))
+      return route.fulfill({
+        json: {
+          items: [
+            {
+              adId: id,
+              advertiserId: '1',
+              version: '7',
+              title: ad().title,
+              status: 'pending_review',
+              reason: null,
+              changedAt: '2026-12-31T12:00:00Z',
+            },
+          ],
+          nextCursor: null,
+        },
+      });
     if (path.endsWith('/permissions')) return route.fulfill({ json: allowed });
     if (path === `/api/advertiser/ad/${id}`) return route.fulfill({ json: ad() });
     if (path.endsWith('/creative') || path.endsWith('/bidword')) return route.fulfill({ json: [] });
@@ -100,6 +118,7 @@ test('驳回失败保留原因，权限撤销后关闭所有写入口', async ({
     route.fulfill({ json: revoked ? denied : allowed }),
   );
   await page.route(`**/api/advertiser/ad/${id}/review?*`, async (route) => {
+    expect(new URL(route.request().url()).searchParams.get('expectedVersion')).toBe('7');
     expect(new URL(route.request().url()).searchParams.get('reason')).toBe('需要修改落地页');
     revoked = true;
     return route.fulfill({ status: 403, json: { code: 'FORBIDDEN' } });
@@ -196,4 +215,55 @@ test('未知创意状态阻止提交，新增只发送启停状态', async ({ pa
   await dialog.getByRole('button', { name: /确\s*定|OK/ }).click();
   await expect(dialog).toBeHidden();
   expect(writes).toEqual(['active']);
+});
+
+test('队列筛选与换版冲突，按原条件返回，不重发', async ({ page }) => {
+  await fixture(page);
+  let writes = 0;
+  await page.route('**/api/advertiser/ad/' + id + '/review?*', async (r) => {
+    expect(new URL(r.request().url()).searchParams.get('expectedVersion')).toBe('7');
+    writes++;
+    await r.fulfill({ status: 409, json: { code: 'CATALOG_CONFLICT' } });
+  });
+  await page.goto('/ad-reviews');
+  await page.getByLabel('账户编号').fill('1');
+  await page.getByLabel('账户编号').press('Enter');
+  await expect(page).toHaveURL(/owner=1/);
+  await expect(page.getByText(ad().title)).toBeVisible();
+  await screens(page, 'd-queue');
+  await page.getByRole('link', { name: '核对详情' }).click();
+  await page.getByRole('button', { name: '审核通过' }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toContainText('版本 7');
+  await screens(page, 'd-review');
+  await dialog.getByRole('button', { name: /确\s*定|OK/ }).click();
+  await expect(dialog).toBeHidden();
+  await page.getByText('返回审核队列').click();
+  await expect(page.getByLabel('账户编号')).toHaveValue('1');
+  await expect(page.getByText('核对详情')).toBeFocused();
+  expect(writes).toBe(1);
+});
+
+test('审核队列空批、读取故障和撤权均不保留上一账户详情', async ({ page }) => {
+  await fixture(page);
+  await page.goto('/ad-reviews');
+  await expect(page.getByText(ad().title)).toBeVisible();
+  let state = 200;
+  await page.route('**/api/advertiser/review-queue?*', (r) =>
+    r.fulfill({
+      status: state,
+      json: state === 200 ? { items: [], nextCursor: null } : { code: 'FORBIDDEN' },
+    }),
+  );
+  await page.getByLabel('账户编号').fill('2');
+  await page.getByLabel('账户编号').press('Enter');
+  await expect(page.getByText('当前范围没有更多广告')).toBeVisible();
+  for (state of [503, 403]) {
+    const request = page.waitForResponse((r) => r.url().includes('/review-queue?'));
+    await page.getByText('刷新队列').click();
+    expect((await request).status()).toBe(state);
+    await expect(page.getByText(ad().title)).toHaveCount(0);
+    await expect(page.getByText('核对详情')).toHaveCount(0);
+    if (state === 503) await expect(page.getByText(/无法读取审核队列/)).toBeVisible();
+  }
 });

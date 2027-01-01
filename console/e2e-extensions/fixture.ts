@@ -30,6 +30,16 @@ export const test = base.extend<{ role: TestRole }>({
       }
       return route.continue();
     });
+    await page.route('**/api/advertiser/permissions', (r) =>
+      r.fulfill({
+        json: {
+          createAdvertiser: false,
+          editAds: false,
+          manageAdvertiser: false,
+          reviewAds: false,
+        },
+      }),
+    );
     await runTest(page);
     expect(unexpected).toEqual([]);
     expect(errors).toEqual([]);
