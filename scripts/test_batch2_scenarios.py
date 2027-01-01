@@ -34,9 +34,8 @@ class ScenariosTest(unittest.TestCase):
                     b.scenario_plan([item], case + '/unknown', self.root.name, 'b'*40)
                 spec = plan['jobs'][key]
                 reason = summary['attempts'][key]['reason']
-                if not spec:
-                    self.assertEqual('NO_DRIVER', reason)
-                    continue
+                self.assertIsNotNone(spec)
+                self.assertIn(spec['driver'], s.ADAPTERS)
                 self.assertTrue(set(spec['requires']) <= prior)
                 self.assertEqual('MISSING_DEPENDENCY' if spec['requires'] else self.resources['blocked'], reason)
                 prior.add(key)

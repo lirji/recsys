@@ -363,6 +363,34 @@
       "requires": []
     }
   },
+  "23": {
+    "assign": {
+      "driver": "batch2_uplift",
+      "fault": null,
+      "requires": [
+        "23/scoring"
+      ]
+    },
+    "estimate": {
+      "driver": "batch2_uplift",
+      "fault": null,
+      "requires": [
+        "23/observe"
+      ]
+    },
+    "observe": {
+      "driver": "batch2_uplift",
+      "fault": null,
+      "requires": [
+        "23/assign"
+      ]
+    },
+    "scoring": {
+      "driver": "batch2_uplift",
+      "fault": null,
+      "requires": []
+    }
+  },
   "35": {
     "close": {
       "driver": "batch2_personal",
@@ -411,6 +439,44 @@
     },
     "suggest": {
       "driver": "batch2_search",
+      "fault": null,
+      "requires": []
+    }
+  },
+  "40": {
+    "ablation": {
+      "driver": "batch2_search",
+      "fault": null,
+      "requires": []
+    },
+    "budget": {
+      "driver": "batch2_search",
+      "fault": "SEMANTIC_TIMEOUT",
+      "requires": []
+    },
+    "compare": {
+      "driver": "batch2_search",
+      "fault": null,
+      "requires": [
+        "40/ablation"
+      ]
+    }
+  },
+  "41": {
+    "cross-node": {
+      "driver": "batch2_images",
+      "fault": null,
+      "requires": []
+    },
+    "delete": {
+      "driver": "batch2_images",
+      "fault": "IMAGE_NODE_DISCONNECTED",
+      "requires": [
+        "41/cross-node"
+      ]
+    },
+    "limits": {
+      "driver": "batch2_images",
       "fault": null,
       "requires": []
     }

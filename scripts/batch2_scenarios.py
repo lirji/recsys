@@ -16,12 +16,14 @@ import batch2_experiment
 import batch2_feedback
 import batch2_finance
 import batch2_identity
+import batch2_images
 import batch2_observation
 import batch2_personal
 import batch2_recall
 import batch2_recovery
 import batch2_search
 import batch2_trade
+import batch2_uplift
 import batch2_versions
 import batch2_windows
 import check_isolated_feed_load
@@ -39,12 +41,14 @@ ADAPTERS = {
     'batch2_feedback': batch2_feedback,
     'batch2_finance': batch2_finance,
     'batch2_identity': batch2_identity,
+    'batch2_images': batch2_images,
     'batch2_observation': batch2_observation,
     'batch2_personal': batch2_personal,
     'batch2_recall': batch2_recall,
     'batch2_recovery': batch2_recovery,
     'batch2_search': batch2_search,
     'batch2_trade': batch2_trade,
+    'batch2_uplift': batch2_uplift,
     'batch2_versions': batch2_versions,
     'batch2_windows': batch2_windows,
     'check_isolated_feed_load': check_isolated_feed_load,
@@ -59,6 +63,12 @@ EXTRA_SOURCES = {
                       'scripts/test_batch2_search.cjs', 'console/src/pages/me/SearchSuggest.tsx',
                       'console/src/api/personalSearch.ts', 'console/src/config/features.ts',
                       'console/src/config/personal.ts'],
+    'batch2_images': ['scripts/Batch2SearchHost.java', 'scripts/Batch2ImageHost.java',
+                      'scripts/prepare_local_posters.py', 'scripts/batch2_search.py'],
+    'batch2_uplift': ['scripts/Batch2UpliftHost.java', 'scripts/Batch2TradeHost.java',
+                      'scripts/batch2_ad_host.py',
+                      'recsys-ad-serving/src/test/java/com/recsys/adserving/grpc/PilotTradeLoopbackPostgresTest.java',
+                      'recsys-advertiser/src/test/java/com/recsys/advertiser/pilot/PartnerMutualTlsTest.java'],
     'batch2_trade': ['scripts/Batch2TradeHost.java', 'scripts/batch2_ad_host.py',
                      'scripts/Batch2BillingRecovery.java'],
     'batch2_finance': ['scripts/Batch2FinanceHost.java', 'scripts/batch2_ad_host.py'],
