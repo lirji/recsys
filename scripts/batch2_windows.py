@@ -231,3 +231,119 @@ def verify_case(spec, rows):
         require(rows[1]['data']['lease'] == report['lease'] and rows[-1]['data']['control'] == report['restored'],
                 '故障与恢复非同一租约窗口')
     return 'PASS', 'WINDOW_'+mode.upper()
+
+
+class JointHost:
+    """独占 JVM 跨站保留 Kafka、Redis 和检查点，数据库身份只经匿名管道逐阶段传入。"""
+
+    def __init__(self, ctx, modules, cls):
+        self.root = ctx['root']
+        self.owner = label(ctx['runId'], '13/'+ctx['domain'])
+        env, java = compile_host(self.root, dict(m2=str(ctx['m2'])), modules, cls.split('.')[-1], self.owner)
+        with (self.root/'driver.log').open('xb') as log:
+            self.proc = subprocess.Popen([*java, '-Dapi.version=1.40', cls, 'recovery', str(self.root)],
+                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log,
+                                         cwd=PROJECT, env=env, start_new_session=True)
+        ctx['stack'].callback(self.close)
+        self.pending = b''
+
+    def close(self):
+        p = self.proc
+        if p.stdin.closed:
+            return
+        try:
+            p.stdin.close()
+            try:
+                p.wait(timeout=45)
+            except subprocess.TimeoutExpired:
+                os.killpg(p.pid, signal.SIGTERM)
+                try:
+                    p.wait(timeout=15)
+                except subprocess.TimeoutExpired:
+                    os.killpg(p.pid, signal.SIGKILL)
+                    p.wait(timeout=10)
+            require(p.returncode == 0, '联合宿主异常退出')
+        finally:
+            p.stdout.close()
+
+    def request(self, stage, ctx):
+        import select
+        import time
+        deadline = time.monotonic()+240
+        p = self.proc
+        p.stdin.write((json.dumps(dict(stage=stage, site=ctx['site'], pg=ctx['pg']))+'\n').encode())
+        p.stdin.flush()
+        with (self.root/'driver.out').open('ab') as log:
+            while True:
+                if b'\n' not in self.pending:
+                    ready, _, _ = select.select([p.stdout], [], [], max(0, deadline-time.monotonic()))
+                    require(ready, '联合宿主超时')
+                    part = os.read(p.stdout.fileno(), 65536)
+                    require(part, '联合宿主中断')
+                    self.pending += part
+                    continue
+                line, self.pending = self.pending.split(b'\n', 1)
+                if line.startswith(b'RX13 '):
+                    return json.loads(line[5:])
+                log.write(line+b'\n')
+
+
+def joint_step(stage, ctx, domain, modules, cls):
+    state = ctx.get('state', {})
+    if stage == 'cleanup':
+        host = state.pop('host', None)
+        if host:
+            host.close()
+        return {}
+    pg = ctx.get('pg', {})
+    require(ctx.get('domain') == domain and ctx.get('shards') == [pg]
+            and pg.get('PGDATABASE') == domain and pg.get('PGUSER') == 'writer_'+domain and pg.get('PGHOST') == '127.0.0.1' and pg.get('PGPORT','').isdigit()
+            and set(pg) == {'PGHOST','PGPORT','PGUSER','PGPASSWORD','PGDATABASE'}, '联合恢复只允许独占单库')
+    order = [('seed','old'),('delta','old'),('replay','new'),('read','new'),('replay','return'),('read','return')]
+    pos = state.get('pos',0)
+    require(pos < len(order) and order[pos] == (stage, ctx['site']), '联合恢复站点或时序失配')
+    if stage == 'seed':
+        state['host'] = JointHost(ctx, modules, cls)
+    actual = state['host'].request(stage, ctx)
+    state['pos'] = pos+1
+    return actual
+
+
+def stream_result(stage, ctx, raw, expected):
+    """切点与续读均来自独立管理客户端，不能以组的期望位点代替实际进度。"""
+    rows = raw['offsets']
+    require(sorted(row['partition'] for row in rows) == ['0','1'], '缺分区')
+    if stage == 'read':
+        require(all(0 <= row['earliest'] <= row['start'] <= row['end'] == row['appliedNext']
+                    for row in rows), '恢复位点未追平')
+        return dict(restored=[dict(key=ctx['domain'],fields=raw['fields'])], resumed=rows, faults=raw['faults'])
+    result = {}
+    if stage in ('seed','delta'):
+        result['expected'] = [dict(key=ctx['domain'],fields=expected)]
+    if stage == 'seed':
+        require(raw['fields'] == expected, '切点与业务预期不一致')
+        result['offsets'] = rows
+    if stage in ('seed','replay'):
+        result['refs'] = dict(migration=raw['migration'], configVersion=digest(raw['config']))
+    if stage in ('delta','replay'):
+        result['watermarks'] = {k:digest([ctx['domain'],k,raw['tombstones']]) for k in ('revocation','deletion')}
+    if stage == 'delta':
+        result['commits'] = raw['commits']
+    return result
+
+
+def recovery_step(stage,ctx):
+    """13 双分区切点以后保留新事件，分别复核两次恢复的窗口和绝对过期时间。"""
+    raw = joint_step(stage,ctx,'features',['recsys-streaming','recsys-recall'],
+                     'com.recsys.streaming.reliable.Batch2WindowsHost')
+    if stage == 'cleanup':
+        return {}
+    if stage == 'seed':
+        ctx['state']['base'] = raw['base']
+    end = ctx['state']['base']+(1000 if stage == 'seed' else 2000)
+    hot = {'1':2.0} if stage == 'seed' else {'1':2.0,'2':2.0}
+    tags = {'cat':'2'} if stage == 'seed' else {'cat':'2','other':'2'}
+    result = stream_result(stage,ctx,raw,dict(end=end,hot=hot,tags=tags,expires=[end+86400000]*3))
+    if 'refs' in result:
+        result['refs']['flinkCheckpoint'] = raw['checkpoint']
+    return result

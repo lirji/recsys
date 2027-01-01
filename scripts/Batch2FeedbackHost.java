@@ -237,7 +237,111 @@ public class Batch2FeedbackHost extends VersionedSeenKafkaRedisTest {
         return result;
     }
 
+    final Map<String,Object> unacked=new TreeMap<>(Map.of("name","before_offset"));
+    final Map<String,Object> lost=new TreeMap<>(Map.of("name","redis_loss"));
+    final long[] starts=new long[2];
+
+    static Map<String,Object> point(String key,Object value){
+        return Map.of("atMs",System.currentTimeMillis(),key,value);
+    }
+
+    /** 切换数据库时不复用 JDBC 会话。仅保留专属消息、组及 Redis 实例。 */
+    Map<String,Object> recover(com.fasterxml.jackson.databind.JsonNode request) throws Exception {
+        var pg=request.path("pg");
+        f=new SeenRecoveryFixture(new DriverManagerDataSource("jdbc:postgresql://127.0.0.1:"+
+                pg.path("PGPORT").asInt()+"/seen",pg.path("PGUSER").asText(),pg.path("PGPASSWORD").asText()));
+        var stage=request.path("stage").asText();
+        var result=new TreeMap<String,Object>();
+        if(stage.equals("seed")){
+            f.migrate();
+            var topic=com.recsys.common.behavior.LegacyBehaviorAccepted.LIVE_TOPIC+".c2-"+UUID.randomUUID();
+            topics.put(LIVE,topic);
+            groups.put(LIVE,SeenRecoveryFixture.group());
+            SeenRecoveryFixture.topic(KAFKA.bootstrap(),topic,2);
+        }
+        f.repo.verifySchema();
+        long user=817013;
+        String key=RedisKeys.seenItems(user);
+        try(var live=runtime(LIVE);var client=SeenRecoveryFixture.admin(KAFKA.bootstrap())){
+            var topic=topics.get(LIVE);
+            var cluster=client.describeCluster().clusterId().get(10,TimeUnit.SECONDS);
+            var identity=client.describeTopics(List.of(topic)).allTopicNames().get(10,TimeUnit.SECONDS).get(topic).topicId().toString();
+            result.put("config",List.of(cluster,identity,topic,groups.get(LIVE),LIVE.name()));
+            result.put("migration",SeenRecoveryRepository.migrationSha256());
+            if(stage.equals("seed")){
+                System.err.printf("RX13 %d %s %s %s %s %s%n",ProcessHandle.current().pid(),OWNER,KAFKA.getContainerId(),
+                        KAFKA.bootstrap(),REDIS.getContainerId(),REDIS.getHost()+":"+REDIS.getMappedPort(6379));
+                live.initialize();
+                live.listener.start();
+                publish(LIVE,0,user,wire(LIVE,user,1,ActionType.CLICK));
+                waitOffset(LIVE,0,1);
+                live.listener.stop();
+            }else if(stage.equals("delta")){
+                byte[] value=wire(LIVE,user,2,ActionType.CLICK,"2");
+                publish(LIVE,0,user,value);
+                unacked.put("trigger",point("next",committed(LIVE,0)));
+                // 在正式投影已提交后停住，监听器尚未提交 Kafka 的下一位点。
+                assertEquals(SeenProjectionService.Outcome.ACK,live.projection.consume(LIVE.name(),0,1,
+                        Long.toString(user).getBytes(java.nio.charset.StandardCharsets.UTF_8),value));
+                var record=f.at(LIVE,0,1);
+                result.put("commits",List.of(point("commitId",record.recordId())));
+                assertEquals("APPLIED",record.status());
+                assertEquals(1,committed(LIVE,0));
+                unacked.put("observed",point("record",List.of(record.status(),record.digest(),committed(LIVE,0))));
+                lost.put("trigger",point("members",live.redis.opsForSet().members(key)));
+                assertTrue(live.redis.delete(key));
+                assertFalse(live.redis.hasKey(key));
+                lost.put("observed",point("size",live.redis.opsForSet().size(key)));
+            }else if(stage.equals("replay") && request.path("site").asText().equals("new")){
+                for(int p=0;p<2;p++)starts[p]=committed(LIVE,p);
+                assertNull(f.at(LIVE,0,1));
+                var record=f.at(LIVE,0,0);
+                var id=UUID.randomUUID();
+                lost.put("disabled",point("restore",id));
+                live.recovery.requestRecovery(id,record.recordId(),SeenRecoveryService.Mode.RESTORE,record.digest(),"owner","恢复切点投影");
+                assertEquals("SUCCEEDED",live.recovery.advance(id).status());
+                assertEquals(Set.of("1"),live.redis.opsForSet().members(key));
+                lost.put("recovered",point("members",live.redis.opsForSet().members(key)));
+                live.listener.start();
+                unacked.put("disabled",point("listener",live.listener.isRunning()));
+                waitOffset(LIVE,0,2);
+                live.listener.stop();
+                assertEquals("APPLIED",f.at(LIVE,0,1).status());
+                unacked.put("recovered",point("projection",List.of(f.at(LIVE,0,1).digest(),committed(LIVE,0))));
+            }
+            result.put("tombstones",f.jdbc.queryForList("SELECT digest FROM seen_record WHERE value_bytes IS NULL ORDER BY digest"));
+            result.put("fields",Map.of("members",new TreeSet<>(live.redis.opsForSet().members(key)),
+                    "applied",f.repo.statusCount(LIVE.name(),"APPLIED")));
+            result.put("faults",List.of(lost,unacked));
+            var offsets=new ArrayList<>();
+            for(int p=0;p<2;p++){
+                var row=new TreeMap<String,Object>(Map.of("topic",identity,"cluster",cluster,"group",groups.get(LIVE),"partition",""+p));
+                var part=new org.apache.kafka.common.TopicPartition(topic,p);
+                if(stage.equals("read")){
+                    row.put("earliest",client.listOffsets(Map.of(part,org.apache.kafka.clients.admin.OffsetSpec.earliest())).partitionResult(part).get().offset());
+                    row.put("end",client.listOffsets(Map.of(part,org.apache.kafka.clients.admin.OffsetSpec.latest())).partitionResult(part).get().offset());
+                    row.put("start",starts[p]);
+                    row.put("appliedNext",committed(LIVE,p));
+                }else row.put("next",committed(LIVE,p));
+                offsets.add(row);
+            }
+            result.put("offsets",offsets);
+            return result;
+        }
+    }
+
+    static void joint() throws Exception {
+        try(KAFKA;REDIS){
+            for(var c:List.of(KAFKA,REDIS)){c.withLabel("recsys.owner",OWNER);c.start();}
+            var host=new Batch2FeedbackHost();
+            var input=new java.io.BufferedReader(new java.io.InputStreamReader(System.in));
+            for(String line;(line=input.readLine())!=null;)
+                System.out.println("RX13 "+JSON.writeValueAsString(host.recover(JSON.readTree(line))));
+        }finally{closeClient();}
+    }
+
     public static void main(String[] args) throws Exception {
+        if(args[0].equals("recovery")){joint();return;}
         if(args.length==3){worker(args);return;}
         root=Path.of(args[0]);
         var mode=args[1];

@@ -59,3 +59,13 @@ class Windows(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class JointRecovery(unittest.TestCase):
+    def test_empty_cleanup(self):
+        self.assertEqual({},win.recovery_step('cleanup',{}))
+
+    def test_one_partition_behind(self):
+        row=dict(partition='0',earliest=0,start=2,end=4,appliedNext=4)
+        with self.assertRaises(ValueError):
+            win.stream_result('read',dict(domain='features'),dict(offsets=[row,dict(row,partition='1',appliedNext=3)]),{})

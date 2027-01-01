@@ -363,7 +363,162 @@ public class Batch2WindowsHost extends FeatureRecoveryTest {
         } finally {close();}
     }
 
+    static final String CATALOG="""
+        CREATE TABLE item(item_id BIGINT PRIMARY KEY,category TEXT);
+        COMMENT ON TABLE item IS '联合恢复独占类目';
+        COMMENT ON COLUMN item.item_id IS '物品编号';
+        COMMENT ON COLUMN item.category IS '类目';
+        INSERT INTO item VALUES(1,'cat'),(2,'other');
+        """;
+    long base;
+    String checkpoint,back;
+    final Map<String,Object> restart=new TreeMap<>(Map.of("name","flink_restart"));
+    final long[] starts=new long[2];
+
+    /** 双分区各保留一个真实点击和水位曝光。提交原号按 broker 确认顺序记录。 */
+    List<Object> append(int step) throws Exception {
+        var commits=new ArrayList<>();
+        for(int p=0;p<2;p++)for(int i=0;i<2;i++){
+            long id=step*4+p*2+i+1;
+            var bytes=event(id,step+1,base+step*1000+(i==0?300:1200),i==0?ActionType.CLICK:ActionType.IMPRESSION);
+            var ack=producer.send(new org.apache.kafka.clients.producer.ProducerRecord<>(topic,p,new byte[]{49},bytes))
+                    .get(10,TimeUnit.SECONDS);
+            assertEquals(step*2+i,ack.offset());
+            commits.add(Map.of("commitId",JSON.readTree(bytes).get("eventId").asText(),"atMs",System.currentTimeMillis()));
+        }
+        return commits;
+    }
+
+    /** 保留检查点目录内部每个文件的相对身份和字节摘要，重放后复读。 */
+    String manifest() throws Exception {
+        var folder=Path.of(java.net.URI.create(checkpoint));
+        assertTrue(Files.isRegularFile(folder.resolve("_metadata")));
+        var files=new TreeMap<String,String>();
+        try(var paths=Files.walk(folder)){
+            for(var path:paths.filter(Files::isRegularFile).toList())
+                files.put(folder.relativize(path).toString(),HexFormat.of().formatHex(
+                        java.security.MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(path))));
+        }
+        return FeatureSettings.digest(JSON.writeValueAsString(files));
+    }
+
+    List<Object> positions(FeatureSettings settings,String stage) throws Exception {
+        var result=new ArrayList<>();
+        try(var admin=AdminClient.create(Map.of("bootstrap.servers",KAFKA.bootstrap()))){
+            var ids=identity().split(":");
+            var offsets=admin.listConsumerGroupOffsets(settings.group()).partitionsToOffsetAndMetadata().get(10,TimeUnit.SECONDS);
+            for(int p=0;p<2;p++){
+                var part=new org.apache.kafka.common.TopicPartition(topic,p);
+                var row=new TreeMap<String,Object>(Map.of("cluster",ids[0],"topic",ids[1],"group",settings.group(),"partition",""+p));
+                long current=offsets.get(part).offset();
+                if(stage.equals("read")){
+                    row.put("earliest",admin.listOffsets(Map.of(part,org.apache.kafka.clients.admin.OffsetSpec.earliest())).partitionResult(part).get().offset());
+                    row.put("end",admin.listOffsets(Map.of(part,org.apache.kafka.clients.admin.OffsetSpec.latest())).partitionResult(part).get().offset());
+                    row.put("start",starts[p]);
+                    row.put("appliedNext",current);
+                }else{
+                    row.put("next",current);
+                    if(stage.equals("delta"))starts[p]=current;
+                    assertEquals(stage.equals("seed")||stage.equals("delta")?2L:4L,current);
+                }
+                result.add(row);
+            }
+        }
+        return result;
+    }
+
+    Map<String,Object> recover(com.fasterxml.jackson.databind.JsonNode request) throws Exception {
+        var stage=request.path("stage").asText();
+        var pg=request.path("pg");
+        String url="jdbc:postgresql://127.0.0.1:"+pg.path("PGPORT").asInt()+"/features";
+        var result=new TreeMap<String,Object>();
+        boolean seed=stage.equals("seed"), first=request.path("site").asText().equals("new");
+        try(var c=java.sql.DriverManager.getConnection(url,pg.path("PGUSER").asText(),pg.path("PGPASSWORD").asText());
+            var sql=c.createStatement()){
+            if(seed)sql.execute(CATALOG);
+            try(var rows=sql.executeQuery("SELECT item_id,category FROM item ORDER BY item_id")){
+                var actual=new TreeMap<Long,String>();
+                var tombstones=new ArrayList<Long>();
+                while(rows.next()){
+                    actual.put(rows.getLong(1),rows.getString(2));
+                    if(rows.wasNull())tombstones.add(rows.getLong(1));
+                }
+                assertEquals(Map.of(1L,"cat",2L,"other"),actual);
+                result.put("tombstones",tombstones);
+                result.put("migration",FeatureSettings.digest(CATALOG+actual));
+            }
+        }
+        if(seed){
+            topic=com.recsys.common.behavior.LegacyBehaviorAccepted.LIVE_TOPIC+".test-"+UUID.randomUUID();
+            namespace="feature-test:"+UUID.randomUUID();
+            projection=UUID.randomUUID().toString();
+            directory=Files.createDirectory(root.resolve("snapshots"));
+            try(var admin=AdminClient.create(Map.of("bootstrap.servers",KAFKA.bootstrap()))){
+                admin.createTopics(List.of(new org.apache.kafka.clients.admin.NewTopic(topic,2,(short)1)))
+                        .all().get(20,TimeUnit.SECONDS);
+            }
+            base=System.currentTimeMillis()/1000*1000-5000;
+            result.put("base",base);
+            append(0);
+        }
+        var settings=new FeatureSettings(KAFKA.bootstrap(),topic,"group-"+projection,projection,namespace,SOURCE,true,
+                directory.toUri().toString(),first?checkpoint:back,REDIS.getHost(),REDIS.getMappedPort(6379),url,
+                pg.path("PGUSER").asText(),pg.path("PGPASSWORD").asText(),4000,1000,100,86400000,500,100,identity(),"v2");
+        result.put("config",settings.fingerprint());
+        if(seed){
+            start(settings,true);
+            await(()->windowEnd()==base+1000,45);
+            checkpoint=completedCheckpoint(job,directory);
+        }else if(stage.equals("delta")){
+            restart.put("trigger",Map.of("atMs",System.currentTimeMillis(),"job",job.getJobID().toString(),"status",job.getJobStatus().get().name()));
+            job.cancel().get(20,TimeUnit.SECONDS);
+            job=null;
+            result.put("commits",append(1));
+            long deleted=redis.del(namespace+":hot",namespace+":user:1");
+            assertEquals(2,deleted);
+            restart.put("observed",Map.of("atMs",System.currentTimeMillis(),"missing",deleted,"positions",positions(settings,stage)));
+        }else if(stage.equals("replay")){
+            if(first)restart.put("disabled",Map.of("atMs",System.currentTimeMillis(),"checkpoint",manifest()));
+            else assertEquals(2,redis.del(namespace+":hot",namespace+":user:1"));
+            start(settings,true);
+            await(()->windowEnd()==base+2000 && redis.zcard(namespace+":hot")==2,45);
+            var next=completedCheckpoint(job,directory);
+            if(first){
+                back=next;
+                restart.put("recovered",Map.of("atMs",System.currentTimeMillis(),"job",job.getJobID().toString(),"end",windowEnd()));
+            }
+            job.cancel().get(20,TimeUnit.SECONDS);
+            job=null;
+        }
+        var hot=new TreeMap<String,Double>();
+        redis.zrangeWithScores(namespace+":hot",0,-1).forEach(t->hot.put(t.getElement(),t.getScore()));
+        result.put("offsets",positions(settings,stage));
+        result.put("faults",List.of(restart));
+        result.put("checkpoint",manifest());
+        result.put("fields",Map.of("end",windowEnd(),"hot",hot,"tags",redis.hgetAll(namespace+":user:1"),
+                "expires",List.of(redis.pexpireTime(namespace+":hot"),redis.pexpireTime(namespace+":user:1"),
+                        redis.pexpireTime(namespace+":users"))));
+        return result;
+    }
+
+    void joint() throws Exception {
+        try(KAFKA;REDIS){
+            for(var c:List.of(KAFKA,REDIS)){c.withLabel("recsys.owner",OWNER);c.start();}
+            System.err.printf("RX13 %d %s %s %s %s %s%n",ProcessHandle.current().pid(),OWNER,KAFKA.getContainerId(),
+                    KAFKA.bootstrap(),REDIS.getContainerId(),REDIS.getHost()+":"+REDIS.getMappedPort(6379));
+            redis=new redis.clients.jedis.Jedis(REDIS.getHost(),REDIS.getMappedPort(6379));
+            producer=new org.apache.kafka.clients.producer.KafkaProducer<>(Map.of("bootstrap.servers",KAFKA.bootstrap(),"acks","all"),
+                    new org.apache.kafka.common.serialization.ByteArraySerializer(),new org.apache.kafka.common.serialization.ByteArraySerializer());
+            var input=new java.io.BufferedReader(new java.io.InputStreamReader(System.in));
+            try{
+                for(String line;(line=input.readLine())!=null;)
+                    System.out.println("RX13 "+JSON.writeValueAsString(recover(JSON.readTree(line))));
+            }finally{close();}
+        }
+    }
+
     public static void main(String[] args) throws Throwable {
+        if(args[0].equals("recovery")){root=Path.of(args[1]);new Batch2WindowsHost().joint();return;}
         if (args[0].equals("reader")) {reader(args);return;}
         var host=new Batch2WindowsHost();
         if (args[0].equals("writer")) {

@@ -6,12 +6,22 @@ class Personal(unittest.TestCase):
     def test_broker_limits_match_seen(self):
         from unittest.mock import Mock, patch
         with patch.object(p.identity, 'run') as run, patch.object(p.identity, 'wait'):
-            p.broker(Mock())
+            p.broker(Mock(),'personal-rx123')
         calls=[call.args for call in run.call_args_list if '--create' in call.args]
         self.assertEqual({args[args.index('--topic')+1] for args in calls},{p.TOPIC,p.VISIBLE})
         for args in calls:
             self.assertTrue({'cleanup.policy=delete','max.message.bytes=1048576'} <=
                             {args[i+1] for i,key in enumerate(args) if key=='--config'})
+
+    def test_coordinator_requires_exact_absent_group(self):
+        from unittest.mock import patch
+        with patch.object(p.identity, 'run') as run:
+            for message in ('TimeoutException', "Error: Consumer group 'other' does not exist.",'Stable'):
+                run.return_value=message
+                self.assertFalse(p.coordinator_ready('container','personal-rx123'))
+            run.return_value="Error: Consumer group 'personal-rx123' does not exist."
+            self.assertTrue(p.coordinator_ready('container','personal-rx123'))
+            self.assertIn('--state',run.call_args.args)
 
     def test_binding_before_launch(self):
         out=[]
