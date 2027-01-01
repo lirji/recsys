@@ -1,5 +1,11 @@
 """38/40 合成全标注池离线比较。拒绝缺臂、混用快照和未标注物品。"""
 import argparse
+from contextlib import contextmanager
+import hashlib
+import os
+import secrets
+import subprocess
+import time
 from collections import Counter, defaultdict
 import json
 import re
@@ -166,6 +172,165 @@ def evaluate(queries, rows):
             result['comparisons'][after+'-'+before+'-'+label] = {
                 m: paired([(f, y[i]-x[i]) for f, x, y in subset]) for i, m in enumerate(METRICS)}
     return result
+
+
+# 场景相互独立建库。外部 14、34、08 等前置由总控按批次复核。
+SCENARIOS = {
+    '38/dictionary': dict(requires=[], fault='MID_BATCH_DISCONNECT'),
+}
+PROJECT = Path(__file__).resolve().parents[1]
+ZERO = '0'*64
+
+
+def digest(obj):
+    return hashlib.sha256(encoded(obj)).hexdigest()
+
+
+def encoded(obj):
+    return json.dumps(obj, sort_keys=True, separators=(',', ':'), ensure_ascii=False, allow_nan=False).encode()
+
+
+def word(text, kind='title', locale='zh', suggest=True):
+    return dict(locale=locale, kind=kind, text=text, reference='synthetic-lab', suggest=suggest)
+
+
+def document(item, *words):
+    return dict(itemId=item, deleted=not words, words=list(words))
+
+
+def dictionary_inputs(directory=None):
+    """先由独立输入生成预期链，复核时从固定合成源重算，拒绝从水位抄摘要。"""
+    key = dict(scope='test', generation='g1')
+    dataset = 'd'*64
+    full = [document(1, word('海上灯塔 (2021)'), word('Sea Light', 'alias', 'en')),
+            document(2, word('远方书屋')), document(3, *(word(f'别名{i}', 'alias') for i in range(32)))]
+    full.extend(document(i, word(f'样本编号{i}')) for i in range(4, 501))
+    delta = [document(1, word('新城公园')), document(2)]
+    pins = {}
+
+    def save(name, obj):
+        pin = pins[name] = digest(obj)
+        if directory:
+            (directory/(pin+'.json')).write_bytes(encoded(obj))
+        return pin
+
+    def batch(name, revision, previous, docs, generation='g1'):
+        return save(name, dict(key=dict(key, generation=generation), dataset=dataset,
+                               approval='synthetic-lab', revision=revision, previous=previous, documents=docs))
+
+    old = batch('old', 1, ZERO, full[:2], 'old')
+    first = batch('first', 1, ZERO, full)
+    last = batch('last', 2, first, [document(501, word('长尾'))])
+    save('chain', dict(schema=1, batches=[first, last]))
+    batch('overflow', 1, ZERO, full+[document(501, word('长尾'))])
+    batch('tooManyWords', 1, ZERO, [document(3, *full[2]['words'], word('第三十三'))])
+    batch('conflict', 2, first, delta)
+    batch('gap', 4, last, delta)
+    batch('wrong', 3, old, delta)
+    batch('delta', 3, last, delta)
+    return pins
+
+
+def owner(run, case):
+    return 'rxsearch-'+digest([run, case])[:20]
+
+
+def docker(*args, env=None):
+    return subprocess.run(['docker', *args], timeout=35, capture_output=True, text=True,
+                          check=True, env=env).stdout.strip()
+
+
+def remaining_case(resources, rows):
+    label = owner(resources['runId'], rows[0]['binding']['case'])
+    ids = docker('ps', '-aq', '--no-trunc', '--filter', 'label=rx.search='+label).splitlines()
+    procs = subprocess.run(['pgrep', '-f', label], timeout=5, capture_output=True, text=True)
+    check(procs.returncode in (0, 1))
+    return ids+procs.stdout.splitlines()
+
+
+@contextmanager
+def database(label, image='postgres:16-alpine'):
+    """仅允许新建随机口令、回环动态端口、内存数据卷的本批数据库。"""
+    password = secrets.token_hex(24)
+    container = docker('run', '-d', '--pull=never', '--label', 'rx.search='+label,
+                       '--tmpfs', '/var/lib/postgresql/data', '-p', '127.0.0.1::5432',
+                       '-e', 'POSTGRES_PASSWORD', image, env=dict(os.environ, POSTGRES_PASSWORD=password))
+    check(re.fullmatch('[a-f0-9]{64}', container))
+    try:
+        port = docker('port', container, '5432/tcp')
+        check(re.fullmatch(r'127\.0\.0\.1:\d+', port))
+        for _ in range(100):
+            try:
+                docker('exec', container, 'pg_isready', '-h', '127.0.0.1', '-U', 'postgres')
+                break
+            except subprocess.CalledProcessError:
+                time.sleep(.2)
+        else:
+            raise RuntimeError('隔离库未就绪')
+        yield dict(PGHOST='127.0.0.1', PGPORT=port.split(':')[1], PGUSER='postgres',
+                   PGDATABASE='postgres', PGPASSWORD=password), container
+    finally:
+        docker('rm', '-fv', container)
+
+
+def build(directory, m2, label, source='Batch2SearchHost'):
+    env = {k: v for k, v in os.environ.items() if k in ('HOME', 'TMPDIR', 'PATH', 'USER', 'LANG', 'JAVA_HOME')}
+    env['MAVEN_OPTS'] = '-XX:ActiveProcessorCount=2 -Xmx1g'
+    modules = ['recsys-rec-engine', 'recsys-offline']
+    with (directory/'build.log').open('w') as out:
+        subprocess.run(['mvn', '-o', '-B', '-Dmaven.repo.local='+str(m2), '-Dsearch.owner='+label,
+                        '-pl', ','.join(modules), '-am', 'test-compile', 'dependency:build-classpath',
+                        '-Dmdep.outputFile=target/search-deps.txt', '-DincludeScope=test'],
+                       stdout=out, stderr=subprocess.STDOUT, cwd=PROJECT, env=env, timeout=480, check=True)
+        cp = [str(directory)]
+        for module in modules:
+            target = PROJECT/module/'target'
+            cp.extend([str(target/'test-classes'), str(target/'classes'),
+                       (target/'search-deps.txt').read_text().strip()])
+        deps = os.pathsep.join(cp)
+        subprocess.run(['javac', '-J-Dsearch.owner='+label, '-proc:none', '-cp', deps, '-d', directory,
+                        PROJECT/'scripts'/(source+'.java')], stdout=out, stderr=subprocess.STDOUT,
+                       cwd=PROJECT, env=env, timeout=60, check=True)
+    return env, ['java', '-XX:ActiveProcessorCount=2', '-Xmx1g', '-Dsearch.owner='+label,
+                 '-cp', deps, 'com.recsys.recengine.personal.'+source]
+
+
+def run_case(key, root, resources, emit):
+    check(key in SCENARIOS)
+    case = key.split('/')[1]
+    label = owner(resources['runId'], case)
+    pins = dictionary_inputs(root)
+    (root/'inputs.json').write_bytes(encoded(pins))
+    env, command = build(root, resources['m2'], label)
+    with database(label) as (pg, container), (root/'host.log').open('w') as log:
+        subprocess.run([*command, case, root], env=dict(env, **pg), check=True, timeout=360,
+                       stdout=log, stderr=subprocess.STDOUT)
+        events = json.loads((root/'dictionary-diff.json').read_text())
+        for stage in ('ready', 'fault', 'observed', 'disabled', 'recovered'):
+            emit(stage, dict(target=container, **events[stage]))
+
+
+def verify_case(spec, rows):
+    """依据事务中断前后的原始水位、内容和排名复核，拒绝只提供故障标记。"""
+    try:
+        check(rows[0]['binding']['case'] == 'dictionary')
+        ready, fault, read, disabled, recovered = [r['data'] for r in rows]
+        pins = dictionary_inputs()
+        check(re.fullmatch('[0-9a-f]{64}', ready['target']) and ready['inputs'] == pins)
+        check(ready['inactive'] == 'IllegalStateException' and ready['batchSizes'] == [500, 1]
+              and ready['maxWords'] == 32 and ready['reject'] == {k: 'PublicErrorException'
+                  for k in ('overflow','tooManyWords','conflict','gap','wrong')})
+        full = dict(revision=2, digest=pins['last'], documents=501, words=533, deleted=0, cleared=0)
+        check(ready['full'] == ready['retry'] == read['after'] == full)
+        check(ready['ranks'] == read['ranks'] == [[1], [1], [], [2], []])
+        check(fault['sqlState'] == '57P01' and fault['trigger'] == 1 and disabled['trigger'] == 0)
+        check(recovered['changed'] == recovered['retry'] == dict(
+            revision=3, digest=pins['delta'], documents=501, words=531, deleted=1, cleared=3))
+        check(recovered['ranks'] == [[], [], [], [], [1]] and recovered['oldBatch'] == 'PublicErrorException'
+              and recovered['revoked'] == 'IllegalStateException' and recovered['oldDigest'] == pins['old'])
+        return 'PASS', 'DICTIONARY_REPLAY_VERIFIED'
+    except (ValueError, KeyError, TypeError, IndexError):
+        return 'FAIL', 'DICTIONARY_EVIDENCE_MISMATCH'
 
 
 if __name__ == '__main__':

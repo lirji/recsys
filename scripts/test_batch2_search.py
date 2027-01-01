@@ -1,4 +1,6 @@
 import unittest
+from copy import deepcopy
+import batch2_search as search
 from random import Random
 
 from batch2_search import ARMS, audit_splits, blind_pool, evaluate, score
@@ -75,6 +77,31 @@ class CompareTest(unittest.TestCase):
                 (dict(items=['x']), dict(items=['a','a']), dict(snapshot='old'), dict(status='error'))]:
             with self.assertRaises(ValueError):
                 evaluate(self.queries, rows)
+
+
+class DictionaryTest(unittest.TestCase):
+    def test_transaction_and_stale_read(self):
+        pins = search.dictionary_inputs()
+        full = dict(revision=2, digest=pins['last'], documents=501, words=533, deleted=0, cleared=0)
+        after = dict(revision=3, digest=pins['delta'], documents=501, words=531, deleted=1, cleared=3)
+        ranks = [[1], [1], [], [2], []]
+        evidence = [
+            dict(target='a'*64, inputs=pins, inactive='IllegalStateException', batchSizes=[500, 1],
+                 maxWords=32, reject=dict.fromkeys(['overflow','tooManyWords','gap','wrong','conflict'],
+                                                 'PublicErrorException'),
+                 full=full, retry=dict(full), ranks=ranks),
+            dict(trigger=1, sqlState='57P01'), dict(after=dict(full), ranks=ranks),
+            dict(trigger=0), dict(changed=after, retry=dict(after), ranks=[[], [], [], [], [1]],
+                                oldBatch='PublicErrorException', revoked='IllegalStateException',
+                                oldDigest=pins['old'])]
+        rows = [dict(binding=dict(case='dictionary'), data=d) for d in evidence]
+        self.assertEqual('PASS', search.verify_case({}, rows)[0])
+        for index, field, replacement in [(0,'inputs',{}), (0,'maxWords',31), (1,'sqlState','08006'),
+                                          (2,'after',after), (2,'ranks',[]), (3,'trigger',1),
+                                          (4,'retry',full), (4,'ranks',ranks), (4,'oldBatch','ACCEPTED')]:
+            broken = deepcopy(rows)
+            broken[index]['data'][field] = replacement
+            self.assertEqual('FAIL', search.verify_case({}, broken)[0])
 
 
 if __name__ == '__main__':
