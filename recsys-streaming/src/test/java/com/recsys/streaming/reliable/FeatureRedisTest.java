@@ -34,6 +34,23 @@ class FeatureRedisTest {
     static String snapshot(long end, Map<String, Double> hot, Map<String, Map<String, Long>> users) throws Exception {
         return FeatureWire.mapper().writeValueAsString(new TreeMap<>(Map.of("end", end, "hot", hot, "users", users)));
     }
+    /** 旧作业整键续期的对照组。持续更新另一成员，旧成员会超出自身寿命。 */
+    @Test void refreshingEntireLegacyKeyDoesNotExpireOldMembers() throws Exception {
+        String hot = settings.namespace() + ":oldHot";
+        String user = settings.namespace() + ":oldUser";
+        redis.zadd(hot, 1, "11");
+        redis.hset(user, "history", "1");
+        for (int i = 0; i < 4; i++) {
+            redis.zadd(hot, i + 1, "22");
+            redis.hset(user, "now", Integer.toString(i + 1));
+            redis.expire(hot, 2);
+            redis.expire(user, 2);
+            Thread.sleep(650);
+        }
+        assertEquals(1d, redis.zscore(hot, "11"));
+        assertEquals("1", redis.hget(user, "history"));
+    }
+
     @Test void replacesWholeWindowAndDeletesMissingItemsUsersAndCategories() throws Exception {
         long now = System.currentTimeMillis();
         sink.publish(snapshot(now, Map.of("1", 2d, "2", 1d), Map.of("1", Map.of("old", 2L, "keep", 1L), "2", Map.of("gone", 1L))));

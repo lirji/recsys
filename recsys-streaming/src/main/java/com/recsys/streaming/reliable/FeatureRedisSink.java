@@ -15,6 +15,7 @@ public final class FeatureRedisSink extends RichSinkFunction<String> {
     private transient String token;
     private transient String script;
     private transient boolean acquired;
+    private transient org.apache.flink.metrics.Counter applied;
 
     public FeatureRedisSink(FeatureSettings settings) { this.settings = settings; }
     @Override public void open(Configuration ignored) throws Exception {
@@ -28,7 +29,8 @@ public final class FeatureRedisSink extends RichSinkFunction<String> {
 
     @Override public void invoke(String snapshot, Context context) throws Exception {
         publish(snapshot);
-        getRuntimeContext().getMetricGroup().counter("snapshot_applied").inc();
+        if (applied == null) applied = getRuntimeContext().getMetricGroup().counter("snapshot_applied");
+        applied.inc();
     }
 
     /** 心跳重发同一内容也使用原绝对截止时间，不能把旧窗口续成新鲜特征。 */

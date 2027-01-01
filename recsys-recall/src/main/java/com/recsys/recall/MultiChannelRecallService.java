@@ -261,6 +261,7 @@ public class MultiChannelRecallService implements RecallService {
     private List<List<RecallItem>> runRecallers(List<ChannelRecaller> active, RecallContext ctx,
             com.recsys.recall.execution.RecallExecution.Request request, long deadline) {
         var tasks = new ArrayList<com.recsys.recall.execution.RecallExecution.Task<List<RecallItem>>>();
+        var window = new com.recsys.recall.channel.RealtimeWindow();
         var attempts = new ArrayList<Attempt>(active.size());
         boolean parallel = props.getParallel().isEnabled();
         try {
@@ -274,14 +275,14 @@ public class MultiChannelRecallService implements RecallService {
                 }
                 long channelDeadline = Math.min(deadline, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(props.getParallel().getTimeoutMs()));
                 if(parallel && props.getCacheBudget().isShareHot()
-                        && recaller instanceof com.recsys.recall.channel.HotRecaller hot) {
+                        && recaller instanceof com.recsys.recall.channel.HotRecaller hot && !hot.pinsWindow()) {
                     // 先并行提交其他路，再在请求线程有界等待已隔离的热门读，避免把快池槽位花在等待另一池。
                     attempt.hot=hot;
                     attempt.deadline=channelDeadline;
                     tasks.add(null);
                     continue;
                 }
-                var task = execution.submit(poolFor(recaller.channel()), request, channelDeadline, () -> boundedRecall(recaller, ctx));
+                var task = execution.submit(poolFor(recaller.channel()), request, channelDeadline, () -> boundedRecall(recaller, ctx, window));
                 tasks.add(task);
                 if (task == null) attempt.failure = ChannelOutcome.QUEUE_REJECTED;
                 else if (!parallel) attempt.items = await(task, attempt);
@@ -363,7 +364,10 @@ public class MultiChannelRecallService implements RecallService {
     }
 
     /** 保留 null 与合法空集的区别；异常由 Future 交给请求线程统一降级。 */
-    private List<RecallItem> boundedRecall(ChannelRecaller r, RecallContext ctx) {
+    private List<RecallItem> boundedRecall(ChannelRecaller r, RecallContext ctx,
+                                           com.recsys.recall.channel.RealtimeWindow window) {
+        if (r instanceof com.recsys.recall.channel.HotRecaller hot && hot.pinsWindow()) return bounded(hot.recall(ctx, window));
+        if (r instanceof com.recsys.recall.channel.TagRecaller tag && tag.pinsWindow()) return bounded(tag.recall(ctx, window));
         return bounded(r.recall(ctx));
     }
 

@@ -74,10 +74,16 @@ public final class FeatureWindows extends KeyedProcessFunction<Integer, FeatureW
             duplicate.inc(); return;
         }
         if (event.ts <= watermark) { late.inc(); return; }
-        if (!event.positive) return;
+        // 实时原号与权重无关。弱反馈也占一个有界去重槽，不能先播后用同号改写为点击。
+        if (!event.positive && !(settings.live() && "v2".equals(settings.policy()))) return;
         if (size.value() >= settings.maxEvents()) throw new IllegalStateException(FeatureSettings.CAPACITY);
         events.put(event.id, json.writeValueAsString(event)); size.update(size.value() + 1);
         long first = Math.floorDiv(event.ts, settings.slideMs()) * settings.slideMs() + settings.slideMs();
+        if (!event.positive) {
+            // 只登记退出时刻，避免每条曝光产生一串无意义的空窗。
+            ctx.timerService().registerEventTimeTimer(first + settings.windowMs() - 1);
+            return;
+        }
         // 最后一个空窗负责删除旧成员；watermark停滞时由绝对到期保证不永久残留。
         for (long end = first; end <= first + settings.windowMs(); end += settings.slideMs())
             ctx.timerService().registerEventTimeTimer(end - 1);
@@ -96,18 +102,22 @@ public final class FeatureWindows extends KeyedProcessFunction<Integer, FeatureW
         Map<String, Map<String, Long>> users = new TreeMap<>();
         Map<String, String> cats = json.readValue(categories.value(), new TypeReference<>() { });
         int count = size.value();
+        boolean publish = false;
         Map<String, String> ordered = new TreeMap<>();
         for (var entry : events.entries()) ordered.put(entry.getKey(), entry.getValue());
         for (var entry : ordered.entrySet()) {
             var event = json.readValue(entry.getValue(), FeatureWire.Event.class);
+            // 最后一条正反馈刚退出时仍须发空窗；单纯清理弱反馈不改变已发布窗口。
+            if (event.positive && event.ts < end) publish = true;
             if (event.ts < end - settings.windowMs()) { events.remove(entry.getKey()); count--; continue; }
-            if (event.ts >= end) continue;
+            if (!event.positive || event.ts >= end) continue;
             hot.merge(Long.toString(event.itemId), event.weight, Double::sum);
             String category = cats.get(Long.toString(event.itemId));
             if (category != null && !category.isBlank()) users.computeIfAbsent(Long.toString(event.userId), unused -> new TreeMap<>()).merge(category, 1L, Long::sum);
         }
         for (double score : hot.values()) if (!Double.isFinite(score)) throw new IllegalStateException(FeatureSettings.CAPACITY);
         size.update(count); finalized.update(end);
+        if (!publish) return;
         String payload = json.writeValueAsString(new TreeMap<>(Map.of("end", end, "hot", hot, "users", users)));
         if (payload.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > FeatureSettings.MAX_BYTES) throw new IllegalStateException(FeatureSettings.CAPACITY);
         latest.update(payload); out.collect(payload);

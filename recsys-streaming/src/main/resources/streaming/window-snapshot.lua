@@ -34,6 +34,6 @@ if fresh then
   redis.call('PEXPIREAT', KEYS[3], expires)
   redis.call('PEXPIREAT', KEYS[4], expires)
 end
-redis.call('HSET', KEYS[1], 'identity', ARGV[2], 'end', tostring(snapshot['end']), 'digest', ARGV[3])
+redis.call('HSET', KEYS[1], 'identity', ARGV[2], 'end', tostring(snapshot['end']), 'digest', ARGV[3], 'expires', tostring(expires))
 redis.call('PEXPIRE', KEYS[2], ARGV[6])
 return 1
