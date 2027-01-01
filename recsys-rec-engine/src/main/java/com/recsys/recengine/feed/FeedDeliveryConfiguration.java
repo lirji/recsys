@@ -25,12 +25,17 @@ public class FeedDeliveryConfiguration {
     @Bean public FeedDeliveryRepository feedDeliveryRepository(@Qualifier("sqlSessionTemplate") SqlSessionTemplate sessions,ObjectMapper json) {
         var repository=new FeedDeliveryRepository(sessions,json); repository.verifySchema(); return repository;
     }
+    /** 与旧混排完全独立，关闭开关时不创建执行池。 */
+    @Bean(destroyMethod="close")
+    public FeedCandidateCoordinator feedCandidateCoordinator(AdProperties properties) {
+        return new FeedCandidateCoordinator(properties);
+    }
     /** 两种广告模式共享编排；关闭新建仍允许恢复已经持久化的操作。 */
     @Bean public FeedDeliveryService feedDeliveryService(FeedDeliveryRepository repository,RecommendOrchestrator recommender,
             ContentGateway content,QueryUnderstandingService queries,ExperimentService experiments,AdServingGateway ads,AdProperties properties,
-            NaturalDeliveryConfiguration.Properties natural,@Value("${recsys.feed.admission-enabled:true}") boolean admission) {
+            NaturalDeliveryConfiguration.Properties natural,FeedCandidateCoordinator coordinator,@Value("${recsys.feed.admission-enabled:true}") boolean admission) {
         var tokens=new NaturalQualificationToken(Objects.requireNonNull(natural.currentKeyId(),"必须配置自然签发 keyId"),natural.keys());
         return new FeedDeliveryService(repository,recommender,content,queries,experiments,ads,properties,tokens,
-                NaturalQualification.approvedPolicy(natural.policy()),admission);
+                NaturalQualification.approvedPolicy(natural.policy()),admission,coordinator);
     }
 }

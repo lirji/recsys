@@ -22,6 +22,7 @@ class SandboxDeliveryGrpcTest {
     static final String SECRET = "sandbox-delivery-test-only-secret";
     SandboxPreparationService service;
     com.recsys.ad.billing.FeedCandidateService feedOwner;
+    SandboxDeliveryGrpcService boundary;
     Server server;
     ManagedChannel channel;
     SandboxDeliveryServiceGrpc.SandboxDeliveryServiceBlockingStub stub;
@@ -31,7 +32,7 @@ class SandboxDeliveryGrpcTest {
         feedOwner=mock(com.recsys.ad.billing.FeedCandidateService.class);
         org.springframework.beans.factory.ObjectProvider<com.recsys.ad.billing.FeedCandidateService> feedProvider=mock(org.springframework.beans.factory.ObjectProvider.class);
         when(feedProvider.getIfAvailable()).thenReturn(feedOwner);
-        var boundary=new SandboxDeliveryGrpcService(service,"recsys-rec-engine");
+        boundary=new SandboxDeliveryGrpcService(service,"recsys-rec-engine");
         org.springframework.test.util.ReflectionTestUtils.setField(boundary,"feedCandidates",feedProvider);
         server = ServerBuilder.forPort(0).addService(ServerInterceptors.intercept(boundary,
                 new InternalAuthGrpcServerInterceptor("x-internal-token", SECRET, false))).build().start();
@@ -88,5 +89,24 @@ class SandboxDeliveryGrpcTest {
         code(Status.Code.UNAVAILABLE, () -> as("recsys-rec-engine").candidates(DeliveryProtoMapper.toProto(query)));
         doReturn(List.of()).when(service).candidates(any());
         assertEquals(0, as("recsys-rec-engine").candidates(DeliveryProtoMapper.toProto(query)).getCandidatesCount());
+    }
+
+    /** 在真实回环上传输相对预算，核对纯读只执行一次，不进入准备 RPC。 */
+    @Test void candidateDeadlineComesFromParentRpc() {
+        org.springframework.test.util.ReflectionTestUtils.setField(boundary,"boundedCandidates",true);
+        var query=new Query(UUID.randomUUID(),"admin",7,new StructuredQuery("q","q",null,null,null,null),3,"feed","bucket",.1);
+        var wire=DeliveryProtoMapper.toProto(query);
+        var left=new java.util.concurrent.atomic.AtomicLong();
+        when(feedOwner.candidates(eq(query),any(com.recsys.ad.AdDeadline.class))).thenAnswer(call->{
+            com.recsys.ad.AdDeadline limit=call.getArgument(1);
+            left.set(limit.remainingNanos());
+            return List.of();
+        });
+        var rpc=as("recsys-rec-engine").withDeadlineAfter(1500,TimeUnit.MILLISECONDS);
+        assertEquals(0,rpc.feedCandidates(wire).getCandidatesCount());
+        assertTrue(left.get()>0 && left.get()<=TimeUnit.MILLISECONDS.toNanos(1500));
+        verify(feedOwner).candidates(eq(query),any(com.recsys.ad.AdDeadline.class));
+        verifyNoMoreInteractions(feedOwner);
+        verifyNoInteractions(service);
     }
 }

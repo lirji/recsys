@@ -17,8 +17,12 @@ public class FeedCandidateConfiguration {
     }
     /** 复制既有频控配置作为启动快照，在途候选不会混用一次刷新前后的字段。 */
     @Bean public FeedCandidateService feedCandidateService(SandboxPreparationService preparation,
-            FeedCandidateRepository repository, AdProperties properties) {
+            FeedCandidateRepository repository, AdProperties properties,
+            org.springframework.beans.factory.ObjectProvider<com.recsys.ad.AdCandidateReads> reads) {
         var config=properties.getFreq();
-        return new FeedCandidateService(preparation,repository,config.isEnabled(),config.getPerAd(),config.getPerAdvertiser());
+        var dedicated=reads.getIfAvailable();
+        if(properties.getFeedCandidates().isEnabled() && dedicated==null)
+            throw new IllegalStateException("有时限的纯候选需要显式配置专用读资源");
+        return new FeedCandidateService(preparation,repository,config.isEnabled(),config.getPerAd(),config.getPerAdvertiser(),dedicated);
     }
 }

@@ -18,7 +18,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.mock.mockito.MockBean;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.test.annotation.DirtiesContext;
 
@@ -37,7 +36,6 @@ import java.util.concurrent.ConcurrentHashMap;
                 "spring.cloud.nacos.config.enabled=false","spring.cloud.nacos.discovery.enabled=false",
                 "spring.cloud.nacos.config.import-check.enabled=false","spring.cloud.service-registry.auto-registration.enabled=false"})
 class RecallGatewayProbe extends RecommendIntegrationTest {
-    @MockBean com.recsys.ad.persistence.mapper.sharded.AdCatalogMapper ads;
     @Autowired ItemCatalogReader catalog;
     @Autowired RecallProperties properties;
     @LocalServerPort int port;

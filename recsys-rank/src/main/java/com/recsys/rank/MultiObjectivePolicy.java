@@ -7,6 +7,9 @@ public record MultiObjectivePolicy(List<Double> weights,double repeatPenalty,dou
     public static final List<String> HEADS=List.of("click","play","watched","completed","favorite");
     public static final String CALIBRATION="conditional-logit-v1";
 
+    public static final String CALIBRATION_V2="conditional-logit-v2";
+    static final String POLICY_SHA="0dbed364a47b5c74a39108f92b7fa22aa8a4fe400f15702db2b55de441a28377";
+
     public MultiObjectivePolicy {
         weights=List.copyOf(weights);
         if(weights.size()!=4 || weights.stream().anyMatch(value->!unit(value))

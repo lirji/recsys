@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.recsys.ad.persistence.mapper.addb.AdCandidateMapper">
+    <resultMap id="row" type="com.recsys.ad.persistence.mapper.addb.AdCandidateMapper$Row">
+        <constructor>
+            <arg column="ad_id" javaType="_long"/><arg column="item_id" javaType="_long"/>
+            <arg column="advertiser_id" javaType="_long"/><arg column="word_id" javaType="_long"/>
+            <arg column="keyword" javaType="string"/><arg column="bid" javaType="_double"/>
+            <arg column="quality" javaType="_double"/>
+        </constructor>
+    </resultMap>
+    <select id="words" resultMap="row">
+        SELECT a.ad_id,a.item_id,a.advertiser_id,w.id AS word_id,w.keyword,w.bid,coalesce(a.quality_score,0) AS quality
+        FROM ad_servable a CROSS JOIN LATERAL jsonb_to_recordset(a.bidwords_json::jsonb)
+            AS w(id bigint,keyword text,bid double precision)
+        WHERE a.servable AND w.keyword=ANY(#{terms,typeHandler=com.recsys.persistence.typehandler.TextListTypeHandler})
+        ORDER BY w.bid DESC,a.ad_id,w.id LIMIT #{limit}
+    </select>
+    <select id="details" resultMap="row">
+        SELECT ad_id,item_id,advertiser_id,0 AS word_id,NULL AS keyword,
+               coalesce(max_bid,0) AS bid,coalesce(quality_score,0) AS quality FROM ad_servable WHERE servable
+        <if test="ids != null">AND ad_id=ANY(#{ids,typeHandler=com.recsys.persistence.typehandler.LongArrayTypeHandler})</if>
+        ORDER BY coalesce(quality_score,0)*coalesce(max_bid,0) DESC,ad_id LIMIT #{limit}
+    </select>
+</mapper>

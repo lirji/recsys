@@ -63,6 +63,9 @@ public class GrpcAdServingGateway implements AdServingGateway {
     @GrpcClient("ad-serving")
     private SandboxDeliveryServiceGrpc.SandboxDeliveryServiceBlockingStub deliveryStub;
 
+    @org.springframework.beans.factory.annotation.Value("${recsys.grpc.deadline-ms:800}")
+    private long rpcCapMs = 800;
+
     /** 新契约独立于旧 Retry/fallback：不可达必须保留未知状态。 */
     @Override
     public List<Candidate> sandboxCandidates(
@@ -77,12 +80,30 @@ public class GrpcAdServingGateway implements AdServingGateway {
     /** 新方法保持公共 deadline interceptor 的边界，不把 UNIMPLEMENTED 伪装为成功候选。 */
     @Override
     public List<Candidate> sandboxFeedCandidates(Query query) {
+        return sandboxFeedCandidates(query, null);
+    }
+
+    /** 仅缩短纯候选 RPC 的等待时长，不给准备写或回查增加重试。 */
+    @Override
+    public List<Candidate> sandboxFeedCandidates(Query query, com.recsys.ad.AdDeadline deadline) {
         var input = DeliveryProtoMapper.toProto(query);
         try {
-            var reply = deliveryStub.feedCandidates(input);
+            var client = deliveryStub;
+            if (deadline != null) {
+                deadline.check();
+                long left = deadline.remainingNanos(rpcCapMs);
+                if (left <= 0) throw new java.util.concurrent.CompletionException(new java.util.concurrent.TimeoutException());
+                client = client.withDeadlineAfter(left, java.util.concurrent.TimeUnit.NANOSECONDS);
+            }
+            var reply = client.feedCandidates(input);
             return ownerReply(ErrorCode.RPC_DELIVERY_REPLY_INVALID,
                     () -> reply.getCandidatesList().stream().map(DeliveryProtoMapper::fromProto).toList());
-        } catch (StatusRuntimeException ex) { throw GrpcErrors.sanitize(ex, ErrorCode.RPC_DELIVERY_RESULT_UNKNOWN); }
+        } catch (StatusRuntimeException ex) {
+            if (deadline != null && ex.getStatus().getCode() == io.grpc.Status.Code.DEADLINE_EXCEEDED) {
+                throw new java.util.concurrent.CompletionException(new java.util.concurrent.TimeoutException());
+            }
+            throw GrpcErrors.sanitize(ex, ErrorCode.RPC_DELIVERY_RESULT_UNKNOWN);
+        }
     }
     @Override
     public Prepared prepareSandbox(

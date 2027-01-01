@@ -1,5 +1,6 @@
 package com.recsys.recengine.personal;
 
+import com.recsys.common.error.ErrorCode;
 import com.recsys.common.personal.Preferences;
 import com.recsys.content.*;
 import com.recsys.platform.web.PublicHttpException;
@@ -93,5 +94,34 @@ class SearchPipelineTest {
         assertThatThrownBy(()->p.search("海上",5,VERSION,personal,null)).isInstanceOf(PublicHttpException.class);
         var d2=pipeline((q,k)->List.of(2L),null).search("海上",5,VERSION,personal,null);
         assertThat(d2.result().scoring().served()).isEqualTo("search-v1+sem");
+    }
+
+    @Test void slowAuthorizationCannotTurnAnExpiredSearchIntoSuccess() {
+        var slow=new PersonalRanking(personal.preferences(),ids->{
+            try { Thread.sleep(120); }
+            catch(InterruptedException interrupted) { throw new AssertionError(interrupted); }
+            return Set.of(1L);
+        });
+        var p=new SearchPipeline(dictionary,pool,null,null,content,
+                new Policy(new SearchFusion.Policy(60,1,0,1,50,0),100,90,10));
+        var image=new Visual(SHA,()->List.of(1L),()->{});
+        assertThatThrownBy(()->p.search(null,5,VERSION,slow,image))
+                .isInstanceOfSatisfying(PublicHttpException.class,e->assertThat(e.errorCode()).isEqualTo(ErrorCode.SERVICE_UNAVAILABLE));
+        assertThat(metrics.get("recsys.search.attempt").tags("route","VISUAL","outcome","OK").counter().count()).isOne();
+        verifyNoInteractions(content);
+    }
+
+    @Test void changedDictionaryOrDeletedImageBlocksSigningAfterCandidateSelection() {
+        var p=pipeline(null,null);
+        var check=mock(Runnable.class);
+        var image=new Visual(SHA,()->List.of(1L),check);
+        var decision=p.search("海上",5,VERSION,personal,image);
+        p.confirm(decision);
+        verify(check,times(2)).run();
+        doThrow(new IllegalStateException("已删除")).when(check).run();
+        assertThatThrownBy(()->p.confirm(decision)).isInstanceOf(IllegalStateException.class);
+        when(dictionary.current()).thenReturn(new TitleDictionary.Head(SHA,"approval","title-grams-v1",2,"e".repeat(64),true,true));
+        assertThatThrownBy(()->p.confirm(decision)).isInstanceOf(PublicHttpException.class);
+        assertThatThrownBy(()->p.search("海上",5,VERSION,personal,null)).isInstanceOf(PublicHttpException.class);
     }
 }

@@ -1,4 +1,202 @@
 {
+  "04": {
+    "bad-bundle": {
+      "driver": "batch2_recall",
+      "fault": "RECALL_BUNDLE",
+      "requires": [
+        "04/reference"
+      ]
+    },
+    "cohort": {
+      "driver": "batch2_recall",
+      "fault": null,
+      "requires": []
+    },
+    "reference": {
+      "driver": "batch2_recall",
+      "fault": null,
+      "requires": [
+        "04/cohort"
+      ]
+    }
+  },
+  "07": {
+    "delay": {
+      "driver": "batch2_feedback",
+      "fault": null,
+      "requires": [
+        "07/fresh-page"
+      ]
+    },
+    "fresh-page": {
+      "driver": "batch2_feedback",
+      "fault": null,
+      "requires": []
+    },
+    "late-fill": {
+      "driver": "batch2_feedback",
+      "fault": "late-writer",
+      "requires": [
+        "07/fresh-page"
+      ]
+    },
+    "unknown": {
+      "driver": "batch2_feedback",
+      "fault": "source-unavailable",
+      "requires": [
+        "07/fresh-page"
+      ]
+    }
+  },
+  "08": {
+    "cold": {
+      "driver": "check_isolated_feed_load",
+      "fault": null,
+      "requires": []
+    },
+    "engine": {
+      "driver": "check_isolated_feed_load",
+      "fault": null,
+      "requires": [
+        "08/cold"
+      ]
+    },
+    "gateway": {
+      "driver": "check_isolated_feed_load",
+      "fault": null,
+      "requires": [
+        "08/engine"
+      ]
+    },
+    "mixed": {
+      "driver": "check_isolated_feed_load",
+      "fault": "slow-cold",
+      "requires": [
+        "08/gateway"
+      ]
+    },
+    "overload": {
+      "driver": "check_isolated_feed_load",
+      "fault": "saturation",
+      "requires": [
+        "08/mixed"
+      ]
+    }
+  },
+  "10": {
+    "freeze": {
+      "driver": "batch2_cvr",
+      "fault": null,
+      "requires": []
+    },
+    "lineage": {
+      "driver": "batch2_cvr",
+      "fault": null,
+      "requires": [
+        "10/freeze"
+      ]
+    },
+    "reject": {
+      "driver": "batch2_cvr",
+      "fault": "CVR_SOURCE",
+      "requires": [
+        "10/lineage"
+      ]
+    }
+  },
+  "11": {
+    "bundle": {
+      "driver": "batch2_cvr",
+      "fault": null,
+      "requires": [
+        "11/train"
+      ]
+    },
+    "hosts": {
+      "driver": "batch2_cvr",
+      "fault": null,
+      "requires": [
+        "11/bundle"
+      ]
+    },
+    "reject-online": {
+      "driver": "batch2_cvr",
+      "fault": "UNAPPROVED_MODEL",
+      "requires": [
+        "11/hosts"
+      ]
+    },
+    "train": {
+      "driver": "batch2_cvr",
+      "fault": null,
+      "requires": [
+        "10/reject"
+      ]
+    }
+  },
+  "12": {
+    "guard": {
+      "driver": "batch2_experiment",
+      "fault": "EXPERIMENT_GUARDS",
+      "requires": [
+        "12/independent"
+      ]
+    },
+    "independent": {
+      "driver": "batch2_experiment",
+      "fault": null,
+      "requires": [
+        "12/seal"
+      ]
+    },
+    "register": {
+      "driver": "batch2_experiment",
+      "fault": null,
+      "requires": []
+    },
+    "seal": {
+      "driver": "batch2_experiment",
+      "fault": null,
+      "requires": [
+        "12/register"
+      ]
+    }
+  },
+  "13": {
+    "fence": {
+      "driver": "batch2_recovery",
+      "fault": null,
+      "requires": [
+        "13/inventory"
+      ]
+    },
+    "inventory": {
+      "driver": "batch2_recovery",
+      "fault": null,
+      "requires": []
+    },
+    "recheck": {
+      "driver": "batch2_recovery",
+      "fault": null,
+      "requires": [
+        "13/resume"
+      ]
+    },
+    "restore": {
+      "driver": "batch2_recovery",
+      "fault": null,
+      "requires": [
+        "13/fence"
+      ]
+    },
+    "resume": {
+      "driver": "batch2_recovery",
+      "fault": "writer-fence",
+      "requires": [
+        "13/restore"
+      ]
+    }
+  },
   "14": {
     "revoke": {
       "driver": "batch2_identity",
@@ -11,6 +209,304 @@
       "driver": "batch2_identity",
       "fault": null,
       "requires": []
+    }
+  },
+  "15": {
+    "read-path": {
+      "driver": "batch2_personal",
+      "fault": "pause-seen",
+      "requires": [
+        "15/visible-click"
+      ]
+    },
+    "recover-receipt": {
+      "driver": "batch2_personal",
+      "fault": "receipt-loss",
+      "requires": [
+        "15/visible-click"
+      ]
+    },
+    "restart": {
+      "driver": "batch2_personal",
+      "fault": "process-exit",
+      "requires": [
+        "15/visible-click"
+      ]
+    },
+    "visible-click": {
+      "driver": "batch2_personal",
+      "fault": null,
+      "requires": []
+    }
+  },
+  "17": {
+    "fanout": {
+      "driver": "batch2_catalog",
+      "fault": "SHARD_OFFLINE",
+      "requires": [
+        "17/owner"
+      ]
+    },
+    "owner": {
+      "driver": "batch2_catalog",
+      "fault": null,
+      "requires": [
+        "17/topology"
+      ]
+    },
+    "topology": {
+      "driver": "batch2_catalog",
+      "fault": null,
+      "requires": []
+    }
+  },
+  "18": {
+    "final-slot": {
+      "driver": "batch2_trade",
+      "fault": null,
+      "requires": [
+        "18/owner"
+      ]
+    },
+    "migration": {
+      "driver": "batch2_trade",
+      "fault": null,
+      "requires": [
+        "18/settle"
+      ]
+    },
+    "owner": {
+      "driver": "batch2_trade",
+      "fault": null,
+      "requires": []
+    },
+    "settle": {
+      "driver": "batch2_trade",
+      "fault": "ISSUE_ACK_LOST",
+      "requires": [
+        "18/final-slot"
+      ]
+    }
+  },
+  "19": {
+    "collect": {
+      "driver": "batch2_observation",
+      "fault": null,
+      "requires": []
+    },
+    "compare": {
+      "driver": "batch2_observation",
+      "fault": null,
+      "requires": [
+        "19/collect"
+      ]
+    },
+    "incident": {
+      "driver": "batch2_observation",
+      "fault": "membership",
+      "requires": [
+        "19/compare"
+      ]
+    }
+  },
+  "20": {
+    "bootstrap": {
+      "driver": "batch2_versions",
+      "fault": null,
+      "requires": []
+    },
+    "overlap": {
+      "driver": "batch2_versions",
+      "fault": null,
+      "requires": [
+        "20/bootstrap"
+      ]
+    },
+    "publish": {
+      "driver": "batch2_versions",
+      "fault": null,
+      "requires": [
+        "20/overlap"
+      ]
+    },
+    "rollback": {
+      "driver": "batch2_versions",
+      "fault": null,
+      "requires": [
+        "20/publish"
+      ]
+    }
+  },
+  "22": {
+    "oracle": {
+      "driver": "batch2_windows",
+      "fault": null,
+      "requires": []
+    },
+    "restore": {
+      "driver": "batch2_windows",
+      "fault": "checkpoint",
+      "requires": [
+        "22/window"
+      ]
+    },
+    "switch": {
+      "driver": "batch2_windows",
+      "fault": null,
+      "requires": [
+        "22/window"
+      ]
+    },
+    "window": {
+      "driver": "batch2_windows",
+      "fault": null,
+      "requires": []
+    }
+  },
+  "23": {
+    "assign": {
+      "driver": "batch2_uplift",
+      "fault": null,
+      "requires": [
+        "23/scoring"
+      ]
+    },
+    "estimate": {
+      "driver": "batch2_uplift",
+      "fault": null,
+      "requires": [
+        "23/observe"
+      ]
+    },
+    "observe": {
+      "driver": "batch2_uplift",
+      "fault": null,
+      "requires": [
+        "23/assign"
+      ]
+    },
+    "scoring": {
+      "driver": "batch2_uplift",
+      "fault": null,
+      "requires": []
+    }
+  },
+  "35": {
+    "close": {
+      "driver": "batch2_personal",
+      "fault": "revoke",
+      "requires": []
+    },
+    "device": {
+      "driver": "batch2_personal",
+      "fault": null,
+      "requires": []
+    },
+    "gain": {
+      "driver": "batch2_personal",
+      "fault": null,
+      "requires": []
+    }
+  },
+  "38": {
+    "dictionary": {
+      "driver": "batch2_search",
+      "fault": "MID_BATCH_DISCONNECT",
+      "requires": []
+    },
+    "holdout": {
+      "driver": "batch2_search",
+      "fault": null,
+      "requires": [
+        "38/dictionary"
+      ]
+    }
+  },
+  "39": {
+    "ime": {
+      "driver": "batch2_search",
+      "fault": null,
+      "requires": [
+        "39/suggest"
+      ]
+    },
+    "race": {
+      "driver": "batch2_search",
+      "fault": "REDIS_DISCONNECTED",
+      "requires": [
+        "39/suggest"
+      ]
+    },
+    "suggest": {
+      "driver": "batch2_search",
+      "fault": null,
+      "requires": []
+    }
+  },
+  "40": {
+    "ablation": {
+      "driver": "batch2_search",
+      "fault": null,
+      "requires": []
+    },
+    "budget": {
+      "driver": "batch2_search",
+      "fault": "SEMANTIC_TIMEOUT",
+      "requires": []
+    },
+    "compare": {
+      "driver": "batch2_search",
+      "fault": null,
+      "requires": [
+        "40/ablation"
+      ]
+    }
+  },
+  "41": {
+    "cross-node": {
+      "driver": "batch2_images",
+      "fault": null,
+      "requires": []
+    },
+    "delete": {
+      "driver": "batch2_images",
+      "fault": "IMAGE_NODE_DISCONNECTED",
+      "requires": [
+        "41/cross-node"
+      ]
+    },
+    "limits": {
+      "driver": "batch2_images",
+      "fault": null,
+      "requires": []
+    }
+  },
+  "45": {
+    "approve": {
+      "driver": "batch2_finance",
+      "fault": null,
+      "requires": []
+    },
+    "asymmetric": {
+      "driver": "batch2_finance",
+      "fault": "RESTORE_SKEW",
+      "requires": [
+        "45/daily"
+      ]
+    },
+    "daily": {
+      "driver": "batch2_finance",
+      "fault": "REPORT_MISSING",
+      "requires": [
+        "45/dispatch"
+      ]
+    },
+    "dispatch": {
+      "driver": "batch2_finance",
+      "fault": "ACK_LOST",
+      "requires": [
+        "45/approve"
+      ]
     }
   }
 }
