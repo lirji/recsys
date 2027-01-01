@@ -1,0 +1,116 @@
+"""07 独立核对两种来源的原号、缓存命中、首个新交付及投影延迟。"""
+from pathlib import Path
+import json
+from batch2_windows import label, compile_host, execute, require, remaining_case
+
+SCENARIOS = {
+    '07/fresh-page': dict(requires=[], fault=None),
+    '07/late-fill': dict(requires=['07/fresh-page'], fault='late-writer'),
+    '07/unknown': dict(requires=['07/fresh-page'], fault='source-unavailable'),
+    '07/delay': dict(requires=['07/fresh-page'], fault=None),
+}
+
+
+def latency(records):
+    report = dict(total=len(records), timeout=0, visibleAtAck=0, lowerNs=[], acceptedNs=[], projectionNs=[],
+                  nextPageNs=[], totalNs=[])
+    for row in records:
+        start, accept, readable, page = row['t']
+        require(0 <= start <= accept, '受理时钟错序')
+        report['acceptedNs'].append(accept-start)
+        if page is None:
+            require(row['deadline']>=accept, '截止早于受理')
+            report['timeout']+=1
+            report['lowerNs'].append(row['deadline']-start)
+            continue
+        require(readable is not None and start<=readable<=page and page>=accept,'可读或翻页时钟无效')
+        report['visibleAtAck']+=int(readable<=accept)
+        report['projectionNs'].append(max(0,readable-accept))
+        report['nextPageNs'].append(page-max(readable,accept))
+        report['totalNs'].append(page-start)
+    return report
+
+
+def validate(mode, evidence):
+    if mode=='late-fill':
+        ids=evidence['A']+evidence['B']
+        require(len(evidence['A'])==len(evidence['B'])==132 and len(set(ids))==264
+                and all(ids) and evidence['next']==5 and evidence['ACalls']<=3 and evidence['BCalls']<=3,
+                '迟写污染、重复交付或回源超额')
+        rows=evidence['attempts']
+        require([r['record_offset'] for r in rows]==list(range(5))
+                and all(r['partition_id']==0 for r in rows)
+                and [r['status'] for r in rows]==['APPLIED']*3+['NO_EFFECT','APPLIED'],'反馈重放不符')
+        return dict(exposures=len(ids),applied=4)
+    require(set(evidence)=={'db','replica'},'缺少来源')
+    issued=set()
+    result={}
+    for source,rows in evidence.items():
+        require(len(rows)==(101 if mode=='delay' else 2),'样本不全')
+        offsets=[0,0]
+        for n,r in enumerate(rows):
+            first,second,later,again=(r[k] for k in ('first','second','later','again'))
+            for index,page in enumerate((first,second,later,again)):
+                require(page['status']==200 and page['user']==810000+n
+                        and page['items']==([1,2,3] if index<2 else [2,3,4]),'首个新交付不符')
+                ids=set(page['exposures'])
+                require(len(ids)==3 and all(ids) and not ids.intersection(issued),'曝光复用')
+                issued.update(ids)
+            require(first['pid']==second['pid']!=again['pid'] and later['pid']==(first if n%2==0 else again)['pid']
+                    and second['hits']==first['hits']+1 and second['calls']==first['calls']
+                    and first['generation']==second['generation']==later['generation']-1==again['generation']-1,
+                    '进程、代次或缓存不符')
+            require(r['accepted']=='INSERTED' and r['duplicate']=='DUPLICATE' and r['t'][1]<=r['publish']<=r['t'][2],
+                    '提交或原号重放失败')
+            if source=='replica':
+                p=r['projection']
+                part=p['partition_id']
+                require(part in (0,1) and p['record_offset']==offsets[part]==r['next']-1
+                        and p['sha']==r['outbox']['wire_payload_sha256'] and p['status']=='APPLIED'
+                        and r['outbox']['status']=='PUBLISHED','发件与位点不一致')
+                offsets[part]+=1
+            if mode=='unknown':
+                require([p['status'] for p in r['bad']]==[503,503] and [p['items'] for p in r['recovered']]==[[2,3,4]]*2,
+                        '未知当空集或恢复缺失')
+        result[source]=dict(cold=latency(rows[:1]),warm=latency(rows[1:]),next=offsets,
+                            same=(len(rows)-1)//2,cross=len(rows)//2)
+    return result
+
+
+def run_case(key,root,resources,emit):
+    spec=SCENARIOS[key]
+    mode=key.split('/')[1]
+    target=label(resources['runId'],key)
+    emit('ready',dict(mode=mode,target=target))
+    env,java=compile_host(root,resources,['recsys-rec-engine','recsys-behavior'],'Batch2FeedbackHost',target)
+    evidence={}
+    for source in (['race'] if mode=='late-fill' else ['db','replica']):
+        folder=root/source
+        folder.mkdir()
+        execute([*java,'-Dapi.version=1.40','com.recsys.recengine.filter.seen.Batch2FeedbackHost',
+                 str(folder),mode if source=='race' else mode+':'+source], folder/'host.log',600,env)
+        evidence.update(json.loads((folder/'observed.json').read_bytes()))
+    summary=validate(mode,evidence)
+    if spec['fault']:
+        trigger=evidence['attempts'] if mode=='late-fill' else [r['bad'] for rows in evidence.values() for r in rows]
+        emit('fault',dict(target=target,fault=spec['fault'],effective=bool(trigger),trigger=trigger))
+    emit('observed',dict(target=target,evidence=evidence,summary=summary))
+    if spec['fault']:
+        emit('disabled',dict(target=target,effective=False))
+        recovery=evidence['next'] if mode=='late-fill' else [r['recovered'] for rows in evidence.values() for r in rows]
+        emit('recovered',dict(target=target,healthy=bool(recovery),observations=recovery))
+    (root/('feedback-latency.json' if mode=='delay' else 'pages.json')).write_text(json.dumps(summary))
+
+
+def verify_case(spec,rows):
+    start=rows[0]['data']
+    mode=start['mode']
+    binding=rows[0]['binding']
+    require(mode==binding['case'] and start['target']==label(binding['runId'],'07/'+mode), '批次不符')
+    data=rows[2 if spec['fault'] else 1]['data']
+    evidence=data['evidence']
+    require(data['summary']==validate(mode,evidence),'复算不符')
+    if spec['fault']:
+        require(rows[-1]['data']['observations']==(evidence['next'] if mode=='late-fill' else
+                [r['recovered'] for k in ('db','replica') for r in evidence[k]]),'恢复证据不符')
+    return ('MEASURED','NO_Q2_THRESHOLD') if mode=='delay' else ('PASS','FEEDBACK_VERIFIED')

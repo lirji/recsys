@@ -1,0 +1,264 @@
+package com.recsys.recengine.filter.seen;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.recsys.behavior.events.*;
+import com.recsys.common.constant.*;
+import com.recsys.common.dto.*;
+import com.recsys.common.query.QueryUnderstandingService;
+import com.recsys.common.rank.RankedItem;
+import com.recsys.common.recall.*;
+import com.recsys.persistence.spring.SpringSqlSessions;
+import com.recsys.platform.web.PublicHttpException;
+import com.recsys.rank.*;
+import com.recsys.recengine.*;
+import com.recsys.recengine.coldstart.ColdStartDetector;
+import com.recsys.recengine.content.ContentGateway;
+import com.recsys.recengine.experiment.*;
+import com.recsys.recengine.filter.*;
+import com.recsys.recengine.persistence.mapper.primary.EngineBehaviorMapper;
+import com.recsys.recengine.rerank.*;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import org.apache.kafka.clients.producer.KafkaProducer;
+import org.apache.kafka.common.serialization.StringSerializer;
+import org.mybatis.spring.SqlSessionTemplate;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.*;
+import org.testcontainers.containers.*;
+import java.nio.file.*;
+import java.util.*;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.LongStream;
+import static org.mockito.Mockito.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static com.recsys.recengine.filter.seen.SeenRecoveryFixture.await;
+
+/** 07 隔离数据库、真实 relay 与两个独立引擎 JVM。固定召回与排序，反馈与缓存走正式组件。 */
+public class Batch2FeedbackHost extends VersionedSeenKafkaRedisTest {
+    static final ObjectMapper JSON=new ObjectMapper();
+    static final String OWNER=System.getProperty("recsys.owner");
+    static Path root;
+    static final SeenStream LIVE=SeenStream.LIVE;
+    static final String INIT="CREATE TABLE user_behavior(id BIGSERIAL PRIMARY KEY,user_id BIGINT,item_id BIGINT,action TEXT,"
+            +"value DOUBLE PRECISION,scene TEXT,bucket TEXT,ts TIMESTAMP DEFAULT now(),position INT,exposure_id TEXT);"
+            +"CREATE UNIQUE INDEX uq_behavior_click_exposure ON user_behavior(exposure_id) WHERE action='CLICK' AND exposure_id IS NOT NULL;"
+            +"COMMENT ON TABLE user_behavior IS '反馈原号对照行为';";
+
+    /** 独占服务复用同一个 JDBC 来源配置，口令仅由子进程环境继承。 */
+    static DriverManagerDataSource dataSource() {
+        return new DriverManagerDataSource(System.getenv("RX_URL"),System.getenv("RX_USER"),System.getenv("RX_PASSWORD"));
+    }
+
+    static void worker(String[] args) throws Exception {
+        var factory=SeenRecoveryFixture.redisFactory(args[1],Integer.parseInt(args[2]));
+        try {
+            var redis=new StringRedisTemplate(factory);
+            SeenItemsSource source;
+            if(args[0].equals("db")) {
+                var sessions=new SqlSessionTemplate(SpringSqlSessions.create(dataSource(),
+                        "classpath*:mapper/recengine/primary/EngineBehaviorMapper.xml"));
+                source=new DbSeenItemsSource(sessions.getMapper(EngineBehaviorMapper.class));
+            } else source=new ReplicaSeenItemsSource(redis);
+            var props=new RecEngineProperties();
+            props.getCache().setFeedbackGenerations(true);
+            props.getCache().setStrictFreshness(true);
+            props.getCache().setCoalesceWaitMs(2000);
+            props.getCache().setActiveTtlSeconds(3);
+            props.getCache().setRecTtlSeconds(3);
+            var meters=new SimpleMeterRegistry();
+            var calls=new AtomicInteger();
+            var hits=new AtomicInteger();
+            var cache=new RecCache(redis,JSON,props,meters) {
+                @Override public CacheEntry get(Scope key) {
+                    var result=super.get(key);
+                    if(result!=null)hits.incrementAndGet();
+                    return result;
+                }
+            };
+            var recall=mock(RecallService.class);
+            when(recall.recall(any())).thenAnswer(call->{
+                calls.incrementAndGet();
+                return LongStream.rangeClosed(1,4).mapToObj(i->new RecallItem(i,1,RecallChannel.HOT)).toList();
+            });
+            var pre=mock(PreRankService.class);
+            when(pre.preRank(anyLong(),anyList(),anyMap(),eq("feed"))).thenAnswer(c->c.getArgument(1));
+            var rank=mock(RankRouter.class);
+            when(rank.rank(anyLong(),anyList(),eq("feed"),nullable(String.class))).thenAnswer(c->
+                    c.<List<Long>>getArgument(1).stream().map(i->new RankedItem(i,.5,Map.of())).toList());
+            var rerank=mock(RerankRouter.class);
+            when(rerank.rerank(anyString(),anyList(),any())).thenAnswer(c->c.<List<RerankCandidate>>getArgument(1)
+                    .stream().map(RerankCandidate::itemId).sorted().limit(3).map(i->new RecommendItem(i,.5,List.of("HOT"),"test")).toList());
+            var experiments=mock(ExperimentService.class);
+            when(experiments.assign(anyLong(),eq("feed"))).thenAnswer(c->new ExperimentDecision());
+            var engine=new RecommendOrchestrator(recall,rank,pre,mock(ShadowRankRunner.class),mock(ContentGateway.class),
+                    cache,props,experiments,rerank,mock(ExposureLogger.class),mock(ColdStartDetector.class),new SeenItemsFilter(source),
+                    mock(QueryUnderstandingService.class),mock(PersonalizationScorer.class),mock(RecScoreCalibrator.class),
+                    mock(FtrlScorer.class),mock(BanditScorer.class),mock(DynamicTuningService.class),mock(TraceIds.class),meters);
+            var select=Arrays.stream(RecommendOrchestrator.class.getDeclaredMethods())
+                    .filter(m->m.getName().equals("selectInputs")).findFirst().orElseThrow();
+            select.setAccessible(true);
+            select.invoke(engine,"","legacy",OWNER,"test",Optional.empty(),Optional.empty(),null);
+            var input=new java.io.BufferedReader(new java.io.InputStreamReader(System.in,java.nio.charset.StandardCharsets.UTF_8));
+            for(String line;(line=input.readLine())!=null;) {
+                long id=Long.parseLong(line);
+                var row=new TreeMap<String,Object>();
+                row.put("pid",ProcessHandle.current().pid());
+                row.put("user",id);
+                row.put("generation",source.generation(id).map(SeenGeneration::generation).orElse(-1L));
+                try {
+                    var page=engine.recommend(new RecommendRequest(id,3,"feed"));
+                    row.put("items",page.items().stream().map(RecommendItem::itemId).toList());
+                    row.put("exposures",page.items().stream().map(RecommendItem::exposureId).toList());
+                    row.put("status",200);
+                } catch(PublicHttpException rejected) {row.put("status",rejected.getStatusCode().value());}
+                row.put("calls",calls.get());
+                row.put("hits",hits.get());
+                System.out.println("RX07 "+JSON.writeValueAsString(row));
+            }
+        } finally {factory.destroy();}
+    }
+
+    static final class Engine implements AutoCloseable {
+        final Process child;
+        Engine(String name, String source) throws Exception {
+            var builder=new ProcessBuilder("java","-Xmx384m","-XX:ActiveProcessorCount=2","-Drecsys.owner="+OWNER,
+                    "-cp", System.getProperty("java.class.path"),Batch2FeedbackHost.class.getName(),
+                    source,REDIS.getHost(),""+REDIS.getMappedPort(6379));
+            builder.environment().clear();
+            if(source.equals("db"))builder.environment().putAll(Map.of("RX_URL",PG.getJdbcUrl()+(PG.getJdbcUrl().contains("?")?"&":"?")+"socketTimeout=1&connectTimeout=1","RX_USER",PG.getUsername(),
+                    "RX_PASSWORD", PG.getPassword()));
+            child=builder.redirectError(root.resolve(source+name+".log").toFile()).start();
+        }
+        com.fasterxml.jackson.databind.JsonNode read(long user) throws Exception {
+            child.outputWriter().write(user+"\n");
+            child.outputWriter().flush();
+            String line;
+            do {line=Objects.requireNonNull(child.inputReader().readLine());}while(!line.startsWith("RX07 "));
+            return JSON.readTree(line.substring(5));
+        }
+        public void close() throws Exception {
+            child.getOutputStream().close();
+            if(!child.waitFor(5,TimeUnit.SECONDS))child.destroyForcibly().waitFor();
+        }
+    }
+
+    static BehaviorEventRepository prepare(DriverManagerDataSource ds) throws Exception {
+        var jdbc=new JdbcTemplate(ds);
+        jdbc.execute(INIT);
+        for(var name:List.of("id","user_id","item_id","action","value","scene","bucket","ts","position","exposure_id"))
+            jdbc.execute("COMMENT ON COLUMN user_behavior."+name+" IS '合成行为字段 "+name+"'");
+        try(var c=ds.getConnection();var sql=c.createStatement()) {
+            sql.execute("SET recsys.migration_sha256='"+BehaviorEventRepository.migrationSha256()+"'");
+            sql.execute(Files.readString(Path.of("recsys-behavior/src/main/resources",BehaviorEventRepository.MIGRATION)));
+            sql.execute(Files.readString(Path.of("recsys-behavior/src/main/resources/db/feedback/V001__seen_generation.sql")));
+        }
+        var sessions=new SqlSessionTemplate(SpringSqlSessions.create(ds,"classpath*:mapper/behavior/primary/**/*.xml"));
+        var repo=new BehaviorEventRepository(sessions,new DataSourceTransactionManager(ds));
+        repo.verifySchema();
+        return repo;
+    }
+
+    /** 每源独占进程与库。投影流只从实际发件读取；单调时钟覆盖受理、可读和下一页。 */
+    List<Object> measure(String source,String mode) throws Exception {
+        boolean replica=source.equals("replica");
+        var ds=new DriverManagerDataSource(PG.getJdbcUrl(),PG.getUsername(),PG.getPassword());
+        var repo=prepare(ds);
+        var jdbc=new JdbcTemplate(ds);
+        var result=new ArrayList<>();
+        setup();
+        var dest=BehaviorEventRepository.Destination.LIVE;
+        try(var live=runtime(LIVE);
+            var publisher=new BehaviorKafkaPublisher(new KafkaProducer<>(Map.of("bootstrap.servers",KAFKA.bootstrap(),
+                    "key.serializer",StringSerializer.class,"value.serializer",StringSerializer.class,"acks","all")),
+                    dest,topics.get(LIVE));
+            var a=new Engine("a",source);var b=new Engine("b",source)) {
+            var relay=new BehaviorEventRelay(repo,publisher,new BehaviorEventCodec(),new SimpleMeterRegistry(),dest);
+            if(replica) {
+                live.projection.enableGenerations(true);
+                live.initialize();
+                live.listener.start();
+            }
+            int rounds=mode.equals("delay") ? 101 : 2;
+            for(int n=0;n<rounds;n++) {
+                long user=810000+n;
+                if(replica)SeenRedis.add(live.redis,user,21L);
+                var record=new TreeMap<String,Object>();
+                var first=a.read(user);
+                var second=a.read(user);
+                record.put("first",first);
+                record.put("second",second);
+                var page=n%2==0 ? a:b;
+                String ref=first.get("exposures").get(0).asText();
+                var event=new BehaviorEvent(user,1L,ActionType.CLICK,1,"feed",null,System.currentTimeMillis(),ref);
+                long t0=System.nanoTime();
+                record.put("accepted",repo.accept(event).toString());
+                long t1=System.nanoTime();
+                if(replica)assertTrue(relay.relayOne());
+                long publish=System.nanoTime();
+                if(replica)await(()->live.redis.opsForSet().isMember("seen:"+user,"1"),10);
+                else assertEquals(1,jdbc.queryForObject("SELECT count(*) FROM feedback_v1.member WHERE user_id=? AND item_id=1",
+                        Integer.class,user));
+                long t2=System.nanoTime();
+                record.put("later",page.read(user));
+                record.put("t",List.of(t0,t1,t2,System.nanoTime()));
+                record.put("publish",publish);
+                var outbox=jdbc.queryForMap("SELECT event_id,status,wire_payload_sha256 FROM behavior_event_outbox o "
+                        +"JOIN user_behavior u ON u.id=o.behavior_id WHERE u.exposure_id=?",ref);
+                record.put("outbox",outbox);
+                if(replica) {
+                    var observed=f.jdbc.queryForMap("SELECT partition_id,record_offset,encode(sha256(value_bytes),'hex') AS sha,"
+                            +"status FROM seen_record WHERE convert_from(value_bytes,'UTF8')::json->>'eventId'=?",outbox.get("event_id"));
+                    record.put("projection",observed);
+                    int part=((Number)observed.get("partition_id")).intValue();
+                    long next=((Number)observed.get("record_offset")).longValue()+1;
+                    waitOffset(LIVE,part,next);
+                    record.put("next",committed(LIVE,part));
+                }
+                record.put("duplicate",repo.accept(event).toString());
+                record.put("again",b.read(user));
+                if(mode.equals("unknown")) {
+                    if(replica) {
+                        String key=RedisKeys.seenGeneration(user);
+                        String count=(String)live.redis.opsForHash().get(key,"members");
+                        live.redis.opsForHash().put(key,"members","999");
+                        record.put("bad",List.of(a.read(user),b.read(user)));
+                        live.redis.opsForHash().put(key,"members",count);
+                    } else {
+                        PG.getDockerClient().pauseContainerCmd(PG.getContainerId()).exec();
+                        try {record.put("bad",List.of(a.read(user),b.read(user)));}
+                        finally {PG.getDockerClient().unpauseContainerCmd(PG.getContainerId()).exec();}
+                    }
+                    record.put("recovered",List.of(a.read(user),b.read(user)));
+                }
+                result.add(record);
+            }
+        }
+        return result;
+    }
+
+    public static void main(String[] args) throws Exception {
+        if(args.length==3){worker(args);return;}
+        root=Path.of(args[0]);
+        var mode=args[1];
+        System.setProperty("surefire.test.class.path",System.getProperty("java.class.path"));
+        try(KAFKA;PG;REDIS) {
+            for(var c:List.of(PG,KAFKA,REDIS)) {c.withLabel("recsys.owner",OWNER);c.start();}
+            var host=new Batch2FeedbackHost();
+            var report=new TreeMap<String,Object>();
+            try {
+                if(mode.equals("late-fill")) {
+                    host.setup();
+                    host.liveProjectionInvalidatesBothEngines(root);
+                    for(String name:List.of("A","B")) {
+                        report.put(name,Files.readAllLines(root.resolve(name+".ids")));
+                        report.put(name+"Calls",Integer.parseInt(Files.readString(root.resolve(name+".calls"))));
+                    }
+                    report.put("attempts",host.f.jdbc.queryForList("SELECT partition_id,record_offset,status,digest FROM seen_record ORDER BY record_offset"));
+                    report.put("next",host.committed(LIVE,0));
+                } else report.put(args[1].split(":")[1],host.measure(args[1].split(":")[1],args[1].split(":")[0]));
+                JSON.writeValue(root.resolve("observed.json").toFile(),report);
+            } finally {closeClient();}
+        }
+    }
+}
