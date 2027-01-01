@@ -1,0 +1,44 @@
+import unittest
+import batch2_trade as trade
+
+
+class TradeTests(unittest.TestCase):
+    def test_missing(self):
+        for spec in trade.SCENARIOS.values():
+            self.assertEqual('FAIL',trade.verify_case(spec,[])[0])
+
+    def test_no_authorized_opening(self):
+        self.assertEqual('NO_OWNER',trade.classify(None,'CPC',1,None))
+        self.assertEqual('UNKNOWN',trade.classify(1,'CPC',1,None))
+        self.assertEqual('DUPLICATE',trade.classify(1,'CPC',2,'CHARGED'))
+        self.assertEqual('UNSUPPORTED',trade.classify(1,'GD',1,'CHARGED'))
+        self.assertEqual('MAPPED',trade.classify(1,'CPA',1,'CHARGED'))
+
+    def test_feed_origin_and_expiration(self):
+        import hashlib
+        import json
+        import os
+        from pathlib import Path
+        import tempfile
+        from unittest.mock import patch
+        import uuid
+        run=str(uuid.uuid4())
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ,BATCH2_FEED_RUN='../'+run):
+            root=Path(root).resolve()
+            with self.assertRaises(ValueError):
+                trade.feed_input(root)
+            folder=root/'isolated'/run
+            folder.mkdir(parents=True)
+            os.environ['BATCH2_FEED_RUN']=run
+            (folder/'flow-joins.json').write_bytes(b'[]')
+            record=dict(runId=run,flowSha256=hashlib.sha256(b'[]').hexdigest(),issuedMs=0,expiresMs=1,
+                        contextRef=str(uuid.uuid4()),subject='guest',source='test',deliveryId='d',
+                        size=2,orderedItemIds=[1,2])
+            (folder/'feed.json').write_text(json.dumps(record))
+            with self.assertRaises(ValueError):
+                trade.feed_input(root)
+
+    def test_damaged_shadow(self):
+        ready=dict(ads=[[i,1,'CPA'] for i in range(768)],facts=[[i,1,'2027-01-01','1'] for i in range(5760)])
+        with self.assertRaises(ValueError):
+            trade.migration(ready,dict(output='0'*64,counts={'UNKNOWN':5760}))

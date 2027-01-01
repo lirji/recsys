@@ -113,7 +113,10 @@ def recovery_host(stage, ctx, module, name):
         target=PROJECT/module/'target'
         cp=os.pathsep.join([str(folder),str(target/'test-classes'),str(target/'classes'),
                             (target/'ad-deps.txt').read_text().strip()])
-        subprocess.run(['javac','-proc:none','-cp',cp,'-d',str(folder),str(PROJECT/'scripts'/(name.split('.')[-1]+'.java'))],
+        sources=[PROJECT/'scripts'/(name.split('.')[-1]+'.java')]
+        if ctx['domain']=='billing':
+            sources.append(PROJECT/'scripts'/'Batch2FinanceHost.java')
+        subprocess.run(['javac','-proc:none','-cp',cp,'-d',str(folder),*map(str,sources)],
                        env=env,stdout=stream,stderr=subprocess.STDOUT,timeout=60,check=True)
         proc=subprocess.Popen(['java','-Xmx512m','-cp',cp,name,tag],env=env,cwd=PROJECT/module,
                               start_new_session=True,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
