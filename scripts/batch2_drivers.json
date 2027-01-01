@@ -1,6 +1,16 @@
 {
   "14": {
-    "two-org": {"driver":"identity-v1", "requires":[], "fault":null},
-    "revoke": {"driver":"identity-v1", "requires":["14/two-org"], "fault":"revoke"}
+    "revoke": {
+      "driver": "batch2_identity",
+      "fault": "revoke",
+      "requires": [
+        "14/two-org"
+      ]
+    },
+    "two-org": {
+      "driver": "batch2_identity",
+      "fault": null,
+      "requires": []
+    }
   }
 }
