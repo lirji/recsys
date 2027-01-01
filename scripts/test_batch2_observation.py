@@ -1,12 +1,58 @@
 import unittest
+from contextlib import ExitStack
+from ipaddress import ip_network
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 from batch2_observation import (
     check_processes,
     compare,
     identifier,
+    monitor_network,
     verify_incident,
     verify_tree,
 )
+
+
+class NetworkTest(unittest.TestCase):
+    def setUp(self):
+        self.app = SimpleNamespace(nonce='a' * 14, label='recsys.authorized=' + 'a' * 14,
+                                   stack=ExitStack(), remove=Mock())
+        self.enterContext(patch.dict('os.environ', {}, clear=True))
+
+    @patch('subprocess.run')
+    @patch('batch2.local_docker')
+    def test_retry_overlap_only_and_cleanup_by_id(self, local, run):
+        network = 'f' * 64
+        run.side_effect = [SimpleNamespace(returncode=1, stderr='Pool overlaps'),
+                           SimpleNamespace(returncode=0, stdout=network + '\n')]
+        with self.app.stack:
+            self.assertEqual(monitor_network(self.app), network)
+        local.assert_called_once()
+        subnets = []
+        for call in run.call_args_list:
+            command = call.args[0]
+            self.assertEqual(command[2], 'unix:///var/run/docker.sock')
+            subnets.append(ip_network(command[command.index('--subnet') + 1]))
+        self.assertTrue(all(s.prefixlen == 28 and s.is_private for s in subnets))
+        self.assertFalse(subnets[0].overlaps(subnets[1]))
+        self.app.remove.assert_called_once_with('network', network)
+
+    @patch('subprocess.run')
+    @patch('batch2.local_docker')
+    def test_never_adopt_an_existing_name(self, _, run):
+        run.return_value = SimpleNamespace(returncode=1, stderr='name already exists')
+        with self.app.stack, self.assertRaises(RuntimeError):
+            monitor_network(self.app)
+        run.assert_called_once()
+        self.app.remove.assert_not_called()
+
+    @patch('subprocess.run')
+    def test_reject_external_docker(self, run):
+        for key in ('DOCKER_HOST', 'DOCKER_CONTEXT', 'DOCKER_CONFIG'):
+            with patch.dict('os.environ', {key: 'tcp://example.invalid'}), self.assertRaises(ValueError):
+                monitor_network(self.app)
+        run.assert_not_called()
 
 
 class BucketTest(unittest.TestCase):
