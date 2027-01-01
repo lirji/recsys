@@ -42,3 +42,14 @@ class TradeTests(unittest.TestCase):
         ready=dict(ads=[[i,1,'CPA'] for i in range(768)],facts=[[i,1,'2027-01-01','1'] for i in range(5760)])
         with self.assertRaises(ValueError):
             trade.migration(ready,dict(output='0'*64,counts={'UNKNOWN':5760}))
+
+    def test_feed_source_is_new_grant_not_replacement(self):
+        feed=dict(source='c'*64,subject='d'*64)
+        policy=dict(scope='rpc-pilot',placement='flow-v1',source='b'*64,approval='test',
+                    traffic='ISOLATED',charge='CPM',issuing=True,receiving=True)
+        added=dict(policy,source=feed['source'])
+        trade.verify_placements(feed,'CPM',[policy],[policy,added])
+        # 旧错误会把整行改成新来源。即使新来源可用也必须判失败。
+        for rows in ([added],[policy,dict(added,charge='CPA')],[policy,dict(added,issuing=False)]):
+            with self.assertRaises(ValueError):
+                trade.verify_placements(feed,'CPM',[policy],rows)

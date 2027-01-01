@@ -163,10 +163,22 @@ def held(view,snap):
     return q
 
 
+def verify_placements(feed,charge,original,final):
+    """核对原批准项完整保留，新增行只允许来源不同。"""
+    seed,=original
+    require(seed['placement']=='flow-v1' and seed['approval']=='test' and seed['traffic']=='ISOLATED'
+            and seed['charge']==charge and seed['issuing'] is True and seed['receiving'] is True)
+    expected=[seed]
+    if feed['source']!=seed['source']:
+        expected.append(dict(seed,source=feed['source']))
+    require(sorted(final,key=lambda row:row['source'])==sorted(expected,key=lambda row:row['source']))
+
+
 def final_slot(ready,final):
     feed=final['feed']
     require(ready['sourceId'] and feed['issuedMs']<feed['expiresMs']<=feed['issuedMs']+300_000)
     for row,snap in snapshots(final['records'],'before'):
+        verify_placements(feed,snap['charge'],row['originalPlacements'],row['finalPlacements'])
         view=row['view']
         q=held(view,snap)
         require(q['subject']==feed['subject'] and q['source']==feed['source'] and view['contextRef']==feed['contextRef']

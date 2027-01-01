@@ -189,11 +189,23 @@ public class Batch2TradeHost {
             feed.path("source").asText(),"-");
         var ids=new ArrayList<Long>();
         feed.path("orderedItemIds").forEach(i -> ids.add(i.asLong()));
+        var grants="SELECT * FROM ad_pilot_v1.placement WHERE scope=? ORDER BY source,placement";
+        var original=jdbc.queryForList(grants,SCOPE);
         if (!person.equals(ACTOR)) {
+            // 42 是受控候选的固定用户。同一来源下它已绑定原主体，不能重绑或冒充。
+            if(person.source().equals(ACTOR.source())) throw new IllegalStateException("试点来源已绑定其他主体");
+            // 单独登记已验证的自然来源。原批准项连同来源均不可改写，也不扩大版位或计价范围。
+            int inserted=jdbc.update("""
+                INSERT INTO ad_pilot_v1.placement(scope,source,placement,approval,traffic,charge,keyword,floor_micros,
+                    per_ad,per_owner,issuing,receiving)
+                SELECT scope,?,placement,approval,traffic,charge,keyword,floor_micros,per_ad,per_owner,issuing,receiving
+                FROM ad_pilot_v1.placement
+                WHERE scope=? AND source=? AND placement='flow-v1' AND approval='test' AND traffic='ISOLATED'
+                    AND charge=? AND trial IS NULL AND issuing AND receiving
+                """,person.source(),SCOPE,ACTOR.source(),charge.name());
+            if(inserted!=1) throw new IllegalStateException("未找到唯一的试点版位");
             jdbc.update("INSERT INTO ad_pilot_v1.member(scope,source,subject,user_id,approval,active) VALUES(?,?,?,42,'test',true)",
                 SCOPE,person.source(),person.subject());
-            if (!person.source().equals(ACTOR.source()))
-                jdbc.update("UPDATE ad_pilot_v1.placement SET source=?",person.source());
         }
         var request=new PilotDelivery.Request("flow-v1","FEED",feed.path("size").asInt(),UUID.fromString(feed.path("contextRef").asText()));
         var context=new PilotDelivery.Context(ids,feed.path("expiresMs").asLong());
@@ -204,7 +216,8 @@ public class Batch2TradeHost {
         var before=snapshot();
         var release=delivery.receive(person,UUID.randomUUID(),new PilotDelivery.ReceiptRequest(view.qualificationRef(),
             PilotDelivery.Kind.RELEASE,2,0,0,false));
-        return Map.of("organic",organic,"view",view,"before",before,"release",release,"after",snapshot());
+        return Map.of("organic",organic,"view",view,"before",before,"release",release,"after",snapshot(),
+                      "originalPlacements",original,"finalPlacements",jdbc.queryForList(grants,SCOPE));
     }
 
     PilotDelivery.Receipt receive(UUID ref,PilotDelivery.Kind kind,int pos,int ratio,int ms,boolean hidden) {
