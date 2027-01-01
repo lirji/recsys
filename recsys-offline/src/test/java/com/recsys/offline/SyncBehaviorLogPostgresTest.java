@@ -19,7 +19,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-/** 自有schema模拟独立源库和目标库，保留原水位、批次与来源连接释放边界。 */
+/** 独立 PostgreSQL 容器验证同库、异库的分页、接管和来源释放。 */
 @Testcontainers
 class SyncBehaviorLogPostgresTest {
     @Container static final PostgreSQLContainer<?> PG = new PostgreSQLContainer<>("postgres:16-alpine");
@@ -56,7 +56,7 @@ class SyncBehaviorLogPostgresTest {
         var sourceSessions = new SqlSessionTemplate(SpringSqlSessions.create(source.getDataSource(),
                 "classpath*:mapper/offline/source/BehaviorCopySourceMapper.xml"));
         assertFalse(targetSessions.getConfiguration().hasStatement(
-                "com.recsys.offline.persistence.mapper.source.BehaviorCopySourceMapper.since"));
+                "com.recsys.offline.persistence.mapper.source.BehaviorCopySourceMapper.page"));
         job = new SyncBehaviorLogJob(targetSessions) {
             @Override SqlSessionTemplate buildSourceSessions(String name) {
                 assertEquals("isolated", name);
@@ -85,6 +85,7 @@ class SyncBehaviorLogPostgresTest {
             low.commit();
             job.run(args);
             assertEquals(java.util.List.of(1L, 2L), ids());
+            assertEquals(1, target.queryForObject("SELECT repaired FROM behavior_sync_checkpoint", Integer.class));
             first.execute("INSERT INTO user_behavior DEFAULT VALUES");
             origin.execute("INSERT INTO user_behavior DEFAULT VALUES");
             low.rollback();
@@ -103,7 +104,110 @@ class SyncBehaviorLogPostgresTest {
         return target.queryForList("SELECT id FROM behavior_log ORDER BY id", Long.class);
     }
 
-    @Test void sameDatabaseIncrementalWatermarkAndFullReloadKeepOriginalMeaning() {
+    @Test void legacyRowsAndDefaultPageBudgetResumeFromSavedCursor() {
+        new org.springframework.jdbc.datasource.init.ResourceDatabasePopulator(
+                new org.springframework.core.io.ClassPathResource("db/bootstrap/behavior-log.sql")).execute(target.getDataSource());
+        target.execute("""
+                INSERT INTO user_behavior(id) SELECT generate_series(1,100001);
+                INSERT INTO behavior_log(id) VALUES(100001);
+                ANALYZE user_behavior""");
+        var plan = target.queryForList("""
+                EXPLAIN SELECT * FROM user_behavior WHERE id>99000 AND id<=100001 ORDER BY id LIMIT 1000""", String.class);
+        assertTrue(plan.stream().anyMatch(line -> line.contains("user_behavior_pkey")), plan::toString);
+        job.run(new DefaultApplicationArguments());
+        assertTrue(target.queryForObject("""
+                SELECT state='RUNNING' AND lease_until IS NULL AND pages=100 AND cursor_id=100000
+                    AND repaired=100000 AND last_complete=0 FROM behavior_sync_checkpoint""", Boolean.class));
+        String run = target.queryForObject("SELECT run_id::text FROM behavior_sync_checkpoint", String.class);
+        job.run(new DefaultApplicationArguments());
+        assertEquals(run, target.queryForObject("SELECT run_id::text FROM behavior_sync_checkpoint", String.class));
+        assertTrue(target.queryForObject("""
+                SELECT state='COMPLETE' AND last_complete=1 AND attempt=2 AND pages=101 AND scanned=100001
+                    AND copied=100000 FROM behavior_sync_checkpoint""", Boolean.class));
+        assertEquals(100001, count());
+    }
+
+    @Test void expiredWriterCannotCopyOrAdvanceAfterTakeover() throws Exception {
+        target.execute("INSERT INTO user_behavior(id) SELECT generate_series(1,2001)");
+        var sessions = new SqlSessionTemplate(SpringSqlSessions.create(target.getDataSource(),
+                "classpath*:mapper/offline/primary/**/*.xml"));
+        var args = new DefaultApplicationArguments();
+        var stale = new SyncBehaviorLogJob(sessions) {
+            @Override void afterPageCommitted(com.recsys.offline.persistence.mapper.primary.BehaviorLogMapper.Checkpoint c) {
+                assertEquals(1000, count());
+                assertEquals(ErrorCode.JOB_ALREADY_RUNNING,
+                        assertThrows(PublicErrorException.class, () -> job.run(args)).errorCode());
+                target.execute("UPDATE behavior_sync_checkpoint SET lease_until=clock_timestamp()-interval '1 second'");
+                target.execute("INSERT INTO user_behavior(id) VALUES(2002)");
+                job.run(new DefaultApplicationArguments("--max-pages=1"));
+                assertEquals(2000, count());
+            }
+        };
+        assertEquals(ErrorCode.JOB_ALREADY_RUNNING, assertThrows(PublicErrorException.class, () -> stale.run(args)).errorCode());
+        assertEquals(2000, count());
+        job.run(args);
+        assertEquals(2001, count());
+        assertTrue(target.queryForObject("""
+                SELECT last_complete=1 AND pages=3 AND attempt=3 AND upper_id=2001 AND copied=2001
+                FROM behavior_sync_checkpoint""", Boolean.class));
+        job.run(args);
+        assertEquals(2002, count());
+        assertTrue(target.queryForObject("SELECT last_complete=2 AND copied=1 FROM behavior_sync_checkpoint", Boolean.class));
+    }
+
+    @Test void crashedWriterResumesAtCommittedPageWithoutRewritingIt() throws Exception {
+        target.execute("INSERT INTO user_behavior(id) SELECT generate_series(1,2000)");
+        var sessions = new SqlSessionTemplate(SpringSqlSessions.create(target.getDataSource(),
+                "classpath*:mapper/offline/primary/**/*.xml"));
+        var crashed = new SyncBehaviorLogJob(sessions) {
+            @Override void afterPageCommitted(com.recsys.offline.persistence.mapper.primary.BehaviorLogMapper.Checkpoint c) {
+                throw new SimulatedExit();
+            }
+        };
+        var args = new DefaultApplicationArguments();
+        assertThrows(SimulatedExit.class, () -> crashed.run(args));
+        assertEquals(1000, count());
+        target.execute("UPDATE behavior_sync_checkpoint SET lease_until=clock_timestamp()-interval '1 second'");
+        job.run(args);
+        assertTrue(target.queryForObject("""
+                SELECT state='COMPLETE' AND pages=2 AND scanned=2000 AND copied=2000 AND attempt=2
+                FROM behavior_sync_checkpoint""", Boolean.class));
+    }
+
+    private static final class SimulatedExit extends Error { }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void conflictPausesWithoutWritingOtherRowsOrChangingBinding(boolean remote) {
+        var db = remote ? source : target;
+        String[] options = remote ? new String[]{"--source-db=isolated"} : new String[0];
+        var args = new DefaultApplicationArguments(options);
+        db.execute("INSERT INTO user_behavior(id,action) VALUES(1,'CLICK')");
+        job.run(args);
+        assertThrows(PublicErrorException.class, () -> job.run(new DefaultApplicationArguments("--source-id=another","--full")));
+        db.execute("UPDATE user_behavior SET position=0; INSERT INTO user_behavior(id) VALUES(2)");
+        assertEquals(ErrorCode.CONFLICT, assertThrows(PublicErrorException.class, () -> job.run(args)).errorCode());
+        assertTrue(target.queryForObject("""
+                SELECT state='PAUSED' AND conflict_id=1 AND cursor_id=0 AND last_complete=1
+                FROM behavior_sync_checkpoint""", Boolean.class));
+        assertThrows(PublicErrorException.class, () -> job.run(args));
+        assertEquals(1, count());
+        assertNull(target.queryForObject("SELECT position FROM behavior_log", Integer.class));
+    }
+
+    @Test void physicalSourceChangeOrMissingRowNeverDeletesTarget() {
+        target.execute("INSERT INTO user_behavior(id) VALUES(1)");
+        job.run(new DefaultApplicationArguments());
+        target.execute("DELETE FROM user_behavior");
+        job.run(new DefaultApplicationArguments());
+        assertEquals(1, count());
+        target.execute("ALTER TABLE user_behavior RENAME TO original; CREATE TABLE user_behavior (LIKE original INCLUDING ALL)");
+        assertEquals(ErrorCode.CONFLICT, assertThrows(PublicErrorException.class,
+                () -> job.run(new DefaultApplicationArguments("--full"))).errorCode());
+        assertEquals(1, count());
+    }
+
+    @Test void sameDatabaseIncrementalReplayAndExplicitFullReload() {
         target.execute("INSERT INTO user_behavior VALUES(1,NULL,NULL,'CLICK',NULL,NULL,NULL,'2024-01-01 00:00:00.123456',NULL,NULL),(3,3,30,'RATING',4,'s','b',NULL,0,'exposure')");
         job.run(new DefaultApplicationArguments());
         job.run(new DefaultApplicationArguments());
@@ -111,12 +215,30 @@ class SyncBehaviorLogPostgresTest {
         assertEquals("2024-01-01 00:00:00.123456", target.queryForObject("SELECT ts::text FROM behavior_log WHERE id=1", String.class));
         assertNull(target.queryForObject("SELECT value FROM behavior_log WHERE id=1", Double.class));
         target.execute("UPDATE user_behavior SET action='LIKE' WHERE id=1; INSERT INTO user_behavior(id,action) VALUES(2,'PLAY')");
-        job.run(new DefaultApplicationArguments());
         assertEquals(2, count());
         assertEquals("CLICK", target.queryForObject("SELECT action FROM behavior_log WHERE id=1", String.class));
         job.run(new DefaultApplicationArguments("--full"));
         assertEquals(3, count());
         assertEquals("LIKE", target.queryForObject("SELECT action FROM behavior_log WHERE id=1", String.class));
+    }
+
+    @Test void remoteSelectOnlyRoleCanReadWithoutClusterControlPrivilege() throws Exception {
+        source.execute("""
+                CREATE ROLE behavior_reader LOGIN PASSWORD 'isolated';
+                GRANT USAGE ON SCHEMA source_store TO behavior_reader;
+                GRANT SELECT ON user_behavior TO behavior_reader;
+                INSERT INTO user_behavior(id,ts) VALUES(1,'2026-01-01 00:00:00.123456')""");
+        var reader = new DriverManagerDataSource(REMOTE.getJdbcUrl() + (REMOTE.getJdbcUrl().contains("?") ? "&" : "?") + "currentSchema=source_store",
+                "behavior_reader", "isolated");
+        var sessions = new SqlSessionTemplate(SpringSqlSessions.create(reader,
+                "classpath*:mapper/offline/source/BehaviorCopySourceMapper.xml"));
+        var writer = new SqlSessionTemplate(SpringSqlSessions.create(target.getDataSource(),
+                "classpath*:mapper/offline/primary/**/*.xml"));
+        var restricted = new SyncBehaviorLogJob(writer) {
+            @Override SqlSessionTemplate buildSourceSessions(String name) { return sessions; }
+        };
+        restricted.run(new DefaultApplicationArguments("--source-db=isolated"));
+        assertEquals("2026-01-01 00:00:00.123456", target.queryForObject("SELECT ts::text FROM behavior_log", String.class));
     }
 
     @Test void crossDatabaseCopiesNullableColumnsAndClosesSourceConnection() {
@@ -130,12 +252,18 @@ class SyncBehaviorLogPostgresTest {
     }
 
     @Test void crossDatabaseSecondBatchFailureKeepsOnlyCommittedFirstBatch() {
-        job.run(new DefaultApplicationArguments());
+        var args = new DefaultApplicationArguments("--source-db=isolated");
+        job.run(args);
         target.execute("ALTER TABLE behavior_log ADD CHECK(value >= 0)");
         source.execute("INSERT INTO user_behavior(id,value) SELECT n,CASE WHEN n=1002 THEN -1 ELSE 1 END FROM generate_series(1,1002) n");
         assertThrows(DataIntegrityViolationException.class, () -> job.run(new DefaultApplicationArguments("--source-db=isolated")));
         assertEquals(1000, count());
         assertEquals(0, target.queryForObject("SELECT count(*) FROM behavior_log WHERE id IN(1001,1002)", Integer.class));
+        assertEquals(1000, target.queryForObject("SELECT cursor_id FROM behavior_sync_checkpoint", Integer.class));
+        source.execute("UPDATE user_behavior SET value=1 WHERE id=1002");
+        job.run(args);
+        assertEquals(1002, count());
+        assertTrue(target.queryForObject("SELECT attempt=2 AND scanned=1002 AND pages=2 FROM behavior_sync_checkpoint", Boolean.class));
         assertEquals(0, sourceAdmin.queryForObject("SELECT count(*) FROM pg_stat_activity WHERE application_name='sync-source_store'", Integer.class));
     }
 
