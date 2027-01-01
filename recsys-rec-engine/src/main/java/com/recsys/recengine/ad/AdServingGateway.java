@@ -31,6 +31,11 @@ public interface AdServingGateway {
     /** feed 独立准入，不能用旧候选/旧收费 fallback 绕过可信频控。 */
     List<Candidate> sandboxFeedCandidates(Query query);
 
+    /** 仅纯候选允许携带广告预算；旧实现仍在当前调用内受截止检查。 */
+    default List<Candidate> sandboxFeedCandidates(Query query, com.recsys.ad.AdDeadline deadline) {
+        return deadline.call(() -> sandboxFeedCandidates(query));
+    }
+
     /** 原 childId 准备，不能使用旧响应即收费路径。 */
     Prepared prepareSandbox(
             Prepare request);
