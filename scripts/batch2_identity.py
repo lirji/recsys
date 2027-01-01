@@ -79,5 +79,5 @@ def provision(command, expected, emit):
             stack.enter_context(app.stack)
             app.start()
             emit('issuer', snapshot(command, app, expected))
-        # 完成了真实发现和应用注册。未取得 PKCE 及服务端权限矩阵时不得出具登录通过证明。
-        emit('blocked', dict(reason='ACCESS_MATRIX_REQUIRED'))
+    # 完成了真实发现和应用注册。未取得 PKCE 及服务端权限矩阵时不得出具登录通过证明。
+    emit('blocked', dict(reason='ACCESS_MATRIX_REQUIRED'))

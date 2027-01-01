@@ -4,7 +4,7 @@ import fcntl
 import hashlib
 import json
 import os
-from pathlib import Path
+import uuid
 import re
 import subprocess
 import time
@@ -42,6 +42,7 @@ def frozen(b, selection, *, archived=False, previous=None):
             jobs[item+'/'+name] = manifest.get(item, {}).get(name)
     if previous is not None:
         require(set(previous) == {'runId', 'summary'} and previous['runId'] != selection['runId']
+                and str(uuid.UUID(previous['runId'])) == previous['runId']
                 and re.fullmatch('[0-9a-f]{64}', previous['summary']), '重试引用无效')
     return dict(selection, schema=3, jobs=jobs, previous=previous, inputs=[
         dict(file=p, sha256=hashlib.sha256(body.encode()).hexdigest()) for p, body in source.items()])
@@ -99,29 +100,65 @@ def live(b, resources, rows):
 
 
 def prerequisite(spec, resources, statuses):
-    if not spec or spec['driver'] != 'identity-v1':
+    if not spec or spec['driver'] not in DRIVERS:
         return 'NO_DRIVER'
     if any(statuses.get(k) != 'PASS' for k in spec['requires']):
         return 'MISSING_DEPENDENCY'
     return resources.get('blocked')
 
 
+# 新驱动由运行器负责人同时登记执行函数和离线复算函数。计划不得指定模块或解释器。
+DRIVERS = {'identity-v1': identity.provision}
+VERIFIERS = {}
+
+
+def observed(spec, rows):
+    """业务适配器复算原始事件。故障类须同时证明生效、停用及同目标恢复。"""
+    validator = VERIFIERS.get(spec['driver'])
+    require(validator is not None, '无业务复核器')
+    phases = ['ready', 'observed']
+    if spec['fault']:
+        phases = ['ready', 'fault', 'observed', 'disabled', 'recovered']
+    require([r['stage'] for r in rows] == phases, '缺观察、故障或恢复阶段')
+    if spec['fault']:
+        target = rows[0]['data']['target']
+        require(target and all(r['data']['target'] == target for r in rows)
+                and rows[1]['data']['fault'] == spec['fault']
+                and rows[1]['data']['effective'] is True
+                and rows[-2]['data']['effective'] is False
+                and rows[-1]['data']['healthy'] is True, '故障未触发、未关闭或恢复目标不符')
+    status, reason = validator(spec, rows)
+    require(status in ('PASS','FAIL','MEASURED') and reason, '业务复算结果无效')
+    return status, reason
+
+
 def derive(b, directory, plan, key, bound, resources, statuses):
     log = directory / 'events.jsonl'
     rows = events(log, bound)
     names = [row['stage'] for row in rows]
-    require(names[0] == 'begin' and names[-1] == 'closed' and names[-2] == 'blocked'
+    require(names[0] == 'begin' and names[-1] == 'closed' and len(names) >= 3
             and rows[-1]['data'] == {'pending': []}, '启动、结果或回收证据不完整')
     require(rows[-1]['elapsedNs'] <= plan['limits']['seconds'] * 10**9, '运行超过时限')
+    spec = plan['jobs'][key]
+    required = prerequisite(spec, resources, statuses)
+    if names[-2] != 'blocked':
+        require(not required, '未满足前置')
+        status, reason = observed(spec, rows[1:-1])
+        return dict(bound, status=status, reason=reason, eventsSha256=b.digest(log),
+                    exitCode={'PASS':0, 'FAIL':1, 'MEASURED':3}[status])
     reason = rows[-2]['data']['reason']
-    required = prerequisite(plan['jobs'][key], resources, statuses)
     if required:
         require(reason == required and len(rows) == 3, '前置不符')
     elif reason == 'ACCESS_MATRIX_REQUIRED':
         require(names[1:-2] == ['intent','issuer','intent','issuer'], '双组织准备证据缺失')
         pair = [rows[2]['data'], rows[4]['data']]
         for idx, record in enumerate(pair):
-            require(record['owner'] == rows[1+2*idx]['data']['owner']
+            require(re.fullmatch('[0-9a-f]{14}', record['owner'])
+                    and rows[1+2*idx]['data'] == dict(owner=record['owner'], organization=record['organization'])
+                    and record['organization'] == ('orgalpha','orgbeta')[idx]
+                    and 0 < record['issuerPort'] <= 65535
+                    and all(re.fullmatch('[0-9a-f]{64}', value) for value in
+                            [record['network'], *record['containers'].values()])
                     and record['database'] == 'casdoor' and record['systemId'].isdigit()
                     and set(record['containers']) == set(resources['images'][:2])
                     and len(set(record['containers'].values())) == 2, '身份库或容器不符')
@@ -169,7 +206,7 @@ def execute(b, root, plan, resources):
             else:
                 try:
                     require(resources == preflight(b, plan), '执行前输入漂移')
-                    identity.provision(b.command, resources, emit)
+                    DRIVERS[spec['driver']](b.command, resources, emit)
                 except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
                     emit('blocked', dict(reason='PROVISION_FAILED'))
             pending = live(b, resources, events(log, bound))
@@ -215,7 +252,7 @@ def dispatch(b, args, root, plan):
             resources = preflight(b, plan)
             if args.action == 'check':
                 print('专项输入预检', resources.get('blocked','READY'), list(plan['jobs']))
-                return 2 if 'blocked' in resources else 0
+                return 2 if 'blocked' in resources or not all(plan['jobs'].values()) else 0
             b.reserve(plan['runId'])
             execute(b, root, plan, resources)
     if args.action == 'inspect':

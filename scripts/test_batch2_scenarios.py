@@ -58,11 +58,35 @@ class ScenariosTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 s.summarize(b, self.root, self.plan)
 
+    def test_replay_requires_observed_effect_disable_and_recovery(self):
+        spec = dict(driver='fixture', fault='revoke')
+        def verify(spec, rows):
+            return ('PASS' if rows[2]['data']['code'] == 403 else 'FAIL', 'ACCESS')
+        rows = [dict(stage=name, data=dict(target='local')) for name in
+                ('ready','fault','observed','disabled','recovered')]
+        rows[1]['data'].update(fault='revoke', effective=True)
+        rows[2]['data'].update(code=403)
+        rows[3]['data'].update(effective=False)
+        rows[4]['data'].update(healthy=True)
+        with self.assertRaises(ValueError):
+            s.observed(spec, rows)
+        with patch.dict(s.VERIFIERS, fixture=verify):
+            self.assertEqual('PASS', s.observed(spec, rows)[0])
+            rows[2]['data']['code'] = 200
+            self.assertEqual('FAIL', s.observed(spec, rows)[0])
+            for idx, change in [(1,dict(effective=False)),(4,dict(healthy=False)),
+                                (3,dict(target='other')),(3,dict(effective=True))]:
+                with patch.dict(rows[idx]['data'], change), self.assertRaises(ValueError):
+                    s.observed(spec, rows)
+            for idx in range(len(rows)):
+                with self.assertRaises(ValueError):
+                    s.observed(spec, rows[:idx]+rows[idx+1:])
+
     def test_lost_process_or_owned_resources_do_not_seal(self):
         def interrupted(command, expected, emit):
             emit('intent', dict(owner='a'*14))
             raise KeyboardInterrupt
-        with patch.object(s, 'preflight', return_value={}), patch.object(s.identity,'provision',interrupted):
+        with patch.object(s, 'preflight', return_value={}), patch.dict(s.DRIVERS, {'identity-v1':interrupted}):
             with self.assertRaises(KeyboardInterrupt):
                 s.execute(b, self.root, self.plan, {})
         self.assertFalse((self.root/'summary.json').exists())
