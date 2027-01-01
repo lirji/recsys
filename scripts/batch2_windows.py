@@ -288,6 +288,24 @@ class JointHost:
                 log.write(line+b'\n')
 
 
+def check_joint_pg(ctx,domain):
+    """13 的单库域都位于本阶段第零集群。按独占临时目录核对端口，拒绝任意回环库。"""
+    pg=ctx.get('pg',{})
+    port=pg.get('PGPORT','')
+    require(ctx.get('domain')==domain and ctx.get('shards')==[pg] and
+            set(pg)=={'PGHOST','PGPORT','PGUSER','PGPASSWORD','PGDATABASE'} and
+            pg['PGDATABASE']==domain and pg['PGUSER']=='writer_'+domain and pg['PGPASSWORD'] and
+            pg['PGHOST']=='127.0.0.1' and isinstance(port,str) and port.isascii() and port.isdigit()
+            and not port.startswith('0') and 1024<int(port)<=65535 and port!='5432'
+            and ctx.get('site') in ('old','new','return'),'联合恢复只允许独占单库')
+    cluster=ctx['root'].parent.resolve()/(ctx['site']+'-0')
+    files=list(cluster.glob('*/db/postmaster.pid'))
+    require(len(files)==1 and files[0].resolve()==files[0],'缺少本轮 PG 归属')
+    pid=files[0].read_text().splitlines()
+    require(len(pid)>=4 and int(pid[0])>0 and Path(pid[1]).resolve()==files[0].parent and pid[3]==port,
+            '联合恢复 PG 端口或数据目录不符')
+
+
 def joint_step(stage, ctx, domain, modules, cls):
     state = ctx.get('state', {})
     if stage == 'cleanup':
@@ -295,10 +313,7 @@ def joint_step(stage, ctx, domain, modules, cls):
         if host:
             host.close()
         return {}
-    pg = ctx.get('pg', {})
-    require(ctx.get('domain') == domain and ctx.get('shards') == [pg]
-            and pg.get('PGDATABASE') == domain and pg.get('PGUSER') == 'writer_'+domain and pg.get('PGHOST') == '127.0.0.1' and pg.get('PGPORT','').isdigit()
-            and set(pg) == {'PGHOST','PGPORT','PGUSER','PGPASSWORD','PGDATABASE'}, '联合恢复只允许独占单库')
+    check_joint_pg(ctx,domain)
     order = [('seed','old'),('delta','old'),('replay','new'),('read','new'),('replay','return'),('read','return')]
     pos = state.get('pos',0)
     require(pos < len(order) and order[pos] == (stage, ctx['site']), '联合恢复站点或时序失配')

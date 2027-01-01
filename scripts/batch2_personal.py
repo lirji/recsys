@@ -89,6 +89,23 @@ def broker(app,group):
     return target
 
 
+def private_databases(port):
+    """ShardingSphere 不解析 PG_PORT，两个完整 URL 都要显式指向本轮分片。"""
+    require(type(port) is int and 1024<port<=65535 and port!=5432,'不允许默认库端口')
+    base=f'jdbc:postgresql://127.0.0.1:{port}/'
+    return dict(PG_HOST='127.0.0.1',PG_PORT=str(port),PG_DB='postgres',PG_USER='engine',
+                AD_PG_DB='postgres',DERIVED_PG_DB='postgres',USER_PG_DB='postgres',CONTENT_PG_DB='postgres',
+                BEHAVIOR_PG_DB='events',PG_JDBC_URL=base+'rx15_ds0',PG_DS1_JDBC_URL=base+'rx15_ds1')
+
+
+def check_databases(env,port):
+    expected=private_databases(port)
+    require(all(env.get(k)==v for k,v in expected.items()) and env.get('PG_PASSWORD'),'私有数据库绑定不完整')
+    require(not any(k.startswith(('SPRING_DATASOURCE','SPRING_APPLICATION_JSON','SPRING_CONFIG_',
+                                  'JAVA_TOOL_OPTIONS','JDK_JAVA_OPTIONS','_JAVA_OPTIONS'))
+                    or k.endswith('JDBC_URL') and k not in expected for k in env),'数据库配置存在外部覆盖')
+
+
 class Personal(live.Lab):
     """只复用 20 的固定数据和正式引擎启动参数。身份始终由本次新 Casdoor 签发。"""
     def __init__(self, resources, root, owner, stack, app):
@@ -105,12 +122,62 @@ class Personal(live.Lab):
                            RECSYS_PERSONAL_ENABLED='true', RECSYS_PERSONAL_VERIFIED='false')
         self.group = 'personal-'+owner
 
+    def check_pg(self):
+        port=self.ports['db']
+        private_databases(port)
+        require(self.pg['PGHOST']=='127.0.0.1' and self.pg['PGPORT']==str(port)
+                and self.pg['PGDATABASE']=='postgres','私有 PG 环境漂移')
+
+    def check_owner(self):
+        self.check_pg()
+        db=self.nodes['db']
+        lines=(self.work/'pg/postmaster.pid').read_text().splitlines()
+        require(db.poll() is None and len(lines)>=4 and int(lines[0])==db.pid and
+                Path(lines[1]).resolve()==(self.work/'pg').resolve() and int(lines[3])==self.ports['db'],
+                'PG 进程、目录或端口归属不符')
+
+    def launch(self,name,args,env):
+        """所有重启也走此检查。先核对实际服务环境，禁止回落到共享开发栈。"""
+        if name=='db':
+            self.check_pg()
+            require(args[args.index('-h')+1]=='127.0.0.1' and args[args.index('-p')+1]==self.pg['PGPORT']
+                    and args[args.index('-D')+1]==self.work/'pg','PG 启动参数不符')
+        elif name in ('a','behavior','user','content'):
+            check_databases(env,self.ports['db'])
+            self.check_owner()
+        else:
+            require(name in ('edge','cache') and not any(k.startswith(('PG_','SPRING_DATASOURCE'))
+                    or k.endswith('JDBC_URL') for k in env),'未登记宿主或非数据库服务含连接配置')
+        return super().launch(name,args,env)
+
+    def sql(self,sql):
+        self.check_owner()
+        return super().sql(sql)
+
+    def private_shards(self):
+        # 复用离线库的四表定义，去掉建库与切库元命令。仅授予元数据探测需要的只读权限。
+        raw=(PROJECT/'recsys-offline/sql/04b_ds1_bootstrap.sql').read_text()
+        ddl=raw[raw.index('CREATE TABLE IF NOT EXISTS advertiser ('):]
+        require('\\' not in ddl and 'CREATE DATABASE' not in ddl,'物理分片定义包含连接命令')
+        for db in ('rx15_ds0','rx15_ds1'):
+            self.sql('CREATE DATABASE '+db)
+            self.check_owner()
+            result=subprocess.run(['psql','-XAtq','-v','ON_ERROR_STOP=1'],env=dict(self.pg,PGDATABASE=db),
+                                  input=ddl+'\nGRANT SELECT ON ALL TABLES IN SCHEMA public TO engine;\n'
+                                  'SELECT current_database(),inet_server_port();',text=True,capture_output=True,
+                                  timeout=60,check=True)
+            require(result.stdout.strip()==db+'|'+self.pg['PGPORT'],'物理分片归属不符')
+        self.common_db.update(private_databases(self.ports['db']))
+        check_databases(self.common_db,self.ports['db'])
+
     def behavior(self, sql):
+        self.check_owner()
         return subprocess.check_output(['psql', '-XAtq', '-v', 'ON_ERROR_STOP=1'],
                                        env=dict(self.pg, PGDATABASE='events'), input=sql.encode(),timeout=60).decode().strip()
 
     def prepare(self):
         super().prepare()
+        self.private_shards()
         self.sql('CREATE DATABASE events')
         schema = (PROJECT/'recsys-offline/sql/01_schema.sql').read_text()
         self.behavior(schema[schema.index('CREATE TABLE IF NOT EXISTS user_behavior'):])
@@ -762,15 +829,13 @@ def natural_init(ctx,sql):
 
 def natural_observe(stage,ctx):
     """可单独复验的历史回查、撤权、35 服务层及 41 图片恢复，缺双版本时不得签发兼容结论。"""
-    from batch2_windows import digest,joint_step
+    from batch2_windows import digest,joint_step,check_joint_pg
     state=ctx.get('state',{})
     cls='com.recsys.platform.batch2.Batch2PersonalHost'
     if stage=='cleanup':
         return joint_step(stage,ctx,'natural',MODULES,cls)
-    pg=ctx.get('pg',{})
-    require(ctx.get('domain')=='natural' and ctx.get('shards')==[pg] and pg.get('PGUSER')=='writer_natural'
-            and pg.get('PGDATABASE')=='natural' and pg.get('PGHOST')=='127.0.0.1' and pg.get('PGPORT','').isdigit()
-            and set(pg)=={'PGUSER','PGDATABASE','PGHOST','PGPORT','PGPASSWORD'},'非独占自然域')
+    check_joint_pg(ctx,'natural')
+    pg=ctx['pg']
     order=[('seed','old'),('delta','old'),('replay','new'),('read','new'),('replay','return'),('read','return')]
     pos=state.get('pos',0)
     require(pos<len(order) and order[pos]==(stage,ctx['site']),'自然域阶段错序')

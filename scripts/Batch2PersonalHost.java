@@ -143,8 +143,12 @@ final class NaturalRecovery {
     static Map<String,Object> inspect(com.fasterxml.jackson.databind.JsonNode request,
                                       com.fasterxml.jackson.databind.JsonNode source) throws Exception {
         var pg=request.path("pg");
+        int port=pg.path("PGPORT").asInt();
+        if(!"127.0.0.1".equals(pg.path("PGHOST").asText()) || port<=1024 || port>65535 || port==5432 ||
+                !"natural".equals(pg.path("PGDATABASE").asText()) || !"writer_natural".equals(pg.path("PGUSER").asText())
+                || pg.path("PGPASSWORD").asText("").isEmpty())throw new IllegalArgumentException("恢复库未绑定本域私有地址");
         var ds=new org.springframework.jdbc.datasource.DriverManagerDataSource(
-                "jdbc:postgresql://127.0.0.1:"+pg.path("PGPORT").asInt()+"/natural",
+                "jdbc:postgresql://127.0.0.1:"+port+"/natural",
                 pg.path("PGUSER").asText(),pg.path("PGPASSWORD").asText());
         var sessions=new org.mybatis.spring.SqlSessionTemplate(
                 com.recsys.persistence.spring.SpringSqlSessions.create(ds,"classpath*:mapper/*/primary/**/*.xml"));

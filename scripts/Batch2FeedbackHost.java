@@ -47,7 +47,12 @@ public class Batch2FeedbackHost extends VersionedSeenKafkaRedisTest {
 
     /** 独占服务复用同一个 JDBC 来源配置，口令仅由子进程环境继承。 */
     static DriverManagerDataSource dataSource() {
-        return new DriverManagerDataSource(System.getenv("RX_URL"),System.getenv("RX_USER"),System.getenv("RX_PASSWORD"));
+        int port=Integer.parseInt(System.getenv("RX_PORT"));
+        if(port<=1024 || port>65535 || port==5432)throw new IllegalArgumentException("未绑定反馈库私有端口");
+        String database=Objects.requireNonNull(System.getenv("RX_DATABASE"));
+        if(!database.matches("[A-Za-z0-9_]+"))throw new IllegalArgumentException("反馈库名无效");
+        return new DriverManagerDataSource("jdbc:postgresql://127.0.0.1:"+port+"/"+database+"?socketTimeout=1&connectTimeout=1",
+                System.getenv("RX_USER"),System.getenv("RX_PASSWORD"));
     }
 
     static void worker(String[] args) throws Exception {
@@ -146,7 +151,8 @@ public class Batch2FeedbackHost extends VersionedSeenKafkaRedisTest {
                     "-cp", System.getProperty("java.class.path"),Batch2FeedbackHost.class.getName(),
                     source,REDIS.getHost(),""+REDIS.getMappedPort(6379),profile);
             builder.environment().clear();
-            if(source.equals("db"))builder.environment().putAll(Map.of("RX_URL",PG.getJdbcUrl()+(PG.getJdbcUrl().contains("?")?"&":"?")+"socketTimeout=1&connectTimeout=1","RX_USER",PG.getUsername(),
+            if(source.equals("db"))builder.environment().putAll(Map.of("RX_PORT",PG.getMappedPort(5432).toString(),
+                    "RX_DATABASE",PG.getDatabaseName(),"RX_USER",PG.getUsername(),
                     "RX_PASSWORD", PG.getPassword()));
             child=builder.redirectError(root.resolve(source+name+".log").toFile()).start();
         }
@@ -438,8 +444,12 @@ public class Batch2FeedbackHost extends VersionedSeenKafkaRedisTest {
     /** 切换数据库时不复用 JDBC 会话。仅保留专属消息、组及 Redis 实例。 */
     Map<String,Object> recover(com.fasterxml.jackson.databind.JsonNode request) throws Exception {
         var pg=request.path("pg");
+        int port=pg.path("PGPORT").asInt();
+        if(!"127.0.0.1".equals(pg.path("PGHOST").asText()) || port<=1024 || port>65535 || port==5432 ||
+                !"seen".equals(pg.path("PGDATABASE").asText()) || !"writer_seen".equals(pg.path("PGUSER").asText())
+                || pg.path("PGPASSWORD").asText("").isEmpty())throw new IllegalArgumentException("恢复库未绑定本域私有地址");
         f=new SeenRecoveryFixture(new DriverManagerDataSource("jdbc:postgresql://127.0.0.1:"+
-                pg.path("PGPORT").asInt()+"/seen",pg.path("PGUSER").asText(),pg.path("PGPASSWORD").asText()));
+                port+"/seen",pg.path("PGUSER").asText(),pg.path("PGPASSWORD").asText()));
         var stage=request.path("stage").asText();
         var result=new TreeMap<String,Object>();
         if(stage.equals("seed")){
@@ -593,6 +603,12 @@ public class Batch2FeedbackHost extends VersionedSeenKafkaRedisTest {
         System.setProperty("surefire.test.class.path",System.getProperty("java.class.path"));
         try(KAFKA;PG;REDIS) {
             for(var c:List.of(PG,KAFKA,REDIS)) {c.withLabel("recsys.owner",OWNER);c.start();}
+            // 容器内部允许标准端口，宿主只能使用新容器实际映射的回环端口。
+            assertTrue(Set.of("127.0.0.1","localhost").contains(PG.getHost()));
+            int mapped=PG.getMappedPort(5432);
+            assertTrue(mapped>1024 && mapped<=65535 && mapped!=5432);
+            assertTrue(PG.getJdbcUrl().startsWith("jdbc:postgresql://"+PG.getHost()+":"+mapped+"/"));
+            assertEquals(OWNER,PG.getContainerInfo().getConfig().getLabels().get("recsys.owner"));
             var host=new Batch2FeedbackHost();
             var report=new TreeMap<String,Object>();
             try {
