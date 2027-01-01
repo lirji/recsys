@@ -111,6 +111,13 @@ public final class CatalogRealAuthzAcceptance {
             assertThat(app.call(runtime,"POST","/api/advertiser/ad/102/review?decision=approve",null,"reviewer","ADVERTISER",UUID.randomUUID()).statusCode()).isEqualTo(200);
             assertThat(app.call(runtime,"PUT","/api/advertiser/1","{\"name\":\"真实manage\",\"dailyBudget\":20}","owner","ADVERTISER",UUID.randomUUID()).statusCode()).isEqualTo(200);
             }
+            // 确认 SDK、双库和开户权限均可读取，避免把冷启动的 503 当成丢回执。
+            var readyApp = app;
+            until(() -> readyApp.call(runtime, "GET", "/api/advertiser/catalog-commands",
+                    null, "creator", "ADMIN", null).statusCode() == 200, 20);
+            var initial = app.call(runtime, "GET", "/api/advertiser/catalog-commands",
+                    null, "creator", "ADMIN", null);
+            assertThat(JSON.readTree(initial.body()).required("items").size()).isZero();
             UUID create=UUID.randomUUID();String body="{\"name\":\"原actor开户\",\"dailyBudget\":10}";dropRelationships.set(true);
             var unknown=app.call(runtime,"POST","/api/advertiser",body,"creator","ADMIN",create);assertThat(unknown.statusCode()).isEqualTo(503);
             assertThat(lost.await(5,TimeUnit.SECONDS)).as("权限平台关系提交后丢响应").isTrue();
