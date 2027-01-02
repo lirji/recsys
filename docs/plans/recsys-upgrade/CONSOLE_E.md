@@ -37,3 +37,6 @@
 |targeted、target2、expiry-db|首轮 28 项、网关和引擎与控制台复验 23 项、时效补充后离线 PostgreSQL 11 项，均无跳过，含重复执行的用例|
 |checks、authz、auth-final|ONNX、契约、持久化边界、错误码、公开错误、运行配置八个脚本通过。独占 console-resources 权限矩阵通过。首次浏览器跳转后读取发现文档失败，改为跳转前验签发者并保留浏览器发现请求和 PKCE 校验。原脚本 test-authorized-flow.py --offline 最终通过，含撤权、Kafka 重复和 Seen 重启|
 |lab4、real4|最终回放再次获得一次认领，编号 `ad9abd5f-d361-42f6-9621-3984b0ebe105`，只查原号。其他五个宽度仅查询。未在同一条链路中验证正式 OIDC、全部网关及多实例故障切换|
+|verify、verify.code、surefire-counts|2027-01-02 08:22 +08:00 完成 mvn -B -e clean verify，24 模块 BUILD SUCCESS，Surefire 2296 项中 2276 通过、20 跳过、0 失败、0 错误。Failsafe CategoryEnricherArtifactIT 另通过 1 项。质量、作业、版本、事件、网关及热配置定向组均无跳过|
+
+全量构建的跳过项为 DatasetBuildPostgresTest 9 项、DatasetFeaturesPostgresTest 2 项，以及 DfmCvrServiceTest、UpliftServiceTest、PostgresIntegrationGateTest、R9RecallPostgresTest、SandboxExposureBrowserFixtureTest、ClickConversionBrowserFixtureTest、ReconciliationBrowserFixtureTest、NaturalExposureBrowserAcceptanceTest、FeedExposureBrowserAcceptanceTest 各 1 项。本轮未在本地另开广告资金、自然与混排曝光专项。CI 独立按主线工作流核对。回退时保留未决命令查询直至核清，再按上文关停扩展。默认构建已复原，没有演练生产回滚。
